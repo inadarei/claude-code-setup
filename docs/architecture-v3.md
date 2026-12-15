@@ -102,6 +102,13 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Decision:** Build and try the Claude Code part first. Codex and Antigravity follow after their proof.
 - **Trial:** The command `delegate lead` starts a lead session with the version 3 rules. It does not change the settings of the user.
 
+### ADR-21: The installer also changes the main configuration of Codex
+
+- **Context:** With `approvals_reviewer = "auto_review"`, an AI reviewer answers the approval requests of Codex. In the proof, a lead wrote code and started a worker, and the owner got no prompt.
+- **Decision:** The installer sets the lead values in `~/.codex/config.toml`, as it does in the settings of Claude Code. It sets `approvals_reviewer = "user"`. `delegate` starts workers with their own values, so that workers do not ask the owner.
+- **Method:** Change only the necessary keys. Do not replace the file, because it also contains trusted projects and other personal settings. Show the change, ask the owner, and make a backup first.
+- **Result:** Each usual Codex session asks the owner, not only sessions that `delegate lead` starts.
+
 ## Proof
 
 Do these tests in temporary repositories before the implementation. Do each test for each tool.
