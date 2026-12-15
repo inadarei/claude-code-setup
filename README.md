@@ -6,7 +6,7 @@ curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/ins
 
 # What This Is
 
-Effective Claude Code setup (with support for AGY/Codex/etc as well) for experienced software engineers. 
+A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) for experienced software engineers. 
 
 <img width="1792" height="1008" alt="image" src="https://github.com/user-attachments/assets/9157522a-a585-4cee-b8e2-eb4297e5b605" />
 
