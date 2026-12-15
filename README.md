@@ -14,7 +14,7 @@ A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) f
 
 1. Human is in charge, of all decisions, of the entire plan. not AI
 2. All code work happens in parallel, using sub-agents, exclusively in git worktrees. Lead agent only plans and researchs
-3. Active, structured, brainstorming betwwen human and AI, and code doesn't change without human approval
+3. Active, structured, rapid brainstorming between human and lead AI agent. Code cannot change without human approval
 4. Full documentation, always up to date. Documentation is updated as work progresses.
 5. Documentation brevity is a virtue: "Save facts that change the next action rather than the whole conversation" 
 9. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
