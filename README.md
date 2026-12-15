@@ -15,7 +15,8 @@ A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) f
 1. **Safety:** - Human is in charge, of all decisions, of the entire plan. AI has to ask questions, push back, and show you a concrete plan before anything changes
 1. **Parallel work without chaos** - All code work happens in parallel, using sub-agents, exclusively in git worktrees. Lead agent only plans and researches.
 1. **Context doesn't get lost.** Full documentation, always up to date. Documentation is updated as work progresses.
-1. **Brevity in documentation is a virtue.**: "Save facts that change the next action rather than the whole conversation" 
+1. **Brevity in documentation is a virtue.**: "Save facts that change the next action rather than the whole conversation"
+1. **Quality Controls**: Engineering standards + verification of implementation and claims 
 1. **Separation of duties** The planner and the doer are separate. The main session stays focused on thinking and planning, and workers stay narrowly scoped to one task. That means less drift and fewer surprise edits.
 1. **Token costs optimized**: Cheaper where it can be. Each worker gets a suggested model: Opus for hard work, Sonnet for routine
 1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
