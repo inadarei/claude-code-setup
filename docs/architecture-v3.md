@@ -158,14 +158,25 @@ The tool behavior in this document comes from vendor documentation and from comm
 ### ADR-28: The owner of a file decides how the installer writes it
 
 - **Date:** 2026-12-15
-- **Status:** Accepted by the owner.
+- **Status:** Accepted by the owner. ADR-29 replaces the diff with a summary.
 - **Context:** The installer asked before it replaced each file, also a file that contains only our code. The answer "no" kept an old hook. Each update also made a backup that has no use. For `settings.json`, the installer asked but did not show the change.
 - **Files that are fully ours:** `hooks/guard.py` (Claude Code and Codex) and `rules/claude-code-setup.rules`. The installer replaces them with no question and no backup. Thus the changes that a user makes in these files are lost.
 - **Files of the user:** `CLAUDE.md`, each `AGENTS.md`, and `worker.config.toml`. The installer asks and makes a backup. It does not ask if the file is already identical.
-- **Settings:** `~/.claude/settings.json` and `~/.codex/config.toml`. The installer merges our entries, shows the exact change as a unified diff, asks, and makes a backup. A new file has no diff and no question.
+- **Settings:** `~/.claude/settings.json` and `~/.codex/config.toml`. The installer merges our entries, shows the change (see ADR-29), asks, and makes a backup. A new file has no summary and no question.
 - **Safe replacement:** The installer writes a temporary file in the same folder and then renames it. Thus the hook is never partly written. A symbolic link and the file permissions stay. An empty download, or a `guard.py` that is not valid Python, is a failed download: the installed file stays, and the installer reports the failure.
 - **Limit:** For Codex, the decision about `config.toml` is first (ADR-25). If the owner answers "no", or if a download fails, the installer changes none of the other Codex files, except `AGENTS.md`.
 - **Replaces:** The rules R5, R7, and R12 of version 2, only for the files that are fully ours.
+
+### ADR-29: The installer shows a short summary, not a diff
+
+- **Date:** 2026-12-15
+- **Status:** Accepted by the owner. This replaces the diff part of ADR-28.
+- **Context:** The owner tried the installer. A raw JSON diff before the question looks like an error.
+- **Decision:** Before the question, the installer lists the change in plain words. The list comes from the real change, not from a fixed text. If there is only one item, the text uses the singular.
+- **`~/.claude/settings.json`:** The list contains only the entries that are missing. The merge only adds entries, so the text says that all existing settings stay. If the merge also changes the format of the file, one more line says that only the layout changes, not the values.
+- **`~/.codex/config.toml`:** This merge can also change, move, or remove a setting of the user. The installer compares the statements of the old and the new file. It lists each addition, and each changed, moved, or removed setting by name. It shows the old and the new value if they are short. The text says only that all other settings stay.
+- **No terminal:** The installer cannot ask, so it shows no summary. It reports the file as skipped.
+- **Nothing to do:** If the installer changed nothing, skipped nothing, and reported no failure, it prints "Everything is up to date." It does not print this line if a part is not installed, for example because `python3` or `codex` is missing.
 
 ### ADR-25: Codex uses its own settings, and a hook only for workers
 

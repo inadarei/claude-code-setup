@@ -64,8 +64,8 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | I2 | The user can remove version 3 fully. |
 | I3 | The installer tells the user if a manual step is necessary, for example to trust hooks in Codex. |
 | I4 | If a tool cannot enforce a requirement, the documentation says so. |
-| I5 | For Claude Code, the installer installs the hook script and adds its entry to `~/.claude/settings.json` (see D19). It never replaces the settings file. It keeps all other settings. If the settings file exists, it shows the change, asks, and makes a backup first. It replaces the hook script with no question and no backup (see D20). It adds the entry only if the script is there. |
-| I6 | For Codex, the installer changes only the necessary keys in `config.toml`. It shows the change, asks, makes a backup, and checks the result before the rename. It never changes `rules/default.rules`. It replaces its own hook script and its own rules file with no question and no backup (see D20). |
+| I5 | For Claude Code, the installer installs the hook script and adds its entry to `~/.claude/settings.json` (see D19). It never replaces the settings file. It keeps all other settings. If the settings file exists, it lists the missing entries in plain words, asks, and makes a backup first (see D21). It replaces the hook script with no question and no backup (see D20). It adds the entry only if the script is there. |
+| I6 | For Codex, the installer changes only the necessary keys in `config.toml`. It lists each added, changed, moved, or removed setting in plain words (see D21). It asks, makes a backup, and checks the result before the rename. It never changes `rules/default.rules`. It replaces its own hook script and its own rules file with no question and no backup (see D20). |
 
 ## Decisions
 
@@ -82,7 +82,8 @@ All decisions have the date 2026-12-14.
 - **D12:** The installer sets the lead rules in the main configuration of Claude Code and of Codex. A usual session of each tool is thus a lead.
 - **D13:** The lead can push without a prompt, also to `main`.
 - **D14:** Version 3 also gives the lead and worker rules to Codex. It uses the settings of Codex, and a hook only for the limits of a worker. See ADR-25.
-- **D20 (2026-12-15):** The installer replaces files that are fully ours (`guard.py` and `claude-code-setup.rules`) with no question and no backup. It asks before it replaces a file of the user, but not if the file is already identical. It merges settings, and it shows the diff before the question. See ADR-28.
+- **D21 (2026-12-15):** Before the question about a settings file, the installer shows a short summary in plain words, not a diff. The summary comes from the real change. If there is nothing to do, the installer prints "Everything is up to date." See ADR-29.
+- **D20 (2026-12-15):** The installer replaces files that are fully ours (`guard.py` and `claude-code-setup.rules`) with no question and no backup. It asks before it replaces a file of the user, but not if the file is already identical. It merges settings, and it shows the change before the question (D21 replaces the diff). See ADR-28.
 - **D19 (2026-12-15):** The installer adds only our entries to `~/.claude/settings.json`. It never replaces the file, and it keeps all entries of the user. This replaces D18. See ADR-27.
 - **D18 (2026-12-15, replaced by D19):** No program of this project creates or changes `~/.claude/settings.json`. All our user settings for Claude Code go to `~/.claude/settings.local.json`. This replaces the destination in D15. See ADR-26.
 - **D15:** The installer puts the user settings of Claude Code in `~/.claude/settings.json`, not in `~/.claude/settings.local.json`. It adds the `ask` rules for `sudo` and `brew` and the agent teams variable. It does not add the rule for `rm` or the bypass mode. See ADR-24.

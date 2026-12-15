@@ -96,12 +96,7 @@ run_notty() { run notty "$TEST_SH" "$ROOT/installer.sh"; }
 status_is() { [ "$STATUS" -eq "$1" ]; }
 out_has() { case "$OUT" in *"$1"*) true ;; *) false ;; esac; }
 out_lacks() { ! out_has "$1"; }
-out_has_in_order() { # <text...>
-    rest="$OUT"
-    for text in "$@"; do
-        case "$rest" in *"$text"*) rest="${rest#*"$text"}" ;; *) return 1 ;; esac
-    done
-}
+no_diff() { out_lacks '@@' && out_lacks '+++' && out_lacks '--- '; }
 content_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]; }
 missing() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 home_is_empty() { [ -z "$(ls -A "$H")" ]; }
@@ -126,6 +121,7 @@ PYTHON=$(command -v python3) || {
 }
 NEW='new agents'
 NEWGUARD='# new guard'
+UPTODATE='Everything is up to date.'
 
 # hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
 hook_ok() {
@@ -373,7 +369,7 @@ check 'how to remove' out_has 'To remove it'
 cp "$H/.claude/settings.json" "$H/first.json"
 run_tty 'n,n,n'
 check 'second run: exit 0' status_is 0
-check 'second run: no settings question' out_lacks 'add the guard hook'
+check 'second run: no settings question' out_lacks 'needs'
 check 'second run: same file' cmp -s "$H/first.json" "$H/.claude/settings.json"
 check 'second run: no backup' backup_count "$H/.claude/settings.json" 0
 
@@ -384,8 +380,15 @@ printf '%s\n' "$OLDSET" >"$H/old.json"
 chmod 600 "$H/.claude/settings.json"
 run_tty y
 check 'exit 0' status_is 0
-check 'question' out_has "$H/.claude/settings.json exists. Should I add the guard hook, the ask rules for sudo and brew, and the agent teams variable to it [N/y]"
-check 'shows the change before the question' out_has_in_order '-{"theme": "dark"' '+  "theme": "dark",' 'guard.py' 'Should I add the guard hook'
+check 'summary' out_has '
+~/.claude/settings.json needs a few additions:
+  - the guard hook
+  - "ask first" rules for sudo and brew
+  - the agent teams setting
+The file also gets two-space indents: only the layout changes, not the values.
+All your existing settings stay. We make a backup first.
+Should I add them [N/y] '
+check 'no diff' no_diff
 check 'entry' hook_ok "$H/.claude/settings.json"
 check 'others kept' others_kept "$H/old.json" "$H/.claude/settings.json"
 check 'backup content' some_backup_is "$H/.claude/settings.json" "$OLDSET"
@@ -432,7 +435,7 @@ for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
     check 'exit 1' status_is 1
     check 'not changed' content_is "$H/.claude/settings.json" "$bad"
     check 'reported' out_has 'cannot merge the settings safely'
-    check 'no question' out_lacks 'add the guard hook'
+    check 'no question' out_lacks 'needs'
 done
 
 begin 'guard hook: failed download gives no entry'
@@ -590,17 +593,94 @@ run_tty n
 check 'question' out_has "$H/.codex/worker.config.toml exists. Should I overwrite"
 check 'not changed' content_is "$H/.codex/worker.config.toml" mine
 
-begin 'settings.json without a newline at the end: the diff is correct'
-mkdir "$H/.claude"
-printf '{"model": "opus"}' >"$H/.claude/settings.json"
-run_tty n
-check 'exit 0' status_is 0
-check 'diff' out_has_in_order '-{"model": "opus"}
-\ No newline at end of file
-+{
-+  "model": "opus",' 'Should I add'
-check 'not changed' [ "$(cat "$H/.claude/settings.json")" = '{"model": "opus"}' ]
-check 'no backup' backup_count "$H/.claude/settings.json" 0
+# settings_with <Python statements>: a complete settings.json in our format, then changed.
+settings_with() {
+    mkdir -p "$H/.claude"
+    "$PYTHON" - "$H/.claude/settings.json" "$1" <<'PY'
+import json, sys
+entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"'}]}
+d = {"model": "opus", "hooks": {"PreToolUse": [entry]}, "permissions": {"ask": ["Bash(sudo *)", "Bash(brew *)"]},
+     "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}
+exec(sys.argv[2])
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+    cp "$H/.claude/settings.json" "$H/old.json"
+}
+# one_missing <Python statements> <line of the summary>: answer Enter, then y.
+one_missing() {
+    begin "summary: only $2 is missing"
+    settings_with "$1"
+    run_tty ''
+    check 'exit 0' status_is 0
+    check 'summary' out_has "
+~/.claude/settings.json needs one addition:
+  - $2
+All your existing settings stay. We make a backup first.
+Should I add it [N/y] "
+    check 'no diff' no_diff
+    check 'default No: same file' cmp -s "$H/old.json" "$H/.claude/settings.json"
+    check 'default No: no backup' backup_count "$H/.claude/settings.json" 0
+    check 'default No: not up to date' out_lacks "$UPTODATE"
+    run_tty y
+    check 'yes: one backup' backup_count "$H/.claude/settings.json" 1
+    run_tty y
+    check 'then complete: no question' out_lacks '[N/y]'
+    check 'then complete: up to date' out_has "$UPTODATE"
+}
+one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook'
+one_missing 'd["permissions"]["ask"].remove("Bash(sudo *)")' '"ask first" rule for sudo'
+one_missing 'd["permissions"]["ask"].remove("Bash(brew *)")' '"ask first" rule for brew'
+one_missing 'del d["permissions"]' '"ask first" rules for sudo and brew'
+one_missing 'del d["env"]' 'the agent teams setting'
+
+begin 'summary: nothing is missing, but the format is different and there is no ask list'
+settings_with 'd["permissions"] = {"allow": ["Bash(sudo *)"], "deny": ["Bash(brew *)"]}'
+"$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d))' "$H/.claude/settings.json"
+cp "$H/.claude/settings.json" "$H/old.json"
+run_tty y
+check 'no question' out_lacks '[N/y]'
+check 'same file' cmp -s "$H/old.json" "$H/.claude/settings.json"
+
+begin 'summary: a missing newline at the end is not a different format'
+settings_with 'del d["env"]'
+printf '%s' "$(cat "$H/old.json")" >"$H/.claude/settings.json"
+run_tty ''
+check 'question' out_has 'Should I add it [N/y]'
+check 'no layout line' out_lacks 'layout'
+
+begin 'up to date: all tools'
+mkdir -p "$H/.claude" "$H/.codex" "$H/.gemini" "$H/.grok"
+run_notty
+check 'first run: installed' out_has 'Installed:'
+check 'first run: no line' out_lacks "$UPTODATE"
+run_notty
+check 'second run: exit 0' status_is 0
+check 'second run: the line' [ "$OUT" = "$UPTODATE" ]
+printf 'mine\n' >"$H/.grok/AGENTS.md"
+run_notty
+check 'skipped: no line' out_lacks "$UPTODATE"
+check 'skipped: reported' out_has 'Skipped'
+cp "$SRC/AGENTS.md" "$H/.grok/AGENTS.md"
+URL="file://$WORK/does-not-exist"
+run_notty
+check 'failed: exit 1' status_is 1
+check 'failed: no line' out_lacks "$UPTODATE"
+
+for part in python3 codex; do
+    begin "up to date: not without $part"
+    mkdir "$H/.claude" "$H/.codex" "$H/bin"
+    [ "$part" = codex ] || rmdir "$H/.codex"
+    run_notty
+    for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname mkdir mktemp rm python3; do
+        [ "$tool" = "$part" ] || ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+    done
+    RUN_PATH="$H/bin"
+    run_notty
+    check 'exit 0' status_is 0
+    check 'nothing installed' out_lacks 'Installed:'
+    check 'says why' out_has 'not installed'
+    check 'no line' out_lacks "$UPTODATE"
+done
 
 # codex_old: a config.toml with old sandbox keys, comments, and other settings.
 codex_old() {
@@ -658,8 +738,20 @@ codex_old
 C="$H/.codex/config.toml"
 run_tty y
 check 'exit 0' status_is 0
-check 'shows the change' out_has '-sandbox_mode = "workspace-write" # old'
-check 'question' out_has "$C exists. Should I add the lead profile and the worker hook to it [N/y]"
+check 'summary' out_has '
+~/.codex/config.toml needs a few changes:
+  - default_permissions: set to "lead"
+  - approvals_reviewer: set to "user"
+  - features.network_proxy: set to true
+  - the profile lead (limits where the lead can write; network access is on)
+  - the worker hook
+  - sandbox_mode: removed (was "workspace-write"), replaced by the profile lead
+  - approval_policy: "never" -> "on-request"
+  - writable folders: moved to the profile lead
+  - sandbox_workspace_write.network_access: removed (was true), replaced by the profile lead
+All other settings stay. We make a backup first.
+Should I make these changes [N/y] '
+check 'no diff' no_diff
 check 'sandbox_mode removed' no_line "$C" 'sandbox_mode = "workspace-write" # old'
 check 'text with the same words stays' has_line "$C" 'sandbox_mode = "text"'
 check 'old table removed' no_line "$C" '[sandbox_workspace_write]'
@@ -680,7 +772,66 @@ cp "$C" "$H/merged.toml"
 run_tty 'y,y,y'
 check 'second run: same file' cmp -s "$H/merged.toml" "$C"
 check 'second run: one backup' backup_count "$C" 1
-check 'second run: no question' out_lacks 'the lead profile'
+check 'second run: no question' out_lacks 'needs'
+
+# codex_changed <sed program>: a complete config.toml, then changed. Answer Enter.
+codex_changed() {
+    mkdir "$H/.codex"
+    run_notty
+    sed "$1" "$H/.codex/config.toml" >"$H/old.toml"
+    cp "$H/old.toml" "$H/.codex/config.toml"
+    run_tty ''
+    check 'default No: same file' cmp -s "$H/old.toml" "$H/.codex/config.toml"
+    check 'default No: no backup' backup_count "$H/.codex/config.toml" 0
+    check 'no diff' no_diff
+}
+one_change() { # <line of the summary>
+    check 'summary' out_has "
+~/.codex/config.toml needs one change:
+  - $1
+All other settings stay. We make a backup first.
+Should I make this change [N/y] "
+}
+
+begin 'Codex summary: one changed value'
+codex_changed 's/^approval_policy.*/approval_policy = "never"/'
+one_change 'approval_policy: "never" -> "on-request"'
+
+begin 'Codex summary: a long old value is not shown'
+codex_changed 's/^approval_policy.*/approval_policy = { granular = { sandbox_approval = true, rules = true, mcp_elicitations = true } }/'
+one_change 'approval_policy: (a long value) -> "on-request"'
+
+begin 'Codex summary: one removed value'
+codex_changed '1s/^/sandbox_mode = "read-only"\
+/'
+one_change 'sandbox_mode: removed (was "read-only"), replaced by the profile lead'
+
+begin 'Codex summary: an empty old table'
+# shellcheck disable=SC2016 # the text is a sed program
+codex_changed '$s/$/\
+[sandbox_workspace_write]/'
+one_change 'sandbox_workspace_write: removed, replaced by the profile lead'
+
+begin 'Codex summary: a false network_proxy'
+codex_changed 's/^network_proxy.*/network_proxy = false/'
+one_change 'features.network_proxy: false -> true'
+
+begin 'Codex summary: a hook of the user is not a changed value'
+mkdir "$H/.codex"
+cat >"$H/.codex/config.toml" <<'TOML'
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "mine"
+TOML
+run_tty y
+check 'worker hook' out_has '  - the worker hook
+'
+check 'no changed value' out_lacks ' -> '
+check 'no removed value' out_lacks 'removed'
+check 'the hook stays' has_line "$H/.codex/config.toml" 'command = "mine"'
 
 begin 'Codex: answer no'
 codex_old
@@ -702,7 +853,7 @@ URL="file://$H/partial"
 run_tty y
 check 'exit 1' status_is 1
 check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
-check 'no question' out_lacks 'the lead profile'
+check 'no question' out_lacks 'needs'
 check 'no hook' missing "$H/.codex/hooks"
 
 begin 'Codex: no python3'

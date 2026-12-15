@@ -43,7 +43,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 If a file exists, the installer does this:
 
 - **`guard.py` and `claude-code-setup.rules`:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
-- **`settings.json` and `config.toml`:** It adds only our entries. It shows the change and asks first.
+- **`settings.json` and `config.toml`:** It shows a short list of what it adds or changes, and asks first. In `settings.json`, it only adds entries. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
 The default answer is "no". If you answer "y", the installer makes a backup first.
@@ -69,7 +69,7 @@ Obey this sequence. An entry without the script blocks the tools.
 
 ## Codex
 
-Codex uses its sandbox and command rules. The installer shows the change to `config.toml` and asks first. If you answer "no", it installs only `AGENTS.md` for Codex.
+Codex uses its sandbox and command rules. The installer lists the changes to `config.toml` and asks first. If you answer "no", it installs only `AGENTS.md` for Codex.
 
 The lead (your usual session):
 
