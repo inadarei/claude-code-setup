@@ -61,9 +61,15 @@ If you run in Herdr (`$HC_TERMINAL_ID` is set), start each worker with `hc`, so 
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker claude --model <model> --permission-mode auto "You are a worker. <exact task and files>. Report with hc send $HC_TERMINAL_ID when done or stuck."
 ```
 
+In Codex, use this command (`-p worker` loads the worker settings). Request escalation for `hc run`, and write the value of `$HC_TERMINAL_ID`, not the variable:
+
+```sh
+hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-daemon -p worker -m <model> "You are a worker. <exact task and files>. Report with hc send <terminal id> when done or stuck."
+```
+
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker."
 
-- Never cross-launch another agent runtime: Claude Code starts `claude`, Codex starts `codex`, Antigravity starts `agy`. `AGENT_ROLE` and the flags in the example are for Claude Code.
+- Never cross-launch another agent runtime: Claude Code starts `claude`, Codex starts `codex`, Antigravity starts `agy`. The flags in each example are only for that runtime.
 - Check `hc templates` first and use a fitting template for your own runtime if one exists.
 - Always use `--bg`, a clear `--name`, and an exact narrow scope.
 - Wait with `hc wait --children all` (one wait per tool call; never sleep or poll in a loop).

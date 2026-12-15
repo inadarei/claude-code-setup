@@ -14,10 +14,19 @@ case_no=0
 
 # Sources with known content, served through a file:// URL.
 SRC="$WORK/src"
-mkdir -p "$SRC/.claude" "$SRC/hooks" "$WORK/tmp"
+mkdir -p "$SRC/hooks" "$SRC/codex" "$WORK/tmp" "$WORK/stub"
+cp "$ROOT/codex/worker.config.toml" "$ROOT/codex/claude-code-setup.rules" "$SRC/codex/"
+# A codex command that accepts each file. One case uses the real command.
+REAL_PATH="$PATH"
+cat >"$WORK/stub/codex" <<'STUB'
+#!/bin/sh
+[ "$1" = features ] && echo 'network_proxy  experimental  true'
+exit 0
+STUB
+chmod +x "$WORK/stub/codex"
+PATH="$WORK/stub:$PATH"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
 printf 'new agents\n' >"$SRC/AGENTS.md"
-printf '{"new": "settings"}\n' >"$SRC/.claude/settings.local.json"
 
 # run.py tty <answers> <command>: run in a new pty. Send one answer per prompt.
 #   Answers are separated by commas. An empty answer is Enter only.
@@ -110,7 +119,6 @@ PYTHON=$(command -v python3) || {
     exit 1
 }
 NEW='new agents'
-NEWSET='{"new": "settings"}'
 NEWGUARD='# new guard'
 
 # hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
@@ -130,6 +138,8 @@ others_kept() {
 import json, sys
 old, new = (json.load(open(f)) for f in sys.argv[1:])
 new["hooks"]["PreToolUse"].pop()
+if new.pop("permissions") != {"ask": ["Bash(sudo *)", "Bash(brew *)"]} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
+    sys.exit(1)
 for name in ("PreToolUse",):
     if name not in old.get("hooks", {}) and not new["hooks"][name]:
         del new["hooks"][name]
@@ -151,8 +161,8 @@ mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
 check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$NEW"
-check 'settings' content_is "$H/.claude/settings.local.json" "$NEWSET"
-check 'bypassPermissions line' out_has 'bypassPermissions'
+check 'no settings.local.json' missing "$H/.claude/settings.local.json"
+check 'no bypassPermissions line' out_lacks 'bypassPermissions'
 check 'no question' out_lacks 'Should I overwrite'
 check 'no backup' backup_count "$H/.claude/CLAUDE.md" 0
 check 'no .codex' missing "$H/.codex"
@@ -227,11 +237,19 @@ done
 begin 'one answer for each file'
 mkdir "$H/.claude"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
-printf 'old s\n' >"$H/.claude/settings.local.json"
+mkdir "$H/.claude/hooks"
+printf '# old guard\n' >"$H/.claude/hooks/guard.py"
 run_tty 'y,n'
 check 'first file overwritten' content_is "$H/.claude/CLAUDE.md" "$NEW"
-check 'second file not changed' content_is "$H/.claude/settings.local.json" 'old s'
-check 'no bypassPermissions line' out_lacks 'bypassPermissions'
+check 'second file not changed' content_is "$H/.claude/hooks/guard.py" '# old guard'
+
+begin 'settings.local.json is not changed'
+mkdir "$H/.claude"
+printf 'old s\n' >"$H/.claude/settings.local.json"
+run_tty 'y,y,y'
+check 'not changed' content_is "$H/.claude/settings.local.json" 'old s'
+check 'no backup' backup_count "$H/.claude/settings.local.json" 0
+check 'tells the user' out_has 'only in a session that starts in the home folder'
 
 begin 'no terminal: skip the existing file, install the other file'
 mkdir "$H/.claude"
@@ -239,7 +257,7 @@ printf 'old\n' >"$H/.claude/CLAUDE.md"
 run_notty
 check 'exit 0' status_is 0
 check 'not changed' content_is "$H/.claude/CLAUDE.md" old
-check 'settings installed' content_is "$H/.claude/settings.local.json" "$NEWSET"
+check 'hook installed' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
 check 'no question' out_lacks 'Should I overwrite'
 
 begin 'failed download'
@@ -249,7 +267,7 @@ printf 'old\n' >"$H/.claude/CLAUDE.md"
 run_tty 'y'
 check 'exit 1' status_is 1
 check 'not changed' content_is "$H/.claude/CLAUDE.md" old
-check 'no new file' missing "$H/.claude/settings.local.json"
+check 'no new file' missing "$H/.claude/hooks/guard.py"
 check 'no config folder' missing "$H/.gemini/config"
 check 'no question' out_lacks 'Should I overwrite'
 check 'reported' out_has 'download failed'
@@ -262,8 +280,7 @@ URL="file://$H/partial"
 run_notty
 check 'exit 1' status_is 1
 check 'CLAUDE.md installed' content_is "$H/.claude/CLAUDE.md" "$NEW"
-check 'no settings' missing "$H/.claude/settings.local.json"
-check 'no bypassPermissions line' out_lacks 'bypassPermissions'
+check 'no settings' missing "$H/.claude/settings.json"
 
 begin 'empty download'
 mkdir "$H/.grok" "$H/empty"
@@ -320,13 +337,14 @@ check 'reported' out_has 'not a regular file'
 begin 'script piped to sh, with a terminal'
 mkdir "$H/.claude"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
-printf 'old s\n' >"$H/.claude/settings.local.json"
+mkdir "$H/.claude/hooks"
+printf '# old guard\n' >"$H/.claude/hooks/guard.py"
 # shellcheck disable=SC2016 # the inner shell expands the variables
 run tty 'n,y' sh -c 'cat "$1" | "$2"' - "$ROOT/installer.sh" "$TEST_SH"
 check 'exit 0' status_is 0
 check 'first file not changed' content_is "$H/.claude/CLAUDE.md" 'old a'
-check 'second file overwritten' content_is "$H/.claude/settings.local.json" "$NEWSET"
-check 'backup content' some_backup_is "$H/.claude/settings.local.json" 'old s'
+check 'second file overwritten' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
+check 'backup content' some_backup_is "$H/.claude/hooks/guard.py" '# old guard'
 
 begin 'script piped to sh, without a terminal'
 mkdir "$H/.claude"
@@ -335,7 +353,7 @@ printf 'old\n' >"$H/.claude/CLAUDE.md"
 run notty sh -c 'cat "$1" | "$2"' - "$ROOT/installer.sh" "$TEST_SH"
 check 'exit 0' status_is 0
 check 'not changed' content_is "$H/.claude/CLAUDE.md" old
-check 'settings installed' content_is "$H/.claude/settings.local.json" "$NEWSET"
+check 'hook installed' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
 
 begin 'guard hook: fresh install'
 mkdir "$H/.claude"
@@ -360,7 +378,7 @@ printf '%s\n' "$OLDSET" >"$H/old.json"
 chmod 600 "$H/.claude/settings.json"
 run_tty y
 check 'exit 0' status_is 0
-check 'question' out_has "$H/.claude/settings.json exists. Should I add the guard hook to it [N/y]"
+check 'question' out_has "$H/.claude/settings.json exists. Should I add the guard hook, the ask rules for sudo and brew, and the agent teams variable to it [N/y]"
 check 'entry' hook_ok "$H/.claude/settings.json"
 check 'others kept' others_kept "$H/old.json" "$H/.claude/settings.json"
 check 'backup content' some_backup_is "$H/.claude/settings.json" "$OLDSET"
@@ -382,16 +400,22 @@ check 'entry' hook_ok "$H/dotfiles/settings.json"
 begin 'guard hook: answer no for each question'
 mkdir -p "$H/.claude/hooks"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
-printf 'old s\n' >"$H/.claude/settings.local.json"
 printf '# old guard\n' >"$H/.claude/hooks/guard.py"
 printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
 run_tty 'n,n,n,n'
 check 'exit 0' status_is 0
 check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" 'old a'
-check 'settings.local.json' content_is "$H/.claude/settings.local.json" 'old s'
 check 'guard.py' content_is "$H/.claude/hooks/guard.py" '# old guard'
 check 'settings.json' content_is "$H/.claude/settings.json" "$OLDSET"
 check 'no backup' backup_count "$H/.claude/settings.json" 0
+
+begin 'Claude settings: a value of the user stays'
+mkdir "$H/.claude"
+printf '%s\n' '{"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}}' >"$H/.claude/settings.json"
+run_tty y
+check 'values' "$PYTHON" -c 'import json, sys
+d = json.load(open(sys.argv[1])); del d["hooks"]
+sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
 
 for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
     begin "guard hook: settings.json '$bad' is not changed"
@@ -400,14 +424,13 @@ for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
     run_tty y
     check 'exit 1' status_is 1
     check 'not changed' content_is "$H/.claude/settings.json" "$bad"
-    check 'reported' out_has 'cannot read it as JSON settings'
+    check 'reported' out_has 'cannot merge the settings safely'
     check 'no question' out_lacks 'add the guard hook'
 done
 
 begin 'guard hook: failed download gives no entry'
-mkdir "$H/.claude" "$H/partial" "$H/partial/.claude"
+mkdir "$H/.claude" "$H/partial"
 cp "$SRC/AGENTS.md" "$H/partial/"
-cp "$SRC/.claude/settings.local.json" "$H/partial/.claude/"
 URL="file://$H/partial"
 run_notty
 check 'exit 1' status_is 1
@@ -426,6 +449,171 @@ check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$NEW"
 check 'no hooks folder' missing "$H/.claude/hooks"
 check 'no settings.json' missing "$H/.claude/settings.json"
 check 'says why' out_has 'need python3'
+
+# codex_old: a config.toml with old sandbox keys, comments, and other settings.
+codex_old() {
+    mkdir -p "$H/.codex/rules"
+    cat >"$H/.codex/config.toml" <<'TOML'
+# my comment
+sandbox_mode = "workspace-write" # old
+model = "m" # keep this
+approval_policy = "never"
+notify = ["a", "[x]", """
+sandbox_mode = "text"
+"""]
+
+[sandbox_workspace_write]
+# my folders
+writable_roots = [
+    "/data/a b", # one
+    '/data/c',
+]
+network_access = true
+
+[features]
+other = true
+
+[projects."/x/sandbox_mode"]
+trust_level = "trusted"
+TOML
+    cp "$H/.codex/config.toml" "$H/old.toml"
+    printf 'prefix_rule(pattern=["ls"], decision="allow")\n' >"$H/.codex/rules/default.rules"
+    chmod 600 "$H/.codex/config.toml"
+}
+has_line() { grep -Fxq -- "$2" "$1"; }
+no_line() { ! has_line "$@"; }
+
+begin 'Codex: fresh install'
+mkdir "$H/.codex"
+run_notty
+check 'exit 0' status_is 0
+check 'guard.py' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
+check 'rules' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/.codex/rules/claude-code-setup.rules"
+check 'worker settings' cmp -s "$ROOT/codex/worker.config.toml" "$H/.codex/worker.config.toml"
+check 'profile' has_line "$H/.codex/config.toml" 'default_permissions = "lead"'
+check 'hook' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/guard.py codex\""
+check 'manual step' out_has 'enter /hooks'
+
+begin 'Codex: merge keeps the other settings'
+codex_old
+C="$H/.codex/config.toml"
+run_tty y
+check 'exit 0' status_is 0
+check 'shows the change' out_has '-sandbox_mode = "workspace-write" # old'
+check 'question' out_has "$C exists. Should I add the lead profile and the worker hook to it [N/y]"
+check 'sandbox_mode removed' no_line "$C" 'sandbox_mode = "workspace-write" # old'
+check 'text with the same words stays' has_line "$C" 'sandbox_mode = "text"'
+check 'old table removed' no_line "$C" '[sandbox_workspace_write]'
+check 'root 1' has_line "$C" '"/data/a b" = "write"'
+check 'root 2' has_line "$C" '"/data/c" = "write"'
+check 'approval' has_line "$C" 'approval_policy = "on-request"'
+check 'reviewer' has_line "$C" 'approvals_reviewer = "user"'
+for line in '# my comment' 'model = "m" # keep this' '# my folders' 'other = true' '[projects."/x/sandbox_mode"]' 'trust_level = "trusted"'; do
+    check "kept: $line" has_line "$C" "$line"
+done
+check 'one features table' [ "$(grep -c '^\[features\]' "$C")" -eq 1 ]
+check 'proxy' has_line "$C" 'network_proxy = true'
+check 'backup' some_backup_is "$C" "$(cat "$H/old.toml")"
+# shellcheck disable=SC2012 # the test controls the file name
+check 'permissions kept' [ "$(ls -l "$C" | cut -c1-10)" = '-rw-------' ]
+check 'default.rules not changed' content_is "$H/.codex/rules/default.rules" 'prefix_rule(pattern=["ls"], decision="allow")'
+cp "$C" "$H/merged.toml"
+run_tty 'y,y,y'
+check 'second run: same file' cmp -s "$H/merged.toml" "$C"
+check 'second run: one backup' backup_count "$C" 1
+check 'second run: no question' out_lacks 'the lead profile'
+
+begin 'Codex: answer no'
+codex_old
+run_tty n
+check 'exit 0' status_is 0
+check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
+check 'no backup' backup_count "$H/.codex/config.toml" 0
+
+for bad in 'default_permissions = "mine"' 'sandbox_workspace_write = { writable_roots = ["/a"] }' '[permissions.lead.filesystem]' 'a = ['; do
+    begin "Codex: '$bad' is not changed"
+    mkdir "$H/.codex"
+    printf '%s\n' "$bad" >"$H/.codex/config.toml"
+    run_tty y
+    check 'exit 1' status_is 1
+    check 'not changed' content_is "$H/.codex/config.toml" "$bad"
+    check 'says why' out_has 'Error: '
+    check 'reported' out_has 'cannot merge the settings safely'
+done
+
+begin 'Codex does not accept the result'
+codex_old
+mkdir "$H/bin"
+printf '#!/bin/sh\necho bad file\nexit 1\n' >"$H/bin/codex"
+chmod +x "$H/bin/codex"
+RUN_PATH="$H/bin:$PATH"
+run_tty y
+check 'exit 1' status_is 1
+check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
+check 'says why' out_has 'bad file'
+
+begin 'the real codex command'
+if ! (PATH="$REAL_PATH" && command -v codex >/dev/null 2>&1); then
+    printf '    (not run: there is no codex command)\n'
+else
+    codex_old
+    printf 'prefix_rule(pattern=["env"], decision="allow")\nprefix_rule(pattern=["hc", "run"], decision="allow")\n' >"$H/.codex/rules/default.rules"
+    RUN_PATH="$REAL_PATH"
+    run_tty y
+    check 'exit 0' status_is 0
+    check 'merged' has_line "$H/.codex/config.toml" 'default_permissions = "lead"'
+    check 'warning for env' out_has 'allows "env x"'
+    check 'no warning for sh' out_lacks 'allows "sh'
+    decision() { # <wanted> <command...>
+        want="$1"
+        shift
+        PATH="$REAL_PATH" CODEX_HOME="$H/.codex" codex execpolicy check --rules "$H/.codex/rules/default.rules" \
+            --rules "$H/.codex/rules/claude-code-setup.rules" "$@" 2>/dev/null | grep -q "],\"decision\":\"$want\""
+    }
+    for c in 'hc run --bg x' 'codex x' 'claude -p x' 'agy x' 'env AGENT_ROLE=worker codex'; do
+        # shellcheck disable=SC2086 # the words are separate arguments
+        check "prompt: $c" decision prompt $c
+    done
+    for c in 'hc ls' 'hc read x' 'hc get x' 'hc wait x' 'hc send x y' 'hc templates' 'git add a' 'git commit' 'git push' 'git pull' 'git fetch'; do
+        # shellcheck disable=SC2086
+        check "allow: $c" decision allow $c
+    done
+    for c in 'gh pr merge 1' 'hc exec x' 'hc keys x' 'hc put x'; do
+        # shellcheck disable=SC2086
+        check "forbidden: $c" decision forbidden $c
+    done
+
+    # The sandbox itself, in a repository that is not in a temporary folder.
+    if [ "$(uname)" = Darwin ]; then
+        R=$(mktemp -d "$ROOT/tests/.sandbox-test.XXXXXX")
+        trap 'chmod -R u+rwx "$WORK"; rm -rf "$WORK" "$R"' EXIT
+        git init -q -b main "$R"
+        git -C "$R" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m first
+        mkdir "$R/src" "$R/docs"
+        boxed() { # <codex sandbox arguments>
+            (cd "$R" && HOME="$H" CODEX_HOME="$H/.codex" PATH="$REAL_PATH" codex sandbox "$@" >/dev/null 2>&1)
+        }
+        refused() { ! boxed "$@"; }
+        check 'lead: src refused' refused -- touch src/a
+        check 'lead: docs' boxed -- touch docs/a
+        check 'lead: README.md' boxed -- touch README.md
+        check 'worker: main checkout refused' refused -p worker -- touch src/a
+        # shellcheck disable=SC2016 # the inner shell expands the variables
+        check 'worker: worktree and commit' boxed -p worker -- sh -c 'git worktree add -b w .claude/worktrees/w && cd .claude/worktrees/w && touch a && git add a && git -c user.name=t -c user.email=t@example.com commit -m w'
+    fi
+fi
+
+begin 'Codex: no codex command'
+mkdir "$H/.codex" "$H/bin"
+for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname mkdir mktemp rm python3; do
+    ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+done
+RUN_PATH="$H/bin"
+run_notty
+check 'exit 0' status_is 0
+check 'AGENTS.md' content_is "$H/.codex/AGENTS.md" "$NEW"
+check 'no config.toml' missing "$H/.codex/config.toml"
+check 'says why' out_has 'need python3 and the codex command'
 
 begin 'incomplete script runs nothing'
 mkdir "$H/.claude"

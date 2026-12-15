@@ -1,6 +1,6 @@
 #!/bin/sh
-# Installs AGENTS.md, the Claude Code settings, and the guard hook for the tools
-# on this computer.
+# Installs AGENTS.md, the guard hook, and the Claude Code and Codex settings for
+# the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 #
 # All code is in functions, and main is called on the last line. Thus, an
@@ -107,117 +107,327 @@ install_file() {
     add_installed "$2"
 }
 
-# write_merge_script <file>: the Python program that adds the hook entry.
-# "check" changes nothing. Exit 0: the entry is there. Exit 10: it is not there.
+# write_merge_script <file>: the Python program that changes the settings files.
+# Use: merge.py check|write claude|codex <settings file> <hook script>
+# "check" shows a Codex change and changes nothing.
+# Exit 0: nothing to change, or written. Exit 10: there is a change to make.
 write_merge_script() {
     cat >"$1" <<'PY'
-import json, os, stat, sys, tempfile
+import difflib, json, os, re, shlex, stat, subprocess, sys, tempfile
 
 ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}],
 }
+TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+TOKEN = re.compile(r"""\"{3}(?:\\.|[^\\])*?\"{3}|'{3}.*?'{3}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|.""", re.S)
+LEAD = """
+# Added by claude-code-setup: the lead can write only documentation, temporary files, and caches.
+[permissions.lead.filesystem]
+":root" = "read"
+":tmpdir" = "write"
+":slash_tmp" = "write"
+"~/.npm" = "write"
+"~/.cache" = "write"
+"~/.cargo" = "write"
+"~/go/pkg" = "write"
+"~/Library/Caches" = "write"
+%s
+[permissions.lead.filesystem.":workspace_roots"]
+"." = "read"
+"docs" = "write"
+"README.md" = "write"
+
+[permissions.lead.network]
+enabled = true
+
+[permissions.lead.network.domains]
+"*" = "allow"
+"""
+HOOK = """
+# Added by claude-code-setup: the limits of a worker. A lead gets no answer.
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = %s
+timeout = 10
+"""
 
 
-def merge(action, path):
+def claude(text, guard):
+    data = json.loads(text) if text is not None else {}
+    before = json.dumps(data)
+    entries = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    if not isinstance(entries, list):
+        raise ValueError("PreToolUse is not a list")
+    if not any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        entries.append(ENTRY)
+    permissions = data.setdefault("permissions", {})
+    ask = permissions.setdefault("ask", [])
+    if not isinstance(ask, list):
+        raise ValueError("permissions.ask is not a list")
+    for rule in ("Bash(sudo *)", "Bash(brew *)"):
+        if not any(rule in permissions.get(k, []) for k in ("ask", "allow", "deny")):
+            ask.append(rule)
+    data.setdefault("env", {}).setdefault(TEAMS, "1")
+    return text if json.dumps(data) == before else json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def statements(text):
+    """Split TOML into complete statements: [text, path of the key, value]. The texts together are the input."""
+    result, table, start, depth, body, equals = [], [], 0, 0, "", None
+    if text and not text.endswith("\n"):
+        text += "\n"
+    for m in TOKEN.finditer(text):
+        t = m[0]
+        if t in "[{":
+            depth += 1
+        elif t in "]}":
+            depth -= 1
+        if t == "=" and equals is None:
+            equals = len(body)
+        if t[0] != "#":
+            body += t
+        if t != "\n" or depth:
+            continue
+        parts = lambda s: [p.strip("\"'") for p in re.findall(r"\"[^\"]*\"|'[^']*'|[^.\s\[\]]+", s)]
+        if body.strip().startswith("["):
+            table = parts(body)
+            path, value = table, None
+        elif equals is not None:
+            path, value = table + parts(body[:equals]), body[equals + 1:].strip()
+        else:
+            path, value = [], None
+        result.append([text[start:m.end()], path, value])
+        start, body, equals = m.end(), "", None
+    if start != len(text):
+        raise ValueError("cannot read the end of the file")
+    return result
+
+
+def codex(text, guard):
+    text = text or ""
+    items = statements(text)
+    values = {".".join(path): value for _, path, value in items if value is not None}
+    if values.get("default_permissions", '"lead"').strip("\"'") != "lead":
+        raise ValueError("it has a different default_permissions (%s)" % values["default_permissions"])
+    has_lead = any(path[:2] == ["permissions", "lead"] for _, path, _ in items)
+    if has_lead and "default_permissions" not in values:
+        raise ValueError("it already has a different profile with the name lead")
+    roots = []
+    for name, value in values.items():
+        if name == "sandbox_workspace_write":
+            raise ValueError("sandbox_workspace_write is an inline table")
+        if name == "sandbox_workspace_write.writable_roots":
+            strings = [t for t in TOKEN.findall(value) if t[0] in "\"'"]
+            roots = [json.loads(t) if t[0] == '"' else t[1:-1] for t in strings]
+    if has_lead and roots:
+        raise ValueError("it has the profile lead and also sandbox_workspace_write.writable_roots. Move the folders to the profile")
+    wanted = {"default_permissions": '"lead"', "approval_policy": '"on-request"', "approvals_reviewer": '"user"'}
+    out, top, features, dropped = [], 0, None, False
+    for line, path, value in items:
+        if path[:1] in (["sandbox_mode"], ["sandbox_workspace_write"]):
+            dropped = True
+            continue
+        if dropped and not line.strip():
+            continue  # the empty lines of a removed part
+        if dropped and value is None and path and out and out[-1].strip():
+            out.append("\n")
+        dropped = False
+        if len(path) == 1 and value is not None:
+            if path[0] in wanted:
+                want = wanted.pop(path[0])
+                if value.strip("\"'") != want.strip('"'):
+                    line = "%s = %s\n" % (path[0], want)
+        if path == ["features", "network_proxy"]:
+            features = "done"
+            if value != "true":
+                line = "network_proxy = true\n"
+        out.append(line)
+        if len(path) == 1 and value is not None and line.strip():
+            top = len(out)
+        if path == ["features"] and value is None and features is None:
+            features = len(out)
+    if isinstance(features, int):
+        out.insert(features, "network_proxy = true\n")
+    out[top:top] = ["%s = %s\n" % item for item in wanted.items()] + (["\n"] if wanted and out[top:] and out[top].strip() else [])
+    if features is None:
+        out.append("\n[features]\nnetwork_proxy = true\n")
+    if not has_lead:
+        out.append(LEAD % "".join('%s = "write"\n' % json.dumps(r, ensure_ascii=False) for r in roots if r not in {"~/.npm", "~/.cache", "~/.cargo", "~/go/pkg", "~/Library/Caches"}))
+    if not any(path[:1] == ["hooks"] and "guard.py" in (value or "") for _, path, value in items):
+        out.append(HOOK % json.dumps("python3 %s codex" % shlex.quote(guard), ensure_ascii=False))
+    return "".join(out)
+
+
+def codex_accepts(text):
+    """Let Codex parse the new file in a temporary folder. This uses no model."""
+    with tempfile.TemporaryDirectory() as home:
+        with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as f:
+            f.write(text)
+        r = subprocess.run(["codex", "features", "list"], env=dict(os.environ, CODEX_HOME=home), cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    output = r.stdout.decode("utf-8", "replace")
+    if r.returncode:
+        raise ValueError("Codex does not accept the merged file: " + " ".join(output.split())[:400])
+    if not re.search(r"(?m)^network_proxy\s.*\btrue\s*$", output):
+        raise ValueError("Codex does not use the merged values")
+
+
+def merge(action, kind, path, guard):
     path = os.path.realpath(path)  # keep a symbolic link: write to its target
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        with open(path, encoding="utf-8", newline="") as f:
+            old = f.read()
         mode = stat.S_IMODE(os.stat(path).st_mode)
     except FileNotFoundError:
         mask = os.umask(0)
         os.umask(mask)
-        data, mode = {}, 0o666 & ~mask
-    entries = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if not isinstance(entries, list):
-        raise ValueError("PreToolUse is not a list")
-    if any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        old, mode = None, 0o666 & ~mask
+    new = {"claude": claude, "codex": codex}[kind](old, guard)
+    if new == old:
         return 0
+    if kind == "codex":
+        codex_accepts(new)
     if action == "check":
+        if kind == "codex" and old is not None:
+            print("\nChange to %s:" % path)
+            print("".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), "now", "new")))
         return 10
-    entries.append(ENTRY)
-    fd, new = tempfile.mkstemp(prefix=".settings.", dir=os.path.dirname(path))
+    fd, temporary = tempfile.mkstemp(prefix=".settings.", dir=os.path.dirname(path))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-        os.chmod(new, mode)
-        os.replace(new, path)  # the file is never partly written
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(new)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)  # the file is never partly written
     finally:
-        if os.path.exists(new):
-            os.unlink(new)
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     return 0
 
 
 try:
     sys.exit(merge(*sys.argv[1:]))
 except Exception as error:
-    sys.exit("Error: %s: %s" % (sys.argv[2], error))
+    sys.exit("Error: %s: %s" % (sys.argv[3], error))
 PY
 }
 
-# Install the guard hook script, then add its entry to settings.json.
-# Python reads nothing from standard input: it can be this script.
-install_guard_hook() {
-    guard="$claude_dir/hooks/guard.py"
-    user_settings="$claude_dir/settings.json"
+have_python() { python3 -I -c 'import json' </dev/null >/dev/null 2>&1; }
 
-    if ! python3 -I -c 'import json' </dev/null >/dev/null 2>&1; then
-        printf '\nThe guard hook is not installed: the hook and the settings change need python3.\n'
-        return 0
-    fi
-
+# install_guard_script <destination>: true if a good script is there at the end.
+install_guard_script() {
+    guard_dir=$(dirname "$1")
     fetch hooks/guard.py "$tmp_dir/guard.py"
-    if [ -s "$tmp_dir/guard.py" ] && [ ! -d "$claude_dir/hooks" ] &&
-        ! mkdir "$claude_dir/hooks"; then
-        add_failed "$guard (cannot make the folder)"
-    elif install_file "$tmp_dir/guard.py" "$guard"; then
-        chmod +x "$guard" || add_failed "$guard (cannot make it executable)"
+    if [ -s "$tmp_dir/guard.py" ] && [ ! -d "$guard_dir" ] && ! mkdir "$guard_dir"; then
+        add_failed "$1 (cannot make the folder)"
+    elif install_if_new "$tmp_dir/guard.py" "$1"; then
+        chmod +x "$1" || add_failed "$1 (cannot make it executable)"
     fi
+    [ -s "$1" ] && python3 -I -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' \
+        "$1" </dev/null >/dev/null 2>&1
+}
 
-    # An entry without a good script blocks all tools.
-    if [ ! -s "$guard" ] ||
-        ! python3 -I -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' \
-            "$guard" </dev/null >/dev/null 2>&1; then
-        add_failed "$user_settings (hook not added: $guard is missing or damaged)"
-        return 1
-    fi
-
-    if [ -e "$user_settings" ] && [ ! -f "$user_settings" ]; then
-        add_failed "$user_settings (not a regular file)"
+# merge_settings claude|codex <settings file> <hook script> <what is added>
+# True if the file was changed.
+merge_settings() {
+    if [ -e "$2" ] && [ ! -f "$2" ]; then
+        add_failed "$2 (not a regular file)"
         return 1
     fi
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
-    python3 -I "$merge" check "$user_settings" </dev/null
+    python3 -I "$merge" check "$1" "$2" "$3" </dev/null
     case $? in
-        0) return 0 ;;
+        0) return 1 ;;
         10) ;;
         *)
-            add_failed "$user_settings (cannot read it as JSON settings; file not changed)"
+            add_failed "$2 (cannot merge the settings safely; file not changed)"
             return 1
             ;;
     esac
 
     note=""
-    if [ -e "$user_settings" ]; then
-        if ! confirm "$user_settings exists. Should I add the guard hook to it"; then
-            add_skipped "$user_settings"
+    if [ -e "$2" ]; then
+        if ! confirm "$2 exists. Should I add $4 to it"; then
+            add_skipped "$2"
             return 1
         fi
-        if ! make_backup "$user_settings"; then
-            add_failed "$user_settings (cannot make a backup; file not changed)"
+        if ! make_backup "$2"; then
+            add_failed "$2 (cannot make a backup; file not changed)"
             return 1
         fi
         note="; backup: $backup"
     fi
-    if ! python3 -I "$merge" write "$user_settings" </dev/null; then
-        add_failed "$user_settings (cannot write; file not changed)"
+    if ! python3 -I "$merge" write "$1" "$2" "$3" </dev/null; then
+        add_failed "$2 (cannot write; file not changed)"
         return 1
     fi
-    add_installed "$user_settings (guard hook added$note)"
-    hook_added=yes
+    add_installed "$2 (added $4$note)"
+}
+
+# Install the guard hook script, then merge the settings into settings.json.
+install_claude_settings() {
+    guard="$claude_dir/hooks/guard.py"
+    if ! have_python; then
+        printf '\nThe guard hook is not installed: the hook and the settings change need python3.\n'
+        return 0
+    fi
+    # An entry without a good script blocks all tools.
+    if ! install_guard_script "$guard"; then
+        add_failed "$claude_dir/settings.json (hook not added: $guard is missing or damaged)"
+        return 1
+    fi
+    if merge_settings claude "$claude_dir/settings.json" "$guard" \
+        "the guard hook, the ask rules for sudo and brew, and the agent teams variable"; then
+        hook_added=yes
+    fi
+}
+
+# Warn if a wide allow rule of the user runs a program outside the sandbox.
+check_default_rules() {
+    [ -f "$codex_dir/rules/default.rules" ] || return 0
+    for probe in 'env x' 'sh -c x' 'bash -lc x' 'zsh -lc x' 'python3 x' 'node x' 'hc file' 'cp x' 'mv x' 'tee x'; do
+        # shellcheck disable=SC2086 # the words of the probe are separate arguments
+        if codex execpolicy check --rules "$codex_dir/rules/default.rules" $probe </dev/null 2>/dev/null |
+            grep -q '],"decision": *"allow"'; then
+            printf '\nWarning: %s allows "%s". Such a command runs outside the sandbox without a prompt and can defeat the rules of the lead. Examine that file. The installer does not change it.\n' \
+                "$codex_dir/rules/default.rules" "$probe"
+        fi
+    done
+}
+
+install_codex_settings() {
+    if ! have_python || ! command -v codex >/dev/null 2>&1; then
+        printf '\nThe Codex settings are not installed: they need python3 and the codex command.\n'
+        return 0
+    fi
+    guard="$codex_dir/hooks/guard.py"
+    if ! install_guard_script "$guard"; then
+        add_failed "$codex_dir/config.toml (not changed: $guard is missing or damaged)"
+        return 1
+    fi
+    fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
+    fetch codex/worker.config.toml "$tmp_dir/worker.toml"
+    if [ -d "$codex_dir/rules" ] || mkdir "$codex_dir/rules"; then
+        install_if_new "$tmp_dir/codex.rules" "$codex_dir/rules/claude-code-setup.rules"
+    else
+        add_failed "$codex_dir/rules (cannot make the folder)"
+    fi
+    install_if_new "$tmp_dir/worker.toml" "$codex_dir/worker.config.toml"
+    if merge_settings codex "$codex_dir/config.toml" "$guard" "the lead profile and the worker hook"; then
+        codex_added=yes
+    fi
+    check_default_rules
+}
+
+# install_if_new <temporary file> <destination>: no question for an equal file.
+install_if_new() {
+    if [ -s "$1" ] && cmp -s "$1" "$2"; then
+        return 0
+    fi
+    install_file "$1" "$2"
 }
 
 main() {
@@ -234,8 +444,8 @@ main() {
     installed=""
     skipped=""
     failed=""
-    settings_installed=no
     hook_added=no
+    codex_added=no
 
     if [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
         [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ]; then
@@ -262,19 +472,15 @@ main() {
     fi
 
     agents="$tmp_dir/AGENTS.md"
-    settings="$tmp_dir/settings.local.json"
     fetch AGENTS.md "$agents"
 
     if [ -d "$claude_dir" ]; then
-        fetch .claude/settings.local.json "$settings"
         install_file "$agents" "$claude_dir/CLAUDE.md"
-        if install_file "$settings" "$claude_dir/settings.local.json"; then
-            settings_installed=yes
-        fi
-        install_guard_hook
+        install_claude_settings
     fi
     if [ -d "$codex_dir" ]; then
         install_file "$agents" "$codex_dir/AGENTS.md"
+        install_codex_settings
     fi
     if [ -d "$gemini_dir" ]; then
         if [ -d "$gemini_dir/config" ] || [ ! -s "$agents" ] ||
@@ -291,13 +497,18 @@ main() {
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
-    if [ "$settings_installed" = yes ]; then
-        printf '\nWarning: the installed settings enable bypassPermissions: Claude Code does most actions without a permission prompt.\n'
+    if [ -e "$claude_dir/settings.local.json" ]; then
+        printf '\n%s is not changed. Claude Code reads it, and a bypassPermissions mode in it, only in a session that starts in the home folder.\n' \
+            "$claude_dir/settings.local.json"
     fi
     if [ "$hook_added" = yes ]; then
         printf '\nOpen Claude Code sessions can get the guard hook immediately.\n'
         printf 'To remove it: first delete the PreToolUse entry with guard.py from\n%s,\nthen delete %s.\n' \
             "$claude_dir/settings.json" "$claude_dir/hooks/guard.py"
+    fi
+    if [ "$codex_added" = yes ]; then
+        printf '\nManual step for Codex: start codex, enter /hooks, and trust the guard.py hook. Until then, a worker does not have the limits of the hook.\n'
+        printf 'Start Codex again to use the new settings. The README tells you how to remove them.\n'
     fi
     [ -z "$failed" ] || exit 1
     exit 0

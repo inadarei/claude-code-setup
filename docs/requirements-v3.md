@@ -65,6 +65,7 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | I3 | The installer tells the user if a manual step is necessary, for example to trust hooks in Codex. |
 | I4 | If a tool cannot enforce a requirement, the documentation says so. |
 | I5 | For Claude Code, the installer installs the hook script and adds its entry to `~/.claude/settings.json`. It keeps all other settings. It asks before it changes a file that exists, and makes a backup first. It adds the entry only if the script is there. |
+| I6 | For Codex, the installer changes only the necessary keys in `config.toml`. It shows the change, asks, makes a backup, and checks the result before the rename. It never changes `rules/default.rules`. |
 
 ## Decisions
 

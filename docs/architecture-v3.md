@@ -116,6 +116,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Decision:** Version 3 for Claude Code is one hook script, `hooks/guard.py`, and a shorter `AGENTS.md`. The lead uses `hc run` or a built-in sub-agent to start a worker. The full design stays on the branch `v3`. This decision replaces ADR-9, ADR-10, ADR-18, and ADR-19 for now.
 - **Lead:** The hook refuses a code change, a merge of a PR, and the `hc` commands that run or write in another terminal (`exec`, `keys`, `put`, `file write`, `file edit`). The reason tells the lead to give the work to a worker. The hook asks before the start of a worker, and for a command that it cannot read. It does not ask for documentation, temporary files, or read operations.
 - **Worker:** The hook never asks. It denies a push to `main`, a forced push, a merge of a PR, and the start of an agent. A worker has the environment variable `AGENT_ROLE=worker`, or it is a built-in sub-agent.
+- **Codex commands without a model:** `codex execpolicy check` is free. For `codex sandbox <command>`, the hook checks the inner command with the same rules. If the hook cannot find the inner command with certainty, it handles the line as the start of an agent.
 - **Limit:** There is no sandbox. The hook finds the usual shell commands that change files. It does not find all of them.
 
 ### ADR-23: The installer merges the hook into `settings.json`
@@ -130,7 +131,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Date:** 2026-12-14
 - **Context:** Claude Code reads `~/.claude/settings.local.json` only in a session that starts in the home folder. In all other projects, the settings of version 2 have no effect.
 - **Decision:** The installer merges the `ask` rules for `sudo` and `brew`, and the agent teams variable, into `~/.claude/settings.json`. It does not install `settings.local.json`. This replaces ADR-2 and completes ADR-15.
-- **Not included:** The `ask` rule for `rm`, because it stops workers. The mode `bypassPermissions`, because it then applies to each project.
+- **Not included:** The `ask` rule for `rm`, because it stops workers. The hook already refuses `rm` on code by the lead. Thus the rule is also removed from `.claude/settings.local.json` of this repository. The mode `bypassPermissions`, because it then applies to each project.
 
 ### ADR-25: Codex uses its own settings, and a hook only for workers
 
@@ -141,6 +142,16 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Installer:** It changes only the necessary keys in `~/.codex/config.toml`, as ADR-21 says. It puts the command rules in a separate file.
 - **Difference from Claude Code:** A code change by the lead is blocked first, but the owner can approve it. In Claude Code, the hook refuses it.
 - **Limits:** The owner can select "do not ask again" for a command prefix, and the rule is then permanent. If the hook fails, Codex continues.
+- **Corrections from the checks with Codex 0.177.3 (2026-12-14):**
+  - The old keys and the profiles do not operate together. The vendor documentation says that `sandbox_mode` in a loaded file makes Codex ignore `default_permissions`. Thus the installer moves the writable roots into the profile `lead`. Then it removes `sandbox_mode` and `[sandbox_workspace_write]`. The command `codex sandbox` is different: there, the profile wins if the two are in the same file. Do not use it to prove the precedence in a session.
+  - The worker settings are in a separate file, `~/.codex/worker.config.toml`. The option `-p worker` loads it on top of `config.toml`. It sets the profile `worker` and `approval_policy="never"`. The start command stays short.
+  - The worker starts in the main folder of the repository. It can write in `.git`, `.claude`, the temporary folders, and the package caches. Git needs write access to `.claude` to make the first worktree. The worker can thus also write in the worktrees of other workers.
+  - The start command has `--no-daemon`. Without it, a shared Codex server can run the session, and the hook possibly does not get `AGENT_ROLE`.
+  - The hook entry is in `config.toml`. It thus runs for each session, but it gives no answer if `AGENT_ROLE` is not `worker`. Codex does not run a new hook until the owner trusts it with `/hooks`.
+  - If more than one rule agrees, the strictest rule wins. Thus an `allow` rule in `default.rules` cannot defeat our `prompt` rule for the same prefix. A wide `allow` rule for a different program, such as `env`, `sh`, or `python3`, can. The installer uses `codex execpolicy check` to find such rules, and prints a warning.
+  - An `allow` rule runs the command outside the sandbox. A `prompt` rule does not: the lead must also request escalation. Codex reads a command with a variable or a redirect as one text, and our rules do not agree with it. Such a command stays in the sandbox, and `hc` does not operate there.
+  - A command rule `prompt` refuses the command for a worker, because a worker cannot ask.
+- **Method of the installer:** Python 3.9 has no TOML parser. The installer changes only complete statements and keeps all other text. Before the rename, `codex features list` must accept the result in a temporary `CODEX_HOME`. This command uses no model. If `codex` or `python3` is missing, or if the file has a different default profile, the installer changes nothing in `config.toml` and says why.
 
 ## Proof
 

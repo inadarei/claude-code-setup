@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook. It is a guard against drift, not a security boundary.
+"""PreToolUse hook for Claude Code, and for Codex with the argument "codex". It is a guard against drift, not a security boundary.
 
 Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts.
 Worker (AGENT_ROLE=worker, or a built-in sub-agent): never asks. Cannot push to main, merge, or start agents.
+Codex: only the limits of a worker. A Codex lead gets no answer: the sandbox and the command rules ask.
 """
 import json, os, re, shlex, shutil, subprocess, sys
 
@@ -13,6 +14,8 @@ FREE = [os.path.realpath(os.path.expanduser(p)) for p in ("/tmp", "/dev", os.env
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install", "patch", "unlink"}
 GIT_WRITERS = {"apply", "am", "restore", "clean", "rm", "mv", "merge", "rebase", "cherry-pick", "revert"}
 WRAPPERS = {"env", "command", "nohup", "time", "timeout", "gtimeout", "nice", "exec", "sudo", "xargs", "builtin", "if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+SANDBOX_VALUES = {"-c", "--config", "--enable", "--disable", "-P", "--permission-profile", "-p", "--profile", "--allow-unix-socket"}
+SANDBOX_FLAGS = {"--log-denials", "--include-managed-config"}
 HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
 SPECIAL = "();<>|&\n$`'\"\\# "
@@ -35,6 +38,17 @@ def is_free(path, cwd):
     if root == "/":
         root = os.path.realpath(cwd)
     return path == root + "/README.md" or (path + "/").startswith(root + "/docs/")
+
+
+def sandboxed(args):
+    """Return the command inside `codex sandbox <args>`, or nothing if it is not certain."""
+    while args and args[0].startswith("-"):
+        if args[0] == "--":
+            return args[1:]
+        if args[0] not in SANDBOX_VALUES | SANDBOX_FLAGS and args[0].split("=")[0] not in {v for v in SANDBOX_VALUES if v[:2] == "--"}:
+            return []
+        args = args[2 if args[0] in SANDBOX_VALUES else 1:]
+    return [] if args[:1] in (["uninstall"], ["help"]) else args
 
 
 def split(command):
@@ -80,6 +94,8 @@ def split(command):
             elif args:
                 result.extend((n, a, extra + e) for n, a, e in split(args[0] if len(args) == 1 else shlex.join(args)))
             return
+        if name == "codex" and args[:1] == ["sandbox"] and sandboxed(args[1:]):
+            return finish(sandboxed(args[1:]))
         result.append((name, args, extra))
         if name in {"sh", "bash", "zsh", "dash", "eval"}:
             for a in args:
@@ -140,7 +156,9 @@ def plain(args):
 
 
 def starts_agent(name, args):
-    return name == "hc template" or (name in AGENTS and "--help" not in args and not NOT_A_START & set(args[:1]))
+    if name == "codex" and args[:1] == ["sandbox"]:  # a --help of the inner command does not count
+        return args[1:] not in (["--help"], ["-h"])
+    return name == "hc template" or (name in AGENTS and "--help" not in args and not NOT_A_START & set(args[:1]) and args[:2] != ["execpolicy", "check"])
 
 
 def merges_pr(name, args):
@@ -233,10 +251,21 @@ def decide(event):
     return "deny", "The lead cannot edit %s. %s" % (path, DELEGATE)
 
 
+def decide_codex(event):
+    if event["tool_name"] == "Bash":
+        command = event["tool_input"]["command"]
+        return worker_shell(command if isinstance(command, str) else shlex.join(command), event.get("cwd") or os.getcwd())
+    if event["tool_name"].endswith("spawn_agent"):
+        return "deny", "A worker cannot start an agent"
+
+
 if __name__ == "__main__":
+    codex = sys.argv[1:] == ["codex"]
+    if codex and os.environ.get("AGENT_ROLE") != "worker":
+        sys.exit()
     text = sys.stdin.read()
     try:
-        answer = decide(json.loads(text))
+        answer = (decide_codex if codex else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
         if os.environ.get("AGENT_ROLE") != "worker" and '"agent_id"' not in text:
             answer = "ask", "The guard hook cannot check this: %s" % e
