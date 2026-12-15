@@ -109,6 +109,15 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Method:** Change only the necessary keys. Do not replace the file, because it also contains trusted projects and other personal settings. Show the change, ask the owner, and make a backup first.
 - **Result:** Each usual Codex session asks the owner, not only sessions that `delegate lead` starts.
 
+### ADR-22: Use one small hook, not the full design
+
+- **Date:** 2026-12-14
+- **Context:** The full design has `delegate`, a policy, and sandboxes. The owner wants a small solution and no trials.
+- **Decision:** Version 3 for Claude Code is one hook script, `hooks/guard.py`, and a shorter `AGENTS.md`. The lead uses `hc run` or a built-in sub-agent to start a worker. The full design stays on the branch `v3`. This decision replaces ADR-9, ADR-10, ADR-18, and ADR-19 for now.
+- **Lead:** The hook asks before a code change and before the start of a worker. It does not ask for documentation, temporary files, or read operations.
+- **Worker:** The hook never asks. It denies a push to `main`, a forced push, a merge of a PR, and the start of an agent. A worker has the environment variable `AGENT_ROLE=worker`, or it is a built-in sub-agent.
+- **Limit:** There is no sandbox. The hook finds the usual shell commands that change files. It does not find all of them.
+
 ## Proof
 
 Do these tests in temporary repositories before the implementation. Do each test for each tool.
