@@ -87,18 +87,18 @@ class Guard(unittest.TestCase):
 
     def test_lead_markdown_and_tmp(self):
         os.makedirs(REPO + "/src", exist_ok=True)
-        for link, target in (("src/link.md", "a.py"), ("src/agents-link.md", "../AGENTS.md"), ("src/AGENTS.md", "b.md"), ("src/out.md", "/no-repository/a.md")):
+        for link, target in (("src/link.md", "a.py"), ("src/agents-link.md", "../AGENTS.md"), ("src/AGENTS.md", "b.md"), ("src/claude-link.md", "../CLAUDE.md"), ("src/CLAUDE.md", "b.md"), ("src/out.md", "/no-repository/a.md")):
             os.symlink(target, os.path.join(REPO, link))
-        for p in ("CLAUDE.md", "src/new.md", "src/MY-AGENTS.md", "tmp/a.py"):
+        for p in ("GUIDE.md", "src/new.md", "src/MY-AGENTS.md", "tmp/a.py", "docs/CLAUDE.md", "tmp/CLAUDE.md"):
             for tool in ("Edit", "Write"):
                 self.assertEqual(run(tool, {"file_path": os.path.join(REPO, p)}), "allow", p)
-        refused = ["AGENTS.md", "agents.md", "Agents.MD", "src/sub/AGENTS.md", "src/agents-link.md", "src/AGENTS.md", "src/link.md", "src/out.md", "src/notes.md.py", "src/md", "src/tmp/a.py"]
-        for p in [os.path.join(REPO, p) for p in refused] + ["/no-repository/a.md", "/no-repository/CLAUDE.md"]:
+        refused = ["AGENTS.md", "agents.md", "Agents.MD", "src/sub/AGENTS.md", "src/agents-link.md", "src/AGENTS.md", "CLAUDE.md", "claude.md", "Claude.MD", "src/sub/CLAUDE.md", "src/claude-link.md", "src/CLAUDE.md", "src/link.md", "src/out.md", "src/notes.md.py", "src/md", "src/tmp/a.py"]
+        for p in [os.path.join(REPO, p) for p in refused] + ["/no-repository/a.md"]:
             self.assertEqual(run("Write", {"file_path": p}), "deny", p)
             self.shell("deny", ["echo x > " + p, "echo x | tee " + p])
-        self.shell(None, ["echo x > CLAUDE.md", "echo x >> src/new.md", "echo x | tee -a src/new.md", "cd src && echo x > new.md", "mkdir -p tmp/a", "echo x > tmp/a.py", "cp src/a.py tmp/a.py", "rm -rf tmp/a"])
-        self.shell("deny", ["rm CLAUDE.md", "mv CLAUDE.md docs/a.md", "mv docs/a.md b.md", "git rm CLAUDE.md", "find . -name '*.md' -delete", "cd src && echo x > AGENTS.md",
-                            "cd /no-repository && echo x > CLAUDE.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
+        self.shell(None, ["echo x > GUIDE.md", "echo x >> src/new.md", "echo x | tee -a src/new.md", "cd src && echo x > new.md", "mkdir -p tmp/a", "echo x > tmp/a.py", "cp src/a.py tmp/a.py", "rm -rf tmp/a"])
+        self.shell("deny", ["rm GUIDE.md", "mv GUIDE.md docs/a.md", "mv docs/a.md b.md", "git rm GUIDE.md", "find . -name '*.md' -delete", "cd src && echo x > AGENTS.md",
+                            "cd /no-repository && echo x > a.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
 
     def test_codex_mode(self):
         codex = {"args": ["codex"]}

@@ -35,7 +35,7 @@ def is_free(path, cwd, write=False):
     root = os.path.dirname(path)
     while root != "/" and not os.path.exists(root + "/.git"):
         root = os.path.dirname(root)
-    if write and root != "/" and path.endswith(".md") and "agents.md" not in {os.path.basename(p).lower() for p in (given, path)}:
+    if write and root != "/" and path.endswith(".md") and not {"agents.md", "claude.md"} & {os.path.basename(p).lower() for p in (given, path)}:
         return True
     if root == "/":
         root = os.path.realpath(cwd)
