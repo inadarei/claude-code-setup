@@ -113,11 +113,11 @@ install_file() {
 # write_merge_script <file>: the Python program that changes the settings files.
 # Use: merge.py check|write claude|codex <settings file> <hook script>
 #      merge.py replace <new file> <destination>
-# "check" shows the change to a file that exists, and changes nothing.
+# "check" prints a summary and the question for a file that exists, and changes nothing.
 # Exit 0: nothing to change, or written. Exit 10: there is a change to make.
 write_merge_script() {
     cat >"$1" <<'PY'
-import difflib, json, os, re, shlex, stat, subprocess, sys, tempfile
+import collections, json, os, re, shlex, stat, subprocess, sys, tempfile
 
 ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
@@ -161,23 +161,28 @@ timeout = 10
 """
 
 
-def claude(text, guard):
+def claude(text):
+    """Return the new text and the names of the missing entries."""
     data = json.loads(text) if text is not None else {}
-    before = json.dumps(data)
-    entries = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    missing = []
+    entries = data.get("hooks", {}).get("PreToolUse", [])
     if not isinstance(entries, list):
         raise ValueError("PreToolUse is not a list")
     if not any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
-        entries.append(ENTRY)
-    permissions = data.setdefault("permissions", {})
-    ask = permissions.setdefault("ask", [])
+        data.setdefault("hooks", {})["PreToolUse"] = entries + [ENTRY]
+        missing.append("the guard hook")
+    permissions = data.get("permissions", {})
+    ask = permissions.get("ask", [])
     if not isinstance(ask, list):
         raise ValueError("permissions.ask is not a list")
-    for rule in ("Bash(sudo *)", "Bash(brew *)"):
-        if not any(rule in permissions.get(k, []) for k in ("ask", "allow", "deny")):
-            ask.append(rule)
-    data.setdefault("env", {}).setdefault(TEAMS, "1")
-    return text if json.dumps(data) == before else json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    names = [n for n in ("sudo", "brew") if not any("Bash(%s *)" % n in permissions.get(k, []) for k in ("ask", "allow", "deny"))]
+    if names:
+        data.setdefault("permissions", {})["ask"] = ask + ["Bash(%s *)" % n for n in names]
+        missing.append('"ask first" rule%s for %s' % ("s" if names[1:] else "", " and ".join(names)))
+    if TEAMS not in data.setdefault("env", {}):
+        data["env"][TEAMS] = "1"
+        missing.append("the agent teams setting")
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing
 
 
 def statements(text):
@@ -308,27 +313,69 @@ def replace(source, path):
         save(path, f.read(), mode_of(path))
 
 
-def shown(text):
-    """The lines for a diff. Mark a last line that has no newline."""
-    return [line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in text.splitlines(True)]
+def codex_changes(old, new):
+    """Name each real difference between the settings in the two files."""
+    before, after = (collections.Counter((".".join(p), v) for _, p, v in statements(t) if p) for t in (old, new))
+    added, removed = dict(after - before), dict(before - after)
+    short = lambda v: " ".join(v.split()) if len(v) <= 60 else "(a long value)"
+    old_names, new_values = [name for name, _ in removed], dict(added.keys())
+    lines = []
+    for name, value in added:
+        if name.startswith("permissions.lead"):
+            line = "the profile lead (limits where the lead can write; network access is on)"
+        elif name.startswith("hooks."):
+            line = "the worker hook"
+        elif value is None or name in old_names:
+            continue
+        else:
+            line = "%s: set to %s" % (name, value)
+        if line not in lines:
+            lines.append(line)
+    for name, value in removed:
+        if name in new_values:
+            lines.append("%s: %s -> %s" % (name, short(value), new_values[name]))
+        elif name == "sandbox_workspace_write.writable_roots" and value != "[]":
+            lines.append("writable folders: moved to the profile lead")
+        elif value is not None or not any(n.startswith(name + ".") for n in old_names):
+            was = " (was %s)" % short(value) if value is not None else ""
+            lines.append("%s: removed%s, replaced by the profile lead" % (name, was))
+    return lines
 
 
-def merge(action, kind, path, guard):
-    path = os.path.realpath(path)  # keep a symbolic link: write to its target
+def summary(kind, path, old, lines):
+    """The text before the answer. The shell adds [N/y]."""
+    home, one = os.path.expanduser("~"), len(lines) == 1
+    path = "~" + path[len(home):] if path.startswith(home + "/") else path
+    if kind == "claude":
+        need, stay = "one addition" if one else "a few additions", "All your existing settings stay."
+        question = "Should I add it" if one else "Should I add them"
+        if json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
+            stay = "The file also gets two-space indents: only the layout changes, not the values.\n" + stay
+    else:
+        need, stay = "one change" if one else "a few changes", "All other settings stay."
+        question = "Should I make this change" if one else "Should I make these changes"
+    return "\n%s needs %s:\n%s%s We make a backup first.\n%s" % (path, need, "".join("  - %s\n" % x for x in lines), stay, question)
+
+
+def merge(action, kind, name, guard):
+    path = os.path.realpath(name)  # keep a symbolic link: write to its target
     try:
         with open(path, encoding="utf-8", newline="") as f:
             old = f.read()
     except FileNotFoundError:
         old = None
-    new = {"claude": claude, "codex": codex}[kind](old, guard)
-    if new == old:
+    if kind == "claude":
+        new, lines = claude(old)
+    else:
+        new = codex(old, guard)
+        lines = codex_changes(old or "", new)
+    if not lines:
         return 0
     if kind == "codex":
         codex_accepts(new)
     if action == "check":
         if old is not None:
-            print("\nChange to %s:" % path)
-            print("".join(difflib.unified_diff(shown(old), shown(new), "now", "new")))
+            print(summary(kind, name, old, lines))
         return 10
     save(path, new.encode("utf-8"), mode_of(path))
     return 0
@@ -391,7 +438,7 @@ install_guard_script() {
     valid_python "$1"
 }
 
-# merge_settings claude|codex <settings file> <hook script> <what is added>
+# merge_settings claude|codex <settings file> <hook script>
 # Exit 0: the file was changed. Exit 2: no change is necessary. Exit 1: not changed.
 merge_settings() {
     if [ -e "$2" ] && [ ! -f "$2" ]; then
@@ -400,7 +447,7 @@ merge_settings() {
     fi
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
-    python3 -I "$merge" check "$1" "$2" "$3" </dev/null
+    summary=$(python3 -I "$merge" check "$1" "$2" "$3" </dev/null)
     case $? in
         0) return 2 ;;
         10) ;;
@@ -412,7 +459,7 @@ merge_settings() {
 
     note=""
     if [ -e "$2" ]; then
-        if ! confirm "$2 exists. Should I add $4 to it"; then
+        if ! confirm "$summary"; then
             add_skipped "$2"
             return 1
         fi
@@ -426,13 +473,14 @@ merge_settings() {
         add_failed "$2 (cannot write; file not changed)"
         return 1
     fi
-    add_installed "$2 (added $4$note)"
+    add_installed "$2 (our settings added$note)"
 }
 
 # Install the guard hook script, then merge the settings into settings.json.
 install_claude_settings() {
     guard="$claude_dir/hooks/guard.py"
     if ! have_python; then
+        complete=no
         printf '\nThe guard hook is not installed: the hook and the settings change need python3.\n'
         return 0
     fi
@@ -442,8 +490,7 @@ install_claude_settings() {
         add_failed "$claude_dir/settings.json (hook not added: $guard is missing or damaged)"
         return 1
     fi
-    if merge_settings claude "$claude_dir/settings.json" "$guard" \
-        "the guard hook, the ask rules for sudo and brew, and the agent teams variable"; then
+    if merge_settings claude "$claude_dir/settings.json" "$guard"; then
         hook_added=yes
     fi
 }
@@ -464,6 +511,7 @@ check_default_rules() {
 # config.toml is first: the other files have no use without it.
 install_codex_settings() {
     if ! have_python || ! command -v codex >/dev/null 2>&1; then
+        complete=no
         printf '\nThe Codex settings are not installed: they need python3 and the codex command.\n'
         return 0
     fi
@@ -476,7 +524,7 @@ install_codex_settings() {
         return 1
     fi
 
-    merge_settings codex "$codex_dir/config.toml" "$guard" "the lead profile and the worker hook"
+    merge_settings codex "$codex_dir/config.toml" "$guard"
     case $? in
         0) codex_added=yes ;;
         2) ;;
@@ -511,6 +559,7 @@ main() {
     installed=""
     skipped=""
     failed=""
+    complete=yes # no: a part is not installed, because a command is missing
     hook_added=no
     codex_added=no
 
@@ -564,6 +613,9 @@ main() {
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
+    if [ "$complete$installed$skipped$failed" = yes ]; then
+        printf 'Everything is up to date.\n'
+    fi
     if [ -e "$claude_dir/settings.local.json" ]; then
         printf '\n%s is not changed. Claude Code reads it, and a bypassPermissions mode in it, only in a session that starts in the home folder.\n' \
             "$claude_dir/settings.local.json"
