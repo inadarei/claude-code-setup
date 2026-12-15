@@ -72,7 +72,7 @@ All decisions have the date 2026-12-14.
 - **D4:** The lead can edit documentation. Workers do all other work, unless the owner approves a direct change (see D7).
 - **D5:** The approval uses the native prompt of each tool. In Claude Code, "Yes" is the selected answer when the prompt opens. The owner accepts this.
 - **D6:** Version 3 supports Claude Code, Codex, and Antigravity. Grok gets `AGENTS.md` only, without enforcement.
-- **D7:** The lead asks before a write. It is not blocked. The owner can thus approve a very small change in the lead session, and unlocked sessions are not necessary.
+- **D7:** The lead asks before a write. It is not blocked. The lead never writes code: the prompt is only a safety net. Unlocked sessions are not necessary.
 - **D8:** Text is removed from `AGENTS.md` only if a program enforces the same rule. See `agents-md-v3.md`.
 - **D9:** Version 3 code and the new `AGENTS.md` stay off `main` until version 3 is complete, because the installer downloads from `main`. Version 3 documentation goes directly to `main`.
 - **D10:** Plan files are in `.delegate/plans/`, which Git ignores. The folder `docs/` stays free of intermediate work.

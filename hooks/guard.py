@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook. It is a guard against drift, not a security boundary.
+
+Lead (each usual session): asks the owner before a code change and before an agent starts.
+Worker (AGENT_ROLE=worker, or a built-in sub-agent): never asks. Cannot push to main, merge, or start agents.
+"""
+import json, os, re, shlex, shutil, subprocess, sys
+
+AGENTS = {"claude", "codex", "agy", "gemini", "grok"}
+NOT_A_START = {"--version", "-v", "-h", "mcp", "plugin", "features", "config", "doctor", "update", "models", "agents"}
+READ_ONLY_AGENTS = {"Explore", "Plan", "web-fetch", "claude-code-guide"}
+FREE = [os.path.realpath(os.path.expanduser(p)) for p in ("/tmp", "/dev", os.environ.get("TMPDIR") or "/tmp", "~/.claude/projects", "~/.claude/plans")]
+WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install", "patch", "unlink"}
+GIT_WRITERS = {"apply", "am", "restore", "clean", "rm", "mv", "merge", "rebase", "cherry-pick", "revert"}
+WRAPPERS = {"env", "command", "nohup", "time", "timeout", "gtimeout", "nice", "exec", "sudo", "xargs", "builtin", "if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
+CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
+SPECIAL = "();<>|&\n$`'\"\\# "
+MASK = {ord(c): 0xE000 + ord(c) for c in SPECIAL}  # quoted characters have no function in the shell
+UNMASK = {v: k for k, v in MASK.items()}
+HEREDOC = "\uE0FF"  # first character of a word that is the text of a heredoc
+
+
+def is_free(path, cwd):
+    """True for documentation, temporary files, and Claude's own notes."""
+    if "$" in path:
+        return False
+    path = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
+    if any((path + "/").startswith(f + "/") for f in FREE):
+        return True
+    root = os.path.dirname(path)
+    while root != "/" and not os.path.exists(root + "/.git"):
+        root = os.path.dirname(root)
+    if root == "/":
+        root = os.path.realpath(cwd)
+    return path == root + "/README.md" or (path + "/").startswith(root + "/docs/")
+
+
+def split(command):
+    """Return the simple commands as (name, arguments, assignments). A redirect is the command ">"."""
+    result, current, variables = [], [], dict(os.environ)
+
+    def quoted(m):
+        t = m[0]
+        if t[0] == "#":
+            return ""
+        if t[0] == "\\":
+            return " " if t[1] == "\n" else t[1].translate(MASK)
+        if t[0] == "'":
+            return "'" + t[1:-1].translate(MASK) + "'"
+        t = re.sub(r'\\([$`"\\])', lambda e: e[1].translate(MASK), t[1:-1])
+        for a, b in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", t):
+            result.extend(split(a or b))
+        return '"' + "$".join(p.translate(MASK) for p in t.split("$")) + '"'
+
+    def finish(words):
+        extra = []
+        while words:
+            if re.match(r"\w+=", words[0]):
+                extra.append(words.pop(0))
+            elif words[0] == "command" and words[1:2] in (["-v"], ["-V"]):
+                return
+            elif os.path.basename(words[0]) in WRAPPERS:
+                words = words[1:]
+                while words and re.match(r"-|\d+[smhd]?$", words[0]):
+                    words = words[2 if words[0] in {"-u", "-s", "-k", "-I"} else 1:]
+            else:
+                break
+        if not words:
+            return
+        name, args = os.path.basename(words[0]), words[1:]
+        if name == "hc" and args[:1] == ["run"]:
+            args = args[1:]
+            while args and args[0].startswith("-"):
+                n = 2 if args[0] in HC_VALUES else 1
+                extra, args = extra + args[:n], args[n:]
+            if args and not re.search(r"[ =]", args[0]) and args[0] not in AGENTS and not shutil.which(args[0]):
+                result.append(("hc template", args, extra))
+            elif args:
+                result.extend((n, a, extra + e) for n, a, e in split(args[0] if len(args) == 1 else shlex.join(args)))
+            return
+        result.append((name, args, extra))
+        if name in {"sh", "bash", "zsh", "dash", "eval"}:
+            for a in args:
+                if " " in a:
+                    result.extend(split(a.lstrip(HEREDOC)))
+
+    command = re.sub(r"(?ms)(?<!<)<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(.*?)^\s*\2[ \t]*$", lambda m: " '" + HEREDOC + m[4].translate(MASK) + "' " + m[3], command)
+    command = re.sub(r"\$\(mktemp[^()]*\)", "/tmp/mktemp", command)
+    command = re.sub(r"""(?s)\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*""", quoted, command)
+    lexer = shlex.shlex(re.sub(r"[\n`]", " ; ", command), posix=True, punctuation_chars="();<>|&")
+    lexer.whitespace_split, lexer.commenters = True, ""
+    redirect = None
+    for t in list(lexer) + [";"]:
+        if re.fullmatch(r"[();<>|&]+", t):
+            if re.search("[<>]", t) and "(" not in t:
+                redirect = t
+                if current and current[-1].isdigit():
+                    current.pop()  # the 2 in 2>file
+            else:
+                finish(current)
+                current, redirect = [], None
+            continue
+        t = re.sub(r"\$\{?(\w+)\}?", lambda m: variables.get(m[1], m[0]), t).translate(UNMASK)
+        if redirect:
+            if ">" in redirect and not redirect.endswith("&"):
+                result.append((">", [t], []))
+            redirect = None
+            continue
+        if re.match(r"\w+=", t) and current in ([], ["export"]):
+            name, variables[name] = t.split("=", 1)[0], t.split("=", 1)[1]
+        current.append(t)
+    return result
+
+
+def steps(command, cwd):
+    """Yield (name, arguments, assignments, folder) for each simple command."""
+    for name, args, extra in split(command):
+        if name == "cd" and args and "$" not in args[0]:
+            cwd = os.path.join(cwd, os.path.expanduser(args[0]))
+        folder = cwd
+        while name == "git" and args and args[0].startswith("-"):
+            if args[0] == "-C":
+                folder = os.path.join(folder, args[1])
+            args = args[2 if args[0] in {"-C", "-c"} else 1:]
+        yield name, args, extra, folder
+
+
+def option(args, *names):
+    for a, following in zip(args, args[1:] + [""]):
+        if a in names:
+            return following
+        if a.split("=")[0] in names:
+            return a.split("=", 1)[1]
+
+
+def plain(args):
+    return [a for a in args if not a.startswith(("-", HEREDOC))]
+
+
+def starts_agent(name, args):
+    return name == "hc template" or (name in AGENTS and "--help" not in args and not NOT_A_START & set(args[:1]))
+
+
+def merges_pr(name, args):
+    return name == "gh" and ("pr merge" in " ".join(plain(args)[:3]) or (args[:1] == ["api"] and re.search(r"pulls/[^/ ]+/merge|mergePullRequest", " ".join(args))))
+
+
+def changes_code(name, args, cwd):
+    paths, line = plain(args), " ".join(args)
+    if name == ">":
+        paths = args
+    elif name == "git":
+        verb, rest = (args or [""])[0], args[1:]
+        if verb == "reset":
+            return "--hard" in rest
+        if verb == "stash":
+            return rest[:1] not in (["list"], ["show"])
+        if verb == "checkout":
+            paths = [a for a in rest if not a.startswith("-") and os.path.exists(os.path.join(cwd, a))]
+            return "--" in rest and not paths or not all(is_free(p, cwd) for p in paths)
+        if verb not in GIT_WRITERS:
+            return False
+        paths = paths[1:]
+    elif name in {"cp", "ln", "install"}:
+        paths = paths[-1:]
+    elif name in {"chmod", "chown"}:
+        paths = paths[1:]
+    elif name in {"sed", "perl"} and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args):
+        paths = [p for p in paths[:-1] if p and os.path.exists(os.path.join(cwd, p))] + paths[-1:]
+    elif name in {"find", "fd"} and re.search(r"-delete\b|(-exec|-execdir|-x|-X) (\S*/)?(rm|mv|sed -i)\b", line):
+        paths = paths[:1]
+    elif re.match(r"(python|node|ruby|perl)", name):
+        return CODE_WRITES.search(re.sub(r"""open\(\s*['"]/tmp/[^'"]*['"]""", "", line))
+    elif name not in WRITERS:
+        return False
+    return not paths or not all(is_free(p, cwd) for p in paths)
+
+
+def lead_shell(command, cwd):
+    for name, args, extra, cwd in steps(command, cwd):
+        what = " ".join([name] + args[:4])[:200]
+        if starts_agent(name, args):
+            model = option(args, "--model", "-m")
+            if name == "claude" and ("AGENT_ROLE=worker" not in extra or not model):
+                return "deny", "Start a worker with its role and its model. Use: env AGENT_ROLE=worker claude --model <model> --permission-mode auto \"<task>\""
+            return "ask", "Start sub-agent %s | %s | model %s" % (option(extra, "--name") or "", name if name in AGENTS else what, model or "default")
+        if merges_pr(name, args):
+            return "ask", "The lead wants to merge a PR"
+        if name == "hc" and (args[:1] in (["exec"], ["keys"], ["put"]) or args[:2] in (["file", "write"], ["file", "edit"])):
+            return "ask", "The lead wants to run: " + what
+        if changes_code(name, args, cwd):
+            return "ask", "The lead wants to change files: " + what
+
+
+def worker_shell(command, cwd):
+    for name, args, _, cwd in steps(command, cwd):
+        if starts_agent(name, args):
+            return "deny", "A worker cannot start an agent"
+        if merges_pr(name, args):
+            return "deny", "A worker cannot merge a PR. Only the owner merges"
+        if name == "git" and args[:1] == ["push"]:
+            refs = plain(args)[2:]
+            if any(re.match(r"--force|-\w*[fd]|--mirror|--all|--branches|--delete", a) for a in args) or any(r[0] in ":+" for r in refs if r):
+                return "deny", "A worker cannot force a push or delete a remote branch"
+            branch = subprocess.run(["git", "-C", cwd, "branch", "--show-current"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+            ends = [branch if r in {"HEAD", "@"} else r.split(":")[-1].replace("refs/heads/", "") for r in refs or ["HEAD"]]
+            if {"main", "master"} & set(ends):
+                return "deny", "A worker cannot push to main. Push your own branch and open a PR"
+
+
+def decide(event):
+    tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
+    worker = os.environ.get("AGENT_ROLE") == "worker" or (event.get("agent_id") and event.get("agent_type") not in READ_ONLY_AGENTS)
+    if tool == "Bash":
+        return (worker_shell if worker else lead_shell)(data["command"], cwd)
+    if tool in {"Agent", "Task", "Workflow"}:
+        kind = data.get("subagent_type") or tool
+        if kind in READ_ONLY_AGENTS:
+            return None
+        if worker:
+            return "deny", "A worker cannot start an agent"
+        return "ask", "Start sub-agent: %s | %s | model %s" % (data.get("description") or data.get("name") or "", kind, data.get("model") or "same as the lead")
+    if worker:
+        return None
+    path = data.get("file_path") or data["notebook_path"]
+    if is_free(path, cwd):
+        return "allow", "Documentation or a temporary file"
+    return "ask", "The lead wants to edit %s directly, not through a sub-agent" % path
+
+
+if __name__ == "__main__":
+    text = sys.stdin.read()
+    try:
+        answer = decide(json.loads(text))
+    except Exception as e:  # a command that the hook cannot read, or a defect
+        if os.environ.get("AGENT_ROLE") != "worker" and '"agent_id"' not in text:
+            answer = "ask", "The guard hook cannot check this: %s" % e
+        elif re.search(r"git\b.*\bpush|pr merge", text):
+            answer = "deny", "The guard hook cannot read this. Run the push as a separate, simple command"
+        else:
+            answer = None
+    if answer:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}}))
