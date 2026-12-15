@@ -41,6 +41,9 @@ class Guard(unittest.TestCase):
             "rg '>' src", "command -v rm claude", "hc run --help 2>&1 | head", "git commit -m 'Do not use `rm x` or $(rm y)'", "diff <(git show a) <(git show b)",
             "ls # don't stop", "git checkout my-branch", "git stash list", "gh pr create --body 'see /merge'", "timeout 60 npm test"])
 
+    def test_lead_push_never_asks(self):
+        self.shell(None, ["git push origin main", "git push -f origin x"])
+
     def test_lead_documentation_and_temporary_files_never_ask(self):
         self.shell(None, ["echo x > docs/a.md", "echo x >> README.md", "mkdir -p docs/adr", "S=/tmp/x; mkdir -p $S; cat > $S/a <<'E'\nrm -rf src > b\nE",
                           "rm -f /tmp/x", "cp src/a.py /tmp/a.py", "sed -i '' 's/a/b/' docs/a.md",

@@ -79,3 +79,4 @@ All decisions have the date 2026-12-14.
 - **D10:** Plan files are in `.delegate/plans/`, which Git ignores. The folder `docs/` stays free of intermediate work.
 - **D11:** Documentation does not use branches, worktrees, or PRs. The lead runs `delegate docs "<message>"`. The command commits `README.md` and `docs/` to `main` and pushes. It does not ask for confirmation.
 - **D12:** The installer sets the lead rules in the main configuration of Claude Code and of Codex. A usual session of each tool is thus a lead.
+- **D13:** The lead can push without a prompt, also to `main`.
