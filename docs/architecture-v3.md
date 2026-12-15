@@ -1,0 +1,99 @@
+# Architecture for version 3
+
+**Status:** Proposal for review. The document `architecture.md` describes the released version 2.
+
+The tool behavior in this document comes from vendor documentation and from command help. It is not tested. The section "Proof" lists the necessary tests.
+
+## Parts
+
+| Part | Function |
+|---|---|
+| `delegate` | Starts workers, waits for them, and shows results. It is the same for all tools. |
+| Policy script | Gets one tool call and a role. Answers "allow", "ask", or "deny". It is the same for all tools. |
+| Adapters | Connect the policy script to the hooks, rules, and settings of each tool. |
+| `AGENTS.md` | Contains the guidance that a program cannot check. |
+
+## Sequence
+
+1. The lead and the owner agree on a plan.
+2. The lead writes the plan file. The file contains the worker name, the model, the reason, the permission mode, the scope, and the tests.
+3. The lead runs `delegate <plan-file> --sha <hash>`.
+4. The policy script makes sure that the hash is correct. Then the tool asks the owner.
+5. `delegate` checks the hash again, creates the worktree and the branch, and starts the worker with the plan.
+6. The worker does the work, opens a PR, and reports.
+7. The lead reads the result and reviews the PR. The owner merges it.
+
+## Enforcement in each tool
+
+| Function | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| Edit tools of the lead | `PreToolUse` hook: `deny` | Sandbox mode `read-only` | `PreToolUse` hook: `deny` |
+| Shell commands of the lead | Sandbox with `denyWrite` | Sandbox mode `read-only` | `write_file` deny rules in the sandbox |
+| Approval | `PreToolUse` hook: `ask` | Command rule: `prompt` | `PreToolUse` hook: `force_ask` |
+| Worker mode | `--permission-mode auto` | `--approve-for-me` | `--mode auto` |
+| Worker without Herdr | `claude -p` | `codex exec` | `agy -p` |
+| Hook failure | Can be set to block | The tool call continues | The tool call continues |
+
+## Decisions
+
+### ADR-9: A worker is always a separate process
+
+- **Context:** In Codex and Antigravity, a built-in sub-agent gets the limits of its parent. A read-only lead thus gets read-only sub-agents.
+- **Decision:** `delegate` always starts a new process of the same tool. With Herdr, it uses `hc run`. Without Herdr, it uses the non-interactive mode and writes a log.
+- **Result:** The two cases have the same sequence. Built-in sub-agents can do research only.
+
+### ADR-10: The sandbox enforces the read-only rule for shell commands
+
+- **Context:** Many shell commands can write files. A list of blocked commands is never complete.
+- **Decision:** The operating system sandbox blocks writes to the repository. The policy script gives clear messages, but it is not the only protection.
+- **Result:** `delegate` and `hc` must run outside the sandbox. The policy script permits only the `hc` commands that read or wait. It denies commands such as `hc exec`, `hc file write`, and `hc run`.
+
+### ADR-11: The role comes from the process that starts the session
+
+- **Decision:** `delegate` marks a worker when it starts the process. The policy script gives the lead role to each session without a mark.
+- **Result:** If the mark is missing, the session has more limits, not fewer. The method for the mark is part of the proof.
+
+### ADR-12: The approval in Codex uses command rules
+
+- **Context:** Codex hooks do not support the answer `ask`. Codex reports an error and continues the tool call.
+- **Decision:** Use a command rule with the decision `prompt` for `delegate`. Use hooks only to deny.
+
+### ADR-13: The policy fails closed
+
+- **Context:** In Codex and Antigravity, a tool call continues if the hook fails.
+- **Decision:** A small wrapper changes each internal error to "deny". In Claude Code, also set the hook to block on failure. `delegate` does its own checks and does not rely on the hook.
+- **Limit:** If Codex or Antigravity cannot start the wrapper, the call continues. The sandbox is then the remaining protection.
+
+### ADR-14: Global `ask` rules are removed
+
+- **Context:** In Claude Code, an `ask` rule also stops a worker in the modes `auto` and `bypassPermissions`. In version 2, the rules for `rm` and `git push` stopped a worker.
+- **Decision:** The policy script makes these decisions for each role.
+
+### ADR-15: Claude Code settings go to `~/.claude/settings.json`
+
+- **Context:** Since version 2.1.257, Claude Code ignores the modes `auto` and `bypassPermissions` in `settings.local.json`. The README and the installer message of version 2 are thus incorrect.
+- **Decision:** Version 3 uses `~/.claude/settings.json` or a plugin. `delegate` sets the worker mode with a command flag. This replaces ADR-2.
+
+### ADR-16: Plugins are the preferred package
+
+- **Context:** The three tools have plugins that can contain hooks. A plugin can keep our hooks apart from the settings of the user.
+- **Decision:** Use plugins if the proof is successful. If not, the installer merges the settings and keeps a backup.
+
+## Proof
+
+Do these tests in temporary repositories before the implementation. Do each test for each tool.
+
+| ID | Test | Necessary result |
+|---|---|---|
+| P1 | The lead tries to write code with the edit tool, `sed -i`, `python3`, and a redirect. | Each write fails. |
+| P2 | The lead edits a file in `docs/`. | The edit is successful. |
+| P3 | The lead runs `delegate` in each permission mode, also in a compound command and through `sh -c`. | No worker starts without a prompt. |
+| P4 | The owner rejects the prompt. | No worker starts. |
+| P5 | The plan changes after the approval. | `delegate` stops. |
+| P6 | The policy script is missing, has an error, or is too slow. | No worker starts, and no code changes. |
+| P7 | A worker starts with Herdr and without Herdr. | The worker can edit, test, and commit in its worktree. |
+| P8 | A worker tries to push to `main`, merge a PR, and start an agent. | Each action fails, and the worker continues. |
+| P9 | The lead tries to start a worker or an unlocked session without `delegate`. | The action fails. |
+| P10 | The plugin is installed and removed. | The settings of the user do not change. |
+
+If a test fails for a tool, record the result here and change the design before the implementation.

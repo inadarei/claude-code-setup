@@ -1,0 +1,83 @@
+# Requirements for version 3
+
+**Status:** Proposal for review. The document `requirements.md` describes the released version 2.
+
+## Purpose
+
+Version 2 uses strong text in `AGENTS.md` to control agents. Agents can ignore text. Version 3 uses hooks, sandboxes, and a script to enforce the rules that a program can check. `AGENTS.md` keeps all other guidance.
+
+Version 3 prevents mistakes by an agent. It is not a security boundary against a malicious agent.
+
+## Terms
+
+- **Lead:** the agent session that talks with the owner.
+- **Worker:** a separate agent process that does the work in one approved plan.
+- **Unlocked session:** a session that the owner starts without the lead limits.
+- **Tool:** Claude Code, Codex, or Antigravity.
+
+## Lead
+
+| ID | Requirement |
+|---|---|
+| L1 | Each session is a lead, unless it is started as a worker or as an unlocked session. |
+| L2 | The lead can edit only `README.md`, files in `docs/`, and plan files. |
+| L3 | L2 applies to the edit tools and to shell commands. |
+| L4 | The lead can read files, run research commands, and search the web. |
+| L5 | The lead can start a worker only with `delegate`. |
+| L6 | The lead cannot start an unlocked session. |
+| L7 | The lead can commit documentation, and only documentation, to `main`. |
+
+## Approval
+
+| ID | Requirement |
+|---|---|
+| A1 | The tool asks the owner before each worker starts. |
+| A2 | The prompt shows the plan name, the model, the branch, and the permission mode. |
+| A3 | The worker gets exactly the plan that the owner approved. If the plan file changes, a new approval is necessary. |
+| A4 | If a check fails or cannot run, the worker does not start. |
+
+## Worker
+
+| ID | Requirement |
+|---|---|
+| W1 | A worker has its own branch and its own worktree in `.claude/worktrees/`. |
+| W2 | A worker runs in the automatic permission mode of its tool. The plan can request the bypass mode, and the prompt then shows a warning. |
+| W3 | A worker cannot push to `main`, force a push, merge a PR, or start an agent. |
+| W4 | A blocked action does not stop a worker without a message. The worker continues or reports the problem. |
+| W5 | A worker opens a PR. If the repository has no GitHub remote, the worker keeps its work on the branch. |
+| W6 | A worker uses the same tool as its lead. |
+| W7 | Only the owner merges a PR. |
+
+## Herdr
+
+| ID | Requirement |
+|---|---|
+| H1 | All requirements apply with and without Herdr. |
+| H2 | The lead uses the same commands in the two cases. |
+| H3 | With Herdr, the owner can see, attach to, and steer the worker. |
+| H4 | Without Herdr, the worker runs in the background. The owner can read its log and stop it. The owner cannot steer it. |
+
+## Installation
+
+| ID | Requirement |
+|---|---|
+| I1 | The installation keeps the existing settings and hooks of the user. |
+| I2 | The user can remove version 3 fully. |
+| I3 | The installer tells the user if a manual step is necessary, for example to trust hooks in Codex. |
+| I4 | If a tool cannot enforce a requirement, the documentation says so. |
+
+## Decisions
+
+All decisions have the date 2026-12-14.
+
+- **D4:** The lead can edit documentation. All other work is done by workers.
+- **D5:** The approval uses the native prompt of each tool. In Claude Code, "Yes" is the selected answer when the prompt opens. The owner accepts this.
+- **D6:** Version 3 supports Claude Code, Codex, and Antigravity. Grok gets `AGENTS.md` only, without enforcement.
+- **D7:** The owner can start an unlocked session for a very small change.
+- **D8:** Text is removed from `AGENTS.md` only if a program enforces the same rule. See `agents-md-v3.md`.
+- **D9:** Version 3 stays on the `v3` branch until it is complete, because the installer downloads from `main`.
+
+## Open questions
+
+- **Q1:** Where are plan files stored? Proposal: `.delegate/plans/`, which Git ignores. The folder `docs/` must stay free of intermediate work.
+- **Q2:** How does the lead commit documentation when the sandbox protects `.git`? Proposal: the command `delegate docs "<message>"`. It commits only `README.md` and `docs/`, and it asks the owner before it pushes.
