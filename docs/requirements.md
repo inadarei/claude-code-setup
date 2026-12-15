@@ -18,6 +18,12 @@ This repository supplies one set of agent instructions and one Claude Code setti
 | R8 | If the installer cannot ask the question, it skips the existing file. |
 | R9 | A failed download does not change an existing file. |
 | R10 | At the end, the installer shows which files it installed, skipped, or failed to install. |
+| R11 | If an operation fails, the installer continues with the other files. At the end, it exits with a nonzero status. |
+| R12 | If the installer cannot make a backup, it does not overwrite the file. A backup never replaces an earlier backup. |
+| R13 | If a destination is a symbolic link, the installer writes to the target of the link and keeps the link. |
+| R14 | If the installer finds no tool folder, it tells the user. |
+| R15 | After the installer installs the settings file, it tells the user that the file enables `bypassPermissions`. |
+| R16 | If the download of the installer stops before the end, the installer does nothing. |
 
 ## Destinations
 
