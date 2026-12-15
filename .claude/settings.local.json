@@ -2,7 +2,6 @@
   "permissions": {
     "defaultMode" : "bypassPermissions",
     "ask": [
-      "Bash(git push*)",
       "Bash(rm *)",
       "Bash(sudo *)",
       "Bash(brew *)",

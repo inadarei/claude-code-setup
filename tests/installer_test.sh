@@ -14,7 +14,8 @@ case_no=0
 
 # Sources with known content, served through a file:// URL.
 SRC="$WORK/src"
-mkdir -p "$SRC/.claude" "$WORK/tmp"
+mkdir -p "$SRC/.claude" "$SRC/hooks" "$WORK/tmp"
+printf '# new guard\n' >"$SRC/hooks/guard.py"
 printf 'new agents\n' >"$SRC/AGENTS.md"
 printf '{"new": "settings"}\n' >"$SRC/.claude/settings.local.json"
 
@@ -42,7 +43,7 @@ while True:
     if not data:
         break
     out += data
-    while out.count(b"Should I overwrite [N/y]") > sent:
+    while out.count(b"[N/y] ") > sent:
         answer = answers[sent] if sent < len(answers) else ""
         os.write(fd, answer.encode() + b"\n")
         sent += 1
@@ -110,6 +111,34 @@ PYTHON=$(command -v python3) || {
 }
 NEW='new agents'
 NEWSET='{"new": "settings"}'
+NEWGUARD='# new guard'
+
+# hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
+hook_ok() {
+    "$PYTHON" - "$1" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+want = {"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
+        "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}]}
+sys.exit(not (entries[-1] == want and sum("guard.py" in json.dumps(e) for e in entries) == 1))
+PY
+}
+# others_kept <old> <new>: the new file without the guard entry is the old file,
+# with the same order of keys and of hooks.
+others_kept() {
+    "$PYTHON" - "$1" "$2" <<'PY'
+import json, sys
+old, new = (json.load(open(f)) for f in sys.argv[1:])
+new["hooks"]["PreToolUse"].pop()
+for name in ("PreToolUse",):
+    if name not in old.get("hooks", {}) and not new["hooks"][name]:
+        del new["hooks"][name]
+if "hooks" not in old and not new["hooks"]:
+    del new["hooks"]
+sys.exit(json.dumps(old) != json.dumps(new))
+PY
+}
+OLDSET='{"theme": "dark", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "s"}]}], "PreToolUse": [{"hooks": [{"type": "command", "command": "p"}]}]}, "model": "opus"}'
 
 begin 'no tool folders'
 run_notty
@@ -307,6 +336,96 @@ run notty sh -c 'cat "$1" | "$2"' - "$ROOT/installer.sh" "$TEST_SH"
 check 'exit 0' status_is 0
 check 'not changed' content_is "$H/.claude/CLAUDE.md" old
 check 'settings installed' content_is "$H/.claude/settings.local.json" "$NEWSET"
+
+begin 'guard hook: fresh install'
+mkdir "$H/.claude"
+run_notty
+check 'exit 0' status_is 0
+check 'guard.py' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
+check 'executable' [ -x "$H/.claude/hooks/guard.py" ]
+check 'entry' hook_ok "$H/.claude/settings.json"
+check 'immediate effect' out_has 'can get the guard hook immediately'
+check 'how to remove' out_has 'To remove it'
+cp "$H/.claude/settings.json" "$H/first.json"
+run_tty 'n,n,n'
+check 'second run: exit 0' status_is 0
+check 'second run: no settings question' out_lacks 'add the guard hook'
+check 'second run: same file' cmp -s "$H/first.json" "$H/.claude/settings.json"
+check 'second run: no backup' backup_count "$H/.claude/settings.json" 0
+
+begin 'guard hook: merge keeps the other settings and hooks'
+mkdir "$H/.claude"
+printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
+printf '%s\n' "$OLDSET" >"$H/old.json"
+chmod 600 "$H/.claude/settings.json"
+run_tty y
+check 'exit 0' status_is 0
+check 'question' out_has "$H/.claude/settings.json exists. Should I add the guard hook to it [N/y]"
+check 'entry' hook_ok "$H/.claude/settings.json"
+check 'others kept' others_kept "$H/old.json" "$H/.claude/settings.json"
+check 'backup content' some_backup_is "$H/.claude/settings.json" "$OLDSET"
+# shellcheck disable=SC2012 # the test controls the file name
+check 'permissions kept' [ "$(ls -l "$H/.claude/settings.json" | cut -c1-10)" = '-rw-------' ]
+cp "$H/.claude/settings.json" "$H/merged.json"
+run_tty 'y,y,y'
+check 'second run: same file' cmp -s "$H/merged.json" "$H/.claude/settings.json"
+check 'second run: one backup' backup_count "$H/.claude/settings.json" 1
+
+begin 'guard hook: symbolic link stays'
+mkdir "$H/.claude" "$H/dotfiles"
+printf '{}\n' >"$H/dotfiles/settings.json"
+ln -s ../dotfiles/settings.json "$H/.claude/settings.json"
+run_tty y
+check 'link kept' [ -L "$H/.claude/settings.json" ]
+check 'entry' hook_ok "$H/dotfiles/settings.json"
+
+begin 'guard hook: answer no for each question'
+mkdir -p "$H/.claude/hooks"
+printf 'old a\n' >"$H/.claude/CLAUDE.md"
+printf 'old s\n' >"$H/.claude/settings.local.json"
+printf '# old guard\n' >"$H/.claude/hooks/guard.py"
+printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
+run_tty 'n,n,n,n'
+check 'exit 0' status_is 0
+check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" 'old a'
+check 'settings.local.json' content_is "$H/.claude/settings.local.json" 'old s'
+check 'guard.py' content_is "$H/.claude/hooks/guard.py" '# old guard'
+check 'settings.json' content_is "$H/.claude/settings.json" "$OLDSET"
+check 'no backup' backup_count "$H/.claude/settings.json" 0
+
+for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
+    begin "guard hook: settings.json '$bad' is not changed"
+    mkdir "$H/.claude"
+    printf '%s\n' "$bad" >"$H/.claude/settings.json"
+    run_tty y
+    check 'exit 1' status_is 1
+    check 'not changed' content_is "$H/.claude/settings.json" "$bad"
+    check 'reported' out_has 'cannot read it as JSON settings'
+    check 'no question' out_lacks 'add the guard hook'
+done
+
+begin 'guard hook: failed download gives no entry'
+mkdir "$H/.claude" "$H/partial" "$H/partial/.claude"
+cp "$SRC/AGENTS.md" "$H/partial/"
+cp "$SRC/.claude/settings.local.json" "$H/partial/.claude/"
+URL="file://$H/partial"
+run_notty
+check 'exit 1' status_is 1
+check 'no guard.py' missing "$H/.claude/hooks/guard.py"
+check 'no settings.json' missing "$H/.claude/settings.json"
+
+begin 'guard hook: no python3'
+mkdir "$H/.claude" "$H/bin"
+for tool in sh "$TEST_SH" cat chmod cp cmp curl date mkdir mktemp rm; do
+    ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+done
+RUN_PATH="$H/bin"
+run_notty
+check 'exit 0' status_is 0
+check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$NEW"
+check 'no hooks folder' missing "$H/.claude/hooks"
+check 'no settings.json' missing "$H/.claude/settings.json"
+check 'says why' out_has 'need python3'
 
 begin 'incomplete script runs nothing'
 mkdir "$H/.claude"
