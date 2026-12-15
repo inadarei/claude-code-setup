@@ -39,7 +39,13 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
 | Grok | `AGENTS.md` | `~/.grok/AGENTS.md` |
 
-If a file exists, the installer asks before it overwrites the file. The default answer is "no". If you answer "y", the installer makes a backup first.
+If a file exists, the installer does this:
+
+- **`guard.py` and `claude-code-setup.rules`:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
+- **`settings.json` and `config.toml`:** It adds only our entries. It shows the change and asks first.
+- **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
+
+The default answer is "no". If you answer "y", the installer makes a backup first.
 
 The installer does not set a permission mode. The file [`.claude/settings.local.json`](.claude/settings.local.json) sets `bypassPermissions`, but only for work in this repository. Earlier versions copied it to `~/.claude/settings.local.json`. Claude Code reads that copy only in a session that starts in the home folder. The installer does not change it. You can delete it.
 

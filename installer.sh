@@ -69,11 +69,14 @@ make_backup() {
     return 1
 }
 
-# install_file <temporary file> <destination>
+# install_file <temporary file> <destination>: for a file of the user (ADR-28).
 install_file() {
     if [ ! -s "$1" ]; then
         add_failed "$2 (download failed)"
         return 1
+    fi
+    if cmp -s "$1" "$2"; then
+        return 0
     fi
 
     if [ -e "$2" ]; then
@@ -109,7 +112,8 @@ install_file() {
 
 # write_merge_script <file>: the Python program that changes the settings files.
 # Use: merge.py check|write claude|codex <settings file> <hook script>
-# "check" shows a Codex change and changes nothing.
+#      merge.py replace <new file> <destination>
+# "check" shows the change to a file that exists, and changes nothing.
 # Exit 0: nothing to change, or written. Exit 10: there is a change to make.
 write_merge_script() {
     cat >"$1" <<'PY'
@@ -276,40 +280,62 @@ def codex_accepts(text):
         raise ValueError("Codex does not use the merged values")
 
 
+def save(path, data, mode):
+    """Write a new file and rename it: the file is never partly written."""
+    fd, temporary = tempfile.mkstemp(prefix=".new.", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def mode_of(path):
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        mask = os.umask(0)
+        os.umask(mask)
+        return 0o666 & ~mask
+
+
+def replace(source, path):
+    path = os.path.realpath(path)  # keep a symbolic link: write to its target
+    with open(source, "rb") as f:
+        save(path, f.read(), mode_of(path))
+
+
+def shown(text):
+    """The lines for a diff. Mark a last line that has no newline."""
+    return [line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in text.splitlines(True)]
+
+
 def merge(action, kind, path, guard):
     path = os.path.realpath(path)  # keep a symbolic link: write to its target
     try:
         with open(path, encoding="utf-8", newline="") as f:
             old = f.read()
-        mode = stat.S_IMODE(os.stat(path).st_mode)
     except FileNotFoundError:
-        mask = os.umask(0)
-        os.umask(mask)
-        old, mode = None, 0o666 & ~mask
+        old = None
     new = {"claude": claude, "codex": codex}[kind](old, guard)
     if new == old:
         return 0
     if kind == "codex":
         codex_accepts(new)
     if action == "check":
-        if kind == "codex" and old is not None:
+        if old is not None:
             print("\nChange to %s:" % path)
-            print("".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), "now", "new")))
+            print("".join(difflib.unified_diff(shown(old), shown(new), "now", "new")))
         return 10
-    fd, temporary = tempfile.mkstemp(prefix=".settings.", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(new)
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)  # the file is never partly written
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    save(path, new.encode("utf-8"), mode_of(path))
     return 0
 
 
 try:
-    sys.exit(merge(*sys.argv[1:]))
+    sys.exit(replace(*sys.argv[2:]) if sys.argv[1] == "replace" else merge(*sys.argv[1:]))
 except Exception as error:
     sys.exit("Error: %s: %s" % (sys.argv[3], error))
 PY
@@ -317,17 +343,52 @@ PY
 
 have_python() { python3 -I -c 'import json' </dev/null >/dev/null 2>&1; }
 
-# install_guard_script <destination>: true if a good script is there at the end.
-install_guard_script() {
-    guard_dir=$(dirname "$1")
-    fetch hooks/guard.py "$tmp_dir/guard.py"
-    if [ -s "$tmp_dir/guard.py" ] && [ ! -d "$guard_dir" ] && ! mkdir "$guard_dir"; then
-        add_failed "$1 (cannot make the folder)"
-    elif install_if_new "$tmp_dir/guard.py" "$1"; then
-        chmod +x "$1" || add_failed "$1 (cannot make it executable)"
-    fi
+valid_python() {
     [ -s "$1" ] && python3 -I -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' \
         "$1" </dev/null >/dev/null 2>&1
+}
+
+# fetch_guard: a damaged guard.py is a failed download.
+fetch_guard() {
+    fetch hooks/guard.py "$tmp_dir/guard.py"
+    if [ -s "$tmp_dir/guard.py" ] && ! valid_python "$tmp_dir/guard.py"; then
+        warn "Error: the downloaded hooks/guard.py is not valid Python."
+        rm -f "$tmp_dir/guard.py"
+    fi
+}
+
+# replace_file <temporary file> <destination>: for a file that is fully ours.
+# No question and no backup (ADR-28). After a failure, the installed file stays.
+replace_file() {
+    if [ ! -s "$1" ]; then
+        add_failed "$2 (download failed; file not changed)"
+        return 1
+    fi
+    if cmp -s "$1" "$2"; then
+        return 0
+    fi
+    if [ -e "$2" ] && [ ! -f "$2" ]; then
+        add_failed "$2 (not a regular file)"
+        return 1
+    fi
+    write_merge_script "$tmp_dir/merge.py"
+    if ! python3 -I "$tmp_dir/merge.py" replace "$1" "$2" </dev/null; then
+        add_failed "$2 (cannot replace the file; file not changed)"
+        return 1
+    fi
+    add_installed "$2"
+}
+
+# install_guard_script <destination>: true if a good script is there at the end.
+# Call fetch_guard first.
+install_guard_script() {
+    guard_dir=$(dirname "$1")
+    if [ -s "$tmp_dir/guard.py" ] && [ ! -d "$guard_dir" ] && ! mkdir "$guard_dir"; then
+        add_failed "$1 (cannot make the folder)"
+    elif replace_file "$tmp_dir/guard.py" "$1"; then
+        [ -x "$1" ] || chmod +x "$1" || add_failed "$1 (cannot make it executable)"
+    fi
+    valid_python "$1"
 }
 
 # merge_settings claude|codex <settings file> <hook script> <what is added>
@@ -375,6 +436,7 @@ install_claude_settings() {
         printf '\nThe guard hook is not installed: the hook and the settings change need python3.\n'
         return 0
     fi
+    fetch_guard
     # An entry without a good script blocks all tools.
     if ! install_guard_script "$guard"; then
         add_failed "$claude_dir/settings.json (hook not added: $guard is missing or damaged)"
@@ -406,7 +468,7 @@ install_codex_settings() {
         return 0
     fi
     guard="$codex_dir/hooks/guard.py"
-    fetch hooks/guard.py "$tmp_dir/guard.py"
+    fetch_guard
     fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
     fetch codex/worker.config.toml "$tmp_dir/worker.toml"
     if [ ! -s "$tmp_dir/guard.py" ] || [ ! -s "$tmp_dir/codex.rules" ] || [ ! -s "$tmp_dir/worker.toml" ]; then
@@ -427,20 +489,12 @@ install_codex_settings() {
 
     install_guard_script "$guard" || add_failed "$guard (missing or damaged)"
     if [ -d "$codex_dir/rules" ] || mkdir "$codex_dir/rules"; then
-        install_if_new "$tmp_dir/codex.rules" "$codex_dir/rules/claude-code-setup.rules"
+        replace_file "$tmp_dir/codex.rules" "$codex_dir/rules/claude-code-setup.rules"
     else
         add_failed "$codex_dir/rules (cannot make the folder)"
     fi
-    install_if_new "$tmp_dir/worker.toml" "$codex_dir/worker.config.toml"
+    install_file "$tmp_dir/worker.toml" "$codex_dir/worker.config.toml"
     check_default_rules
-}
-
-# install_if_new <temporary file> <destination>: no question for an equal file.
-install_if_new() {
-    if [ -s "$1" ] && cmp -s "$1" "$2"; then
-        return 0
-    fi
-    install_file "$1" "$2"
 }
 
 main() {

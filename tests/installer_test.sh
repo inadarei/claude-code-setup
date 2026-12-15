@@ -96,6 +96,12 @@ run_notty() { run notty "$TEST_SH" "$ROOT/installer.sh"; }
 status_is() { [ "$STATUS" -eq "$1" ]; }
 out_has() { case "$OUT" in *"$1"*) true ;; *) false ;; esac; }
 out_lacks() { ! out_has "$1"; }
+out_has_in_order() { # <text...>
+    rest="$OUT"
+    for text in "$@"; do
+        case "$rest" in *"$text"*) rest="${rest#*"$text"}" ;; *) return 1 ;; esac
+    done
+}
 content_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]; }
 missing() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 home_is_empty() { [ -z "$(ls -A "$H")" ]; }
@@ -237,11 +243,11 @@ done
 begin 'one answer for each file'
 mkdir "$H/.claude"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
-mkdir "$H/.claude/hooks"
-printf '# old guard\n' >"$H/.claude/hooks/guard.py"
+mkdir "$H/.grok"
+printf 'old b\n' >"$H/.grok/AGENTS.md"
 run_tty 'y,n'
 check 'first file overwritten' content_is "$H/.claude/CLAUDE.md" "$NEW"
-check 'second file not changed' content_is "$H/.claude/hooks/guard.py" '# old guard'
+check 'second file not changed' content_is "$H/.grok/AGENTS.md" 'old b'
 
 begin 'settings.local.json is not changed'
 mkdir "$H/.claude"
@@ -337,14 +343,14 @@ check 'reported' out_has 'not a regular file'
 begin 'script piped to sh, with a terminal'
 mkdir "$H/.claude"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
-mkdir "$H/.claude/hooks"
-printf '# old guard\n' >"$H/.claude/hooks/guard.py"
+mkdir "$H/.grok"
+printf 'old b\n' >"$H/.grok/AGENTS.md"
 # shellcheck disable=SC2016 # the inner shell expands the variables
 run tty 'n,y' sh -c 'cat "$1" | "$2"' - "$ROOT/installer.sh" "$TEST_SH"
 check 'exit 0' status_is 0
 check 'first file not changed' content_is "$H/.claude/CLAUDE.md" 'old a'
-check 'second file overwritten' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
-check 'backup content' some_backup_is "$H/.claude/hooks/guard.py" '# old guard'
+check 'second file overwritten' content_is "$H/.grok/AGENTS.md" "$NEW"
+check 'backup content' some_backup_is "$H/.grok/AGENTS.md" 'old b'
 
 begin 'script piped to sh, without a terminal'
 mkdir "$H/.claude"
@@ -379,6 +385,7 @@ chmod 600 "$H/.claude/settings.json"
 run_tty y
 check 'exit 0' status_is 0
 check 'question' out_has "$H/.claude/settings.json exists. Should I add the guard hook, the ask rules for sudo and brew, and the agent teams variable to it [N/y]"
+check 'shows the change before the question' out_has_in_order '-{"theme": "dark"' '+  "theme": "dark",' 'guard.py' 'Should I add the guard hook'
 check 'entry' hook_ok "$H/.claude/settings.json"
 check 'others kept' others_kept "$H/old.json" "$H/.claude/settings.json"
 check 'backup content' some_backup_is "$H/.claude/settings.json" "$OLDSET"
@@ -405,7 +412,7 @@ printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
 run_tty 'n,n,n,n'
 check 'exit 0' status_is 0
 check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" 'old a'
-check 'guard.py' content_is "$H/.claude/hooks/guard.py" '# old guard'
+check 'guard.py is ours: replaced' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
 check 'settings.json' content_is "$H/.claude/settings.json" "$OLDSET"
 check 'no backup' backup_count "$H/.claude/settings.json" 0
 
@@ -449,6 +456,151 @@ check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$NEW"
 check 'no hooks folder' missing "$H/.claude/hooks"
 check 'no settings.json' missing "$H/.claude/settings.json"
 check 'says why' out_has 'need python3'
+
+begin 'identical files: no question and no backup'
+mkdir -p "$H/.claude" "$H/.codex" "$H/.gemini/config" "$H/.grok"
+for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md; do
+    cp "$SRC/AGENTS.md" "$H/$f"
+done
+run_tty 'y,y,y,y'
+check 'exit 0' status_is 0
+check 'no question' out_lacks '[N/y]'
+for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md; do
+    check "no backup of $f" backup_count "$H/$f" 0
+done
+
+# The three files that are fully ours, with old content and a hard link to each.
+OURS='.claude/hooks/guard.py .codex/hooks/guard.py .codex/rules/claude-code-setup.rules'
+ours_old() {
+    mkdir -p "$H/.claude/hooks" "$H/.codex/hooks" "$H/.codex/rules" "$H/hard"
+    for f in $OURS; do
+        printf '# old\n' >"$H/$f"
+        chmod 700 "$H/$f"
+        ln "$H/$f" "$H/hard/$(echo "$f" | tr / _)"
+    done
+}
+ours_stay() {
+    for f in $OURS; do
+        check "$f stays" content_is "$H/$f" '# old'
+        check "$f: no other file" [ "$(ls -A "$H/${f%/*}")" = "${f##*/}" ]
+    done
+}
+
+begin 'our files: replaced with no question and no backup'
+ours_old
+run_tty 'n,n,n,n'
+check 'exit 0' status_is 0
+check 'no question' out_lacks '[N/y]'
+check 'Claude guard.py' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
+check 'Codex guard.py' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
+check 'rules' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/.codex/rules/claude-code-setup.rules"
+for f in $OURS; do
+    check "$f: reported" out_has "$H/$f"
+    check "$f: no backup or temporary file" [ "$(ls -A "$H/${f%/*}")" = "${f##*/}" ]
+    # A write into the old file also changes the hard link. A rename does not.
+    check "$f: renamed into place" content_is "$H/hard/$(echo "$f" | tr / _)" '# old'
+    # shellcheck disable=SC2012 # the test controls the file name
+    check "$f: permissions kept" [ "$(ls -l "$H/$f" | cut -c1-10)" = '-rwx------' ]
+done
+
+begin 'our files: a symbolic link stays'
+mkdir -p "$H/.claude/hooks" "$H/.codex/hooks" "$H/.codex/rules" "$H/dotfiles"
+n=0
+for f in $OURS; do
+    n=$((n + 1))
+    printf '# old\n' >"$H/dotfiles/$n"
+    ln -s "../../dotfiles/$n" "$H/$f"
+done
+run_tty 'n,n,n,n'
+check 'exit 0' status_is 0
+check 'no question' out_lacks '[N/y]'
+for f in $OURS; do
+    check "$f: link kept" [ -L "$H/$f" ]
+done
+check 'target 1' content_is "$H/dotfiles/1" "$NEWGUARD"
+check 'target 1 executable' [ -x "$H/dotfiles/1" ]
+check 'target 2' content_is "$H/dotfiles/2" "$NEWGUARD"
+check 'target 3' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/dotfiles/3"
+# shellcheck disable=SC2012 # the test controls the file names
+check 'no backup' [ "$(ls -A "$H/dotfiles" | tr '\n' ' ')" = '1 2 3 ' ]
+
+for bad in '' '<html>error</html>' 'def broken('; do
+    begin "our files: downloaded guard.py is '$bad'"
+    ours_old
+    cp -R "$SRC" "$H/bad"
+    printf '%s' "$bad" >"$H/bad/hooks/guard.py"
+    URL="file://$H/bad"
+    run_tty 'y,y,y,y'
+    check 'exit 1' status_is 1
+    check 'reported' out_has "$H/.claude/hooks/guard.py (download failed"
+    ours_stay
+    check 'the installed script gets its entry' hook_ok "$H/.claude/settings.json"
+    check 'no config.toml' missing "$H/.codex/config.toml"
+    check 'Codex reported' out_has "$H/.codex/config.toml (not changed: a download failed)"
+done
+
+begin 'a guard.py that is not valid Python: fresh install'
+mkdir "$H/.claude" "$H/.codex"
+cp -R "$SRC" "$H/bad"
+printf 'def broken(\n' >"$H/bad/hooks/guard.py"
+URL="file://$H/bad"
+run_notty
+check 'exit 1' status_is 1
+check 'says why' out_has 'not valid Python'
+check 'no Claude hook' missing "$H/.claude/hooks"
+check 'no settings.json' missing "$H/.claude/settings.json"
+check 'no Codex hook' missing "$H/.codex/hooks"
+check 'no config.toml' missing "$H/.codex/config.toml"
+
+begin 'our files: the downloaded rules are empty'
+ours_old
+cp -R "$SRC" "$H/bad"
+: >"$H/bad/codex/claude-code-setup.rules"
+URL="file://$H/bad"
+run_tty 'y,y,y,y'
+check 'exit 1' status_is 1
+check 'rules stay' content_is "$H/.codex/rules/claude-code-setup.rules" '# old'
+check 'Codex guard.py stays' content_is "$H/.codex/hooks/guard.py" '# old'
+
+begin 'our files: the folder is not writable'
+if [ "$(id -u)" -eq 0 ]; then
+    printf '    (not run: root ignores folder permissions)\n'
+else
+    ours_old
+    chmod 555 "$H/.claude/hooks" "$H/.codex/hooks" "$H/.codex/rules"
+    run_tty 'y,y,y,y'
+    check 'exit 1' status_is 1
+    ours_stay
+    for f in $OURS; do
+        check "$f: reported" out_has "$H/$f (cannot replace"
+    done
+fi
+
+begin 'our files: the destination is a folder'
+mkdir -p "$H/.claude/hooks/guard.py"
+run_notty
+check 'exit 1' status_is 1
+check 'reported' out_has 'not a regular file'
+check 'no settings.json' missing "$H/.claude/settings.json"
+
+begin 'worker.config.toml: a different file still gets a question'
+mkdir "$H/.codex"
+printf 'mine\n' >"$H/.codex/worker.config.toml"
+run_tty n
+check 'question' out_has "$H/.codex/worker.config.toml exists. Should I overwrite"
+check 'not changed' content_is "$H/.codex/worker.config.toml" mine
+
+begin 'settings.json without a newline at the end: the diff is correct'
+mkdir "$H/.claude"
+printf '{"model": "opus"}' >"$H/.claude/settings.json"
+run_tty n
+check 'exit 0' status_is 0
+check 'diff' out_has_in_order '-{"model": "opus"}
+\ No newline at end of file
++{
++  "model": "opus",' 'Should I add'
+check 'not changed' [ "$(cat "$H/.claude/settings.json")" = '{"model": "opus"}' ]
+check 'no backup' backup_count "$H/.claude/settings.json" 0
 
 # codex_old: a config.toml with old sandbox keys, comments, and other settings.
 codex_old() {

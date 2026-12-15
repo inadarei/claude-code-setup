@@ -155,6 +155,18 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Decision:** The installer adds our entries to `~/.claude/settings.json`: the hook entry, the `ask` rules for `sudo` and `brew`, and the agent teams variable. It never replaces the file with a file of this project. It does not remove or change an entry of the user. It asks first and makes a backup.
 - **Limit:** The merge writes the full JSON again with an indent of two spaces. If the file has a different format, the format changes, but the values do not.
 
+### ADR-28: The owner of a file decides how the installer writes it
+
+- **Date:** 2026-12-15
+- **Status:** Accepted by the owner.
+- **Context:** The installer asked before it replaced each file, also a file that contains only our code. The answer "no" kept an old hook. Each update also made a backup that has no use. For `settings.json`, the installer asked but did not show the change.
+- **Files that are fully ours:** `hooks/guard.py` (Claude Code and Codex) and `rules/claude-code-setup.rules`. The installer replaces them with no question and no backup. Thus the changes that a user makes in these files are lost.
+- **Files of the user:** `CLAUDE.md`, each `AGENTS.md`, and `worker.config.toml`. The installer asks and makes a backup. It does not ask if the file is already identical.
+- **Settings:** `~/.claude/settings.json` and `~/.codex/config.toml`. The installer merges our entries, shows the exact change as a unified diff, asks, and makes a backup. A new file has no diff and no question.
+- **Safe replacement:** The installer writes a temporary file in the same folder and then renames it. Thus the hook is never partly written. A symbolic link and the file permissions stay. An empty download, or a `guard.py` that is not valid Python, is a failed download: the installed file stays, and the installer reports the failure.
+- **Limit:** For Codex, the decision about `config.toml` is first (ADR-25). If the owner answers "no", or if a download fails, the installer changes none of the other Codex files, except `AGENTS.md`.
+- **Replaces:** The rules R5, R7, and R12 of version 2, only for the files that are fully ours.
+
 ### ADR-25: Codex uses its own settings, and a hook only for workers
 
 - **Date:** 2026-12-14
