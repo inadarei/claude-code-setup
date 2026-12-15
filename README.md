@@ -10,15 +10,16 @@ A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) f
 
 <img width="1792" height="1008" alt="image" src="https://github.com/user-attachments/assets/9157522a-a585-4cee-b8e2-eb4297e5b605" />
 
-## Key Principles:
+## Key Principles / Why You Would Use It:
 
-1. Human is in charge, of all decisions, of the entire plan. not AI
-2. All code work happens in parallel, using sub-agents, exclusively in git worktrees. Lead agent only plans and researches
-3. Active, structured, rapid brainstorming between human and lead AI agent. Code cannot change without human approval
-4. Full documentation, always up to date. Documentation is updated as work progresses.
-5. Documentation brevity is a virtue: "Save facts that change the next action rather than the whole conversation" 
-9. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
-10. CLAUDE Code is the focus, but AGENTS.md and other coding harnesses are also reasonably supported
+1. **Safety:** - Human is in charge, of all decisions, of the entire plan. AI has to ask questions, push back, and show you a concrete plan before anything changes
+1. **Parallel work without chaos** - All code work happens in parallel, using sub-agents, exclusively in git worktrees. Lead agent only plans and researches.
+1. **Context doesn't get lost.** Full documentation, always up to date. Documentation is updated as work progresses.
+1. **Separation of duties** The planner and the doer are separate. The main session stays focused on thinking and planning, and workers stay narrowly scoped to one task. That means less drift and fewer surprise edits. 
+1. **Optimized for results**. Documentation brevity is a virtue: "Save facts that change the next action rather than the whole conversation" 
+1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
+1. **Multi-model**. CLAUDE Code is the focus, but AGENTS.md and other coding harnesses are also reasonably supported
+1. **Token cost optimized**: Cheaper where it can be. Each worker gets a suggested model: Opus for hard work, Sonnet for routine
 
 ## Files Affected
 
