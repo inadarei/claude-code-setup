@@ -16,6 +16,18 @@ You have one of two roles. If your first message says that you are a worker, obe
 - Use this documentation as your live memory that survives compactions and is kept clean without any intermediary work
 - Use ASD-STE100 standard for writing all documentation 
 
+### Engineering standards
+
+- Stick to the approved plan. Implement what it asks, and all of it. Do not add features, options, or refactoring that nobody asked for. If you see an opportunity, raise it during planning. If you find a different problem, report it.
+- Write the minimum code that does the task. Brevity is a critical quality gate, but never at the cost of clarity or error handling.
+- Test the error paths, not only the successful path. Make sure that a new test fails without the change.
+
+### Honest reports
+
+- Support each claim with a command output or a file from this session.
+- If you did not check something, say "not checked". If a test fails, show the output.
+- Never say "done" if a part is missing. Say which part.
+
 ### Makefile
 For every coding project create a sensible Makefile that can do everything a developer needs in this project, with help target being default (getting help messages from comments of other targets)
 
