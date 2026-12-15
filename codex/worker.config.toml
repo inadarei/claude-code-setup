@@ -1,0 +1,27 @@
+# Codex settings for a worker of claude-code-setup. `codex -p worker` loads this file on top of config.toml.
+default_permissions = "worker"
+approval_policy = "never"
+
+[features]
+network_proxy = true
+
+[permissions.worker.filesystem]
+":root" = "read"
+":tmpdir" = "write"
+":slash_tmp" = "write"
+"~/.npm" = "write"
+"~/.cache" = "write"
+"~/.cargo" = "write"
+"~/go/pkg" = "write"
+"~/Library/Caches" = "write"
+
+[permissions.worker.filesystem.":workspace_roots"]
+"." = "read"
+".git" = "write"
+".claude" = "write"
+
+[permissions.worker.network]
+enabled = true
+
+[permissions.worker.network.domains]
+"*" = "allow"

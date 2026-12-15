@@ -16,12 +16,12 @@ def tearDownModule():
     subprocess.run(["rm", "-rf", BASE])
 
 
-def run(tool, data, role=None, **extra):
+def run(tool, data, role=None, args=(), **extra):
     env = {k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}
     if role:
         env["AGENT_ROLE"] = role
     event = dict({"tool_name": tool, "tool_input": data, "cwd": REPO}, **extra)
-    r = subprocess.run([sys.executable, GUARD], input=json.dumps(event).encode(), stdout=subprocess.PIPE, env=env, check=True)
+    r = subprocess.run([sys.executable, GUARD, *args], input=json.dumps(event).encode(), stdout=subprocess.PIPE, env=env, check=True)
     return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout else None
 
 
@@ -75,6 +75,32 @@ class Guard(unittest.TestCase):
         self.assertEqual(run("Agent", {}), "ask")
         for t in ("Explore", "Plan", "web-fetch"):
             self.assertIsNone(run("Agent", {"subagent_type": t}))
+
+    def test_codex_commands_without_a_model(self):
+        for role in (None, "worker"):
+            self.shell(None, ["codex execpolicy check --rules a.rules claude -p x", "codex sandbox -- ls", "codex sandbox -P lead -c a=1 --log-denials sh -c 'cat a'", "codex sandbox --config=a=1 ls"], role)
+        inner = ["claude -p x", "-- claude -p x", "-P lead claude -p x", "git push origin main", "sh -c 'git push origin main'", "-c a=1 -- gh pr merge 1", "env A=1 claude -p x", "codex exec x", "codex sandbox claude -p x"]
+        unclear = ["", "-C src ls", "--new-option ls", "-Plead ls", "help", "-C src git push origin main --help"]
+        self.shell("deny", ["codex sandbox " + c for c in inner + unclear] + ["codex execpolicy x", "codex -c a=1 sandbox ls", "codex exec sandbox"], "worker")
+        self.shell("ask", ["codex sandbox " + c for c in unclear])
+        self.shell("deny", ["codex sandbox " + c for c in ("rm src/a.py", "-P lead -- rm src/a.py", "sh -c 'echo x > src/a.py'", "gh pr merge 1")])
+
+    def test_codex_mode(self):
+        codex = {"args": ["codex"]}
+        stop = ["git push origin main", "git push -f origin x", "gh pr merge 1", "codex exec x", "hc run --bg codex x", "git push origin main 'not closed"]
+        self.shell("deny", stop, "worker", **codex)
+        self.shell(None, ["rm src/a.py", "git push origin HEAD:x", "echo 'not closed"], "worker", **codex)
+        self.shell(None, stop + ["rm src/a.py", "echo 'not closed"], **codex)
+        self.shell(None, stop, agent_id="a1", **codex)
+        self.assertEqual(run("spawn_agent", {"message": "x"}, "worker", **codex), "deny")
+        self.assertIsNone(run("spawn_agent", {"message": "x"}, **codex))
+        for role in (None, "worker"):
+            self.assertIsNone(run("apply_patch", {"command": "*** Begin Patch"}, role, **codex))
+
+    def test_rm(self):
+        self.shell("deny", ["rm src/a.py", "rm -rf src"])
+        self.shell(None, ["rm docs/a.md", "rm -rf /tmp/x"])
+        self.shell(None, ["rm src/a.py", "rm -rf src"], "worker")
 
     def test_worker_never_asks(self):
         free = ["rm -rf build", "echo x > src/a.py", "git push -u origin my-branch", "git push origin HEAD:my-branch", "gh pr create --fill", "git push origin feature/main", "git commit -F - <<'E'\ngit push origin main\nE", "echo 'git push origin main'", "git reset --hard", "echo 'not closed"]
