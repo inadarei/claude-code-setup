@@ -19,7 +19,7 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | ID | Requirement |
 |---|---|
 | L1 | Each session is a lead, unless it is started as a worker. |
-| L2 | The lead can edit `README.md`, files in `docs/`, and plan files in `.delegate/plans/` without a prompt. The tool refuses each other write. |
+| L2 | The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md`, and files in `docs/` and `tmp/`, without a prompt (see D17). In Codex, a Markdown file outside `docs/` and `tmp/`, other than `README.md`, needs an approval. The tool refuses each other write. |
 | L3 | L2 applies to the edit tools and to shell commands. |
 | L4 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. |
 | L5 | The lead can start a worker only with `delegate`. |

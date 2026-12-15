@@ -47,7 +47,7 @@ The installer does not set a permission mode. The file [`.claude/settings.local.
 
 The hook keeps the lead agent (your usual session) away from the code:
 
-- It refuses a code change and the merge of a PR by the lead. Workers do the changes.
+- It refuses a code change and the merge of a PR by the lead. Workers do the changes. The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md`. It can change files in `docs/`, `tmp/`, and the temporary folders.
 - It asks you before a worker starts.
 - A worker cannot push to `main`, force a push, merge a PR, or start an agent.
 
@@ -66,8 +66,8 @@ Codex uses its sandbox and command rules. The installer shows the change to `con
 
 The lead (your usual session):
 
-- It can read all files. It can write only in `docs/`, `README.md`, the temporary folders, the package caches, and the writable folders that you already had.
-- For each other write, Codex must ask you. You can approve a code change. This is different from Claude Code, where the hook refuses it.
+- It can read all files. It can write only in `docs/`, `tmp/`, `README.md`, the temporary folders, the package caches, and the writable folders that you already had.
+- For each other write, Codex must ask you. You can approve a code change. This is different from Claude Code, where the hook refuses it. Codex also asks for other Markdown files, because its profiles cannot permit `*.md`. The Claude Code hook permits them, but not `AGENTS.md`.
 - Codex asks you before it starts a worker or an agent. The rules refuse `gh pr merge` and `hc exec`, `hc keys`, and `hc put`.
 
 A worker starts with `-p worker` and `AGENT_ROLE=worker` (see `AGENTS.md`). It never asks. It can write only in `.git`, `.claude` (which contains its worktree), the temporary folders, and the package caches. The hook refuses the same actions as for a worker in Claude Code.

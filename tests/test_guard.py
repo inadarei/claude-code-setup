@@ -62,7 +62,7 @@ class Guard(unittest.TestCase):
             "hc put a w1:a", "hc file write w1 a", "hc file edit w1 a", "codex exec 'x' && rm src/a.py",
             "timeout 60 rm src/a.py", "fd x | xargs -0 rm", "xargs -I {} rm {}", "echo x > src/a.py; cd /tmp", "bash <<'E'\nrm src/a.py\nE", "echo \"$(rm src/a.py)\"",
             "git --no-pager restore src", "hc run touch src/a.py", "git stash"])
-        for p in ("src/a.py", "AGENTS.md", "docs/link/a.py", "docs/../src/a.py"):
+        for p in ("src/a.py", "docs/link/a.py", "docs/../src/a.py"):
             self.assertEqual(run("Edit", {"file_path": os.path.join(REPO, p)}), "deny")
         self.assertEqual(run("NotebookEdit", {"notebook_path": REPO + "/a.ipynb"}), "deny")
         self.shell("ask", ["echo 'not closed"])
@@ -84,6 +84,21 @@ class Guard(unittest.TestCase):
         self.shell("deny", ["codex sandbox " + c for c in inner + unclear] + ["codex execpolicy x", "codex -c a=1 sandbox ls", "codex exec sandbox"], "worker")
         self.shell("ask", ["codex sandbox " + c for c in unclear])
         self.shell("deny", ["codex sandbox " + c for c in ("rm src/a.py", "-P lead -- rm src/a.py", "sh -c 'echo x > src/a.py'", "gh pr merge 1")])
+
+    def test_lead_markdown_and_tmp(self):
+        os.makedirs(REPO + "/src", exist_ok=True)
+        for link, target in (("src/link.md", "a.py"), ("src/agents-link.md", "../AGENTS.md"), ("src/AGENTS.md", "b.md"), ("src/out.md", "/no-repository/a.md")):
+            os.symlink(target, os.path.join(REPO, link))
+        for p in ("CLAUDE.md", "src/new.md", "src/MY-AGENTS.md", "tmp/a.py"):
+            for tool in ("Edit", "Write"):
+                self.assertEqual(run(tool, {"file_path": os.path.join(REPO, p)}), "allow", p)
+        refused = ["AGENTS.md", "agents.md", "Agents.MD", "src/sub/AGENTS.md", "src/agents-link.md", "src/AGENTS.md", "src/link.md", "src/out.md", "src/notes.md.py", "src/md", "src/tmp/a.py"]
+        for p in [os.path.join(REPO, p) for p in refused] + ["/no-repository/a.md", "/no-repository/CLAUDE.md"]:
+            self.assertEqual(run("Write", {"file_path": p}), "deny", p)
+            self.shell("deny", ["echo x > " + p, "echo x | tee " + p])
+        self.shell(None, ["echo x > CLAUDE.md", "echo x >> src/new.md", "echo x | tee -a src/new.md", "cd src && echo x > new.md", "mkdir -p tmp/a", "echo x > tmp/a.py", "cp src/a.py tmp/a.py", "rm -rf tmp/a"])
+        self.shell("deny", ["rm CLAUDE.md", "mv CLAUDE.md docs/a.md", "mv docs/a.md b.md", "git rm CLAUDE.md", "find . -name '*.md' -delete", "cd src && echo x > AGENTS.md",
+                            "cd /no-repository && echo x > CLAUDE.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
 
     def test_codex_mode(self):
         codex = {"args": ["codex"]}

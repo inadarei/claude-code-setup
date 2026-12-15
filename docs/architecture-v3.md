@@ -114,7 +114,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Date:** 2026-12-14
 - **Context:** The full design has `delegate`, a policy, and sandboxes. The owner wants a small solution and no trials.
 - **Decision:** Version 3 for Claude Code is one hook script, `hooks/guard.py`, and a shorter `AGENTS.md`. The lead uses `hc run` or a built-in sub-agent to start a worker. The full design stays on the branch `v3`. This decision replaces ADR-9, ADR-10, ADR-18, and ADR-19 for now.
-- **Lead:** The hook refuses a code change, a merge of a PR, and the `hc` commands that run or write in another terminal (`exec`, `keys`, `put`, `file write`, `file edit`). The reason tells the lead to give the work to a worker. The hook asks before the start of a worker, and for a command that it cannot read. It does not ask for documentation, temporary files, or read operations.
+- **Lead:** The hook refuses a code change, a merge of a PR, and the `hc` commands that run or write in another terminal (`exec`, `keys`, `put`, `file write`, `file edit`). The reason tells the lead to give the work to a worker. The hook asks before the start of a worker, and for a command that it cannot read. It does not ask for read operations, temporary files, all changes in `docs/` and `tmp/`, or the creation and edit of a Markdown file (`*.md`) in a Git repository. The name `AGENTS.md` is an exception: the hook refuses it outside the free folders, in each letter case and through a link. It also refuses to delete or move a Markdown file outside the free folders.
 - **Worker:** The hook never asks. It denies a push to `main`, a forced push, a merge of a PR, and the start of an agent. A worker has the environment variable `AGENT_ROLE=worker`, or it is a built-in sub-agent.
 - **Codex commands without a model:** `codex execpolicy check` is free. For `codex sandbox <command>`, the hook checks the inner command with the same rules. If the hook cannot find the inner command with certainty, it handles the line as the start of an agent.
 - **Limit:** There is no sandbox. The hook finds the usual shell commands that change files. It does not find all of them.
@@ -137,7 +137,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 
 - **Date:** 2026-12-14
 - **Context:** ADR-22 applies only to Claude Code. Codex hooks cannot ask. Codex has a sandbox with permission profiles, and command rules that ask.
-- **Lead:** A permission profile gives read access to all files. It gives write access to `docs/`, `README.md`, temporary files, and package caches. Each other write needs an approval by the owner. A command rule asks before a worker starts.
+- **Lead:** A permission profile gives read access to all files. It gives write access to `docs/`, `tmp/`, `README.md`, temporary files, and package caches. It cannot give write access to all Markdown files: Codex accepts a pattern such as `**/*.md` only with `deny`. Each other write needs an approval by the owner. A command rule asks before a worker starts.
 - **Worker:** The start command selects a different profile, sets `approval_policy="never"`, and sets `AGENT_ROLE=worker`. The script `hooks/guard.py` denies the actions that ADR-22 denies for a worker.
 - **Installer:** It changes only the necessary keys in `~/.codex/config.toml`, as ADR-21 says. It puts the command rules in a separate file.
 - **Difference from Claude Code:** A code change by the lead is blocked first, but the owner can approve it. In Claude Code, the hook refuses it.
