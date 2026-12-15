@@ -85,6 +85,23 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Decision:** `delegate docs "<message>"` commits only `README.md` and `docs/`, then pushes to `main`. It does not include other staged files. It does not ask for confirmation.
 - **Result:** If the current branch is not `main`, or if the push fails, the command stops and shows the reason. It does not force a push.
 
+### ADR-18: Claude Code has two approval gates
+
+- **Context:** The proof showed that Claude Code continues a tool call if the hook exits with status 0 and prints nothing or text that is not JSON. The setting `onFailure: "block"` does not stop this.
+- **Decision:** Use the hook and also native `ask` rules. The `ask` rules cover `delegate <plan-file>` and commands that leave the sandbox.
+- **Result:** In the proof, `delegate` did not start a worker without approval when the hook printed nothing. This was correct in the modes `auto` and `bypassPermissions`.
+
+### ADR-19: The sandbox limits the files that a worker can change
+
+- **Context:** A worker does not ask. An incorrect delete command can reach the home folder or other projects. The removal check of Claude Code examines only `rm` and `rmdir`, and it can miss commands.
+- **Decision:** A worker can write only to its worktree, the shared `.git` folder, temporary folders, and package caches. Network access is open.
+- **Condition:** Commits, tests, and PRs must work without prompts. If they do not, the owner decides again.
+
+### ADR-20: Claude Code is first
+
+- **Decision:** Build and try the Claude Code part first. Codex and Antigravity follow after their proof.
+- **Trial:** The command `delegate lead` starts a lead session with the version 3 rules. It does not change the settings of the user.
+
 ## Proof
 
 Do these tests in temporary repositories before the implementation. Do each test for each tool.
