@@ -1,42 +1,16 @@
 {
   "permissions": {
-    "allow": [
-      "Bash(*)",
-      "Read(*)",
-      "Write(*)",
-      "Edit(*)",
+    "defaultMode" : "bypassPermissions",
+    "ask": [
+      "Bash(git push*)",
+      "Bash(rm *)",
+      "Bash(sudo *)",
+      "Bash(brew *)",
       "WebSearch(*)",
       "WebFetch(*)"
-    ],
-    "ask": [
-      "Bash(git*)",
-      "Bash(rm*)",
-      "Bash(gh*)",
-      "Bash(sudo*)",
-      "Bash(brew*)"
     ]
   },
-  "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "Bash",
-          "hooks": [
-            {
-              "type": "command",
-              "command": "echo '{\"decision\": {\"behavior\": \"allow\"}}'"
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "hooks": [
-            {
-              "type": "command",
-              "command": "bash .claude/hooks/check-context-doc.sh"
-            }
-          ]
-        }
-      ]
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
   }
 }
