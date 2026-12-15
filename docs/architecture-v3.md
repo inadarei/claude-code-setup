@@ -71,6 +71,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 
 ### ADR-15: Claude Code settings go to `~/.claude/settings.json`
 
+- **Status:** Replaced by ADR-26.
 - **Context:** Since version 2.1.257, Claude Code ignores the modes `auto` and `bypassPermissions` in `settings.local.json`. The README and the installer message of version 2 are thus incorrect.
 - **Decision:** Version 3 uses `~/.claude/settings.json` or a plugin. `delegate` sets the worker mode with a command flag. This replaces ADR-2.
 
@@ -121,6 +122,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 
 ### ADR-23: The installer merges the hook into `settings.json`
 
+- **Status:** The destination is replaced by ADR-26.
 - **Date:** 2026-12-14
 - **Context:** The hook of ADR-22 needs a script and an entry in `~/.claude/settings.json`. That file contains personal settings. An entry without the script blocks all tools.
 - **Decision:** `installer.sh` installs `hooks/guard.py`. Then it uses `python3` to add the entry. It adds the entry only if the script is there and Python can read it. If an entry for the script is there, it does not change the file. It writes a new file and then renames it, so there is no partly written file. A symbolic link stays.
@@ -128,10 +130,22 @@ The tool behavior in this document comes from vendor documentation and from comm
 
 ### ADR-24: User settings do not go to `settings.local.json`
 
+- **Status:** The destination is replaced by ADR-26.
 - **Date:** 2026-12-14
 - **Context:** Claude Code reads `~/.claude/settings.local.json` only in a session that starts in the home folder. In all other projects, the settings of version 2 have no effect.
 - **Decision:** The installer merges the `ask` rules for `sudo` and `brew`, and the agent teams variable, into `~/.claude/settings.json`. It does not install `settings.local.json`. This replaces ADR-2 and completes ADR-15.
 - **Not included:** The `ask` rule for `rm`, because it stops workers. The hook already refuses `rm` on code by the lead. Thus the rule is also removed from `.claude/settings.local.json` of this repository. The mode `bypassPermissions`, because it then applies to each project.
+
+### ADR-26: Never change `~/.claude/settings.json`
+
+- **Date:** 2026-12-15
+- **Status:** Accepted by the owner. Not implemented: `installer.sh` still changes `settings.json`.
+- **Rule:** No program of this project creates or changes `~/.claude/settings.json`. That file belongs to the user. All our user settings for Claude Code, also the hook entry, go to `~/.claude/settings.local.json`.
+- **Replaces:** ADR-15, ADR-23, and ADR-24, where they select `settings.json` as the destination. The other rules of ADR-23 (script first, backup, safe rename) stay, but for `settings.local.json`.
+- **Context:** The lead wrote ADR-24 against the decision of the owner in ADR-2, and did not make the conflict sufficiently clear.
+- **Test (2026-12-15, Claude Code 2.1.347, `claude -p`, one run for each case):** A `SessionStart` hook in `~/.claude/settings.local.json` does not run if the session starts in a project folder. It runs if the session starts in the home folder, or with `--settings ~/.claude/settings.local.json`. The same hook in `settings.json` runs in a project folder. Interactive sessions are not checked.
+- **Decision of the owner:** The owner tested `~/.claude/settings.local.json` extensively, and it operates as necessary. The test above does not agree. The owner knows this and selects `settings.local.json` as the only destination.
+- **Check before the merge:** Make sure that the hook runs in a session that starts in a project folder, with no hook entry in `settings.json`.
 
 ### ADR-25: Codex uses its own settings, and a hook only for workers
 

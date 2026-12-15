@@ -64,7 +64,7 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | I2 | The user can remove version 3 fully. |
 | I3 | The installer tells the user if a manual step is necessary, for example to trust hooks in Codex. |
 | I4 | If a tool cannot enforce a requirement, the documentation says so. |
-| I5 | For Claude Code, the installer installs the hook script and adds its entry to `~/.claude/settings.json`. It keeps all other settings. It asks before it changes a file that exists, and makes a backup first. It adds the entry only if the script is there. |
+| I5 | For Claude Code, the installer installs the hook script and adds its entry to `~/.claude/settings.local.json`. It never changes `~/.claude/settings.json` (see D18). It keeps all other settings. It asks before it changes a file that exists, and makes a backup first. It adds the entry only if the script is there. |
 | I6 | For Codex, the installer changes only the necessary keys in `config.toml`. It shows the change, asks, makes a backup, and checks the result before the rename. It never changes `rules/default.rules`. |
 
 ## Decisions
@@ -82,6 +82,7 @@ All decisions have the date 2026-12-14.
 - **D12:** The installer sets the lead rules in the main configuration of Claude Code and of Codex. A usual session of each tool is thus a lead.
 - **D13:** The lead can push without a prompt, also to `main`.
 - **D14:** Version 3 also gives the lead and worker rules to Codex. It uses the settings of Codex, and a hook only for the limits of a worker. See ADR-25.
-- **D15:** The installer puts the user settings of Claude Code in `~/.claude/settings.json`, not in `~/.claude/settings.local.json`. It adds the `ask` rules for `sudo` and `brew` and the agent teams variable. It does not add the rule for `rm` or the bypass mode. See ADR-24.
+- **D18 (2026-12-15):** No program of this project creates or changes `~/.claude/settings.json`. All our user settings for Claude Code go to `~/.claude/settings.local.json`. This replaces the destination in D15. The installer does not obey this rule yet. See ADR-26.
+- **D15 (destination replaced by D18):** The installer puts the user settings of Claude Code in `~/.claude/settings.json`, not in `~/.claude/settings.local.json`. It adds the `ask` rules for `sudo` and `brew` and the agent teams variable. It does not add the rule for `rm` or the bypass mode. See ADR-24.
 - **D16 (2026-12-15):** `AGENTS.md` has the sections "Engineering standards" and "Honest reports" for the lead and the workers. The [Trail of Bits configuration](https://github.com/trailofbits/claude-code-config) gave the idea. Their repository has no license, so we did not copy the text. "Honest reports" is a close paraphrase of one paragraph in their `CLAUDE.md` template. The owner compared it with a more general version and kept it, because specific rules operate better.
 - **D17 (2026-12-15):** The lead can create and edit each Markdown file (`*.md`) in the repository, but not a file with the name `AGENTS.md` or `CLAUDE.md`. It can also change each file in the `tmp/` folder of the repository. This changes D4 and L2. Git ignores `tmp/`. The lead cannot delete or move a Markdown file outside `docs/` and the temporary folders.
