@@ -171,7 +171,7 @@ Write the worker name, the recommended model, and a one-line reason in the plan.
 
 ### Delegation
 
-- Write the plan to a file, then run `delegate <plan-file>`. This is the only way to start a worker. It creates the worktree and the branch, and starts the worker with or without Herdr.
+- Write the plan to a file, then run `delegate <plan-file> --sha <hash>` with the SHA-256 hash of that file. This is the only way to start a worker. It creates the worktree and the branch, and starts the worker with or without Herdr.
 - Never cross-launch another agent runtime. `delegate` starts a worker of your own runtime.
 - Give each worker an exact narrow scope.
 - Wait with `delegate wait` (one wait per tool call; never sleep or poll in a loop).
