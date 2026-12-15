@@ -80,3 +80,5 @@ All decisions have the date 2026-12-14.
 - **D11:** Documentation does not use branches, worktrees, or PRs. The lead runs `delegate docs "<message>"`. The command commits `README.md` and `docs/` to `main` and pushes. It does not ask for confirmation.
 - **D12:** The installer sets the lead rules in the main configuration of Claude Code and of Codex. A usual session of each tool is thus a lead.
 - **D13:** The lead can push without a prompt, also to `main`.
+- **D14:** Version 3 also gives the lead and worker rules to Codex. It uses the settings of Codex, and a hook only for the limits of a worker. See ADR-25.
+- **D15:** The installer puts the user settings of Claude Code in `~/.claude/settings.json`, not in `~/.claude/settings.local.json`. It adds the `ask` rules for `sudo` and `brew` and the agent teams variable. It does not add the rule for `rm` or the bypass mode. See ADR-24.

@@ -125,6 +125,23 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Decision:** `installer.sh` installs `hooks/guard.py`. Then it uses `python3` to add the entry. It adds the entry only if the script is there and Python can read it. If an entry for the script is there, it does not change the file. It writes a new file and then renames it, so there is no partly written file. A symbolic link stays.
 - **Result:** Without `python3`, the installer does not install the hook, and it says why. The other files are not changed by this rule. The merge writes the JSON with an indent of two spaces.
 
+### ADR-24: User settings do not go to `settings.local.json`
+
+- **Date:** 2026-12-14
+- **Context:** Claude Code reads `~/.claude/settings.local.json` only in a session that starts in the home folder. In all other projects, the settings of version 2 have no effect.
+- **Decision:** The installer merges the `ask` rules for `sudo` and `brew`, and the agent teams variable, into `~/.claude/settings.json`. It does not install `settings.local.json`. This replaces ADR-2 and completes ADR-15.
+- **Not included:** The `ask` rule for `rm`, because it stops workers. The mode `bypassPermissions`, because it then applies to each project.
+
+### ADR-25: Codex uses its own settings, and a hook only for workers
+
+- **Date:** 2026-12-14
+- **Context:** ADR-22 applies only to Claude Code. Codex hooks cannot ask. Codex has a sandbox with permission profiles, and command rules that ask.
+- **Lead:** A permission profile gives read access to all files. It gives write access to `docs/`, `README.md`, temporary files, and package caches. Each other write needs an approval by the owner. A command rule asks before a worker starts.
+- **Worker:** The start command selects a different profile, sets `approval_policy="never"`, and sets `AGENT_ROLE=worker`. The script `hooks/guard.py` denies the actions that ADR-22 denies for a worker.
+- **Installer:** It changes only the necessary keys in `~/.codex/config.toml`, as ADR-21 says. It puts the command rules in a separate file.
+- **Difference from Claude Code:** A code change by the lead is blocked first, but the owner can approve it. In Claude Code, the hook refuses it.
+- **Limits:** The owner can select "do not ask again" for a command prefix, and the rule is then permanent. If the hook fails, Codex continues.
+
 ## Proof
 
 Do these tests in temporary repositories before the implementation. Do each test for each tool.
