@@ -10,7 +10,7 @@ This is the single most important rule in this file. It overrides everything els
 
 **If you are about to touch a file, STOP. Have I explicitly said "yes, go ahead" (or equivalent) in this conversation? If not, you may not proceed.**
 
-All non-trivial code changes MUST be implemented using sub-agents and never by the lead agent. Sub-agents started by the lead agent may act on my approval when the lead quotes it in their instructions. All git work by sub-agents must happen on branches in worktrees and merged with PRs. Documentation-only changes are committed directly to main. Worktrees and PRs are for code only.
+All non-trivial code changes MUST be implemented using sub-agents and never by the lead agent. Sub-agents started by the lead agent may act on my approval when the lead quotes it in their instructions. All git work by sub-agents must happen on branches in worktrees and merged with PRs. Worktrees should be created under .claude/worktrees/ of the current repo folder. Documentation-only changes are committed directly to main. Worktrees and PRs are for code only.
 
 ### Model choice for sub-agents — MANDATORY
 
@@ -58,7 +58,7 @@ All of the above require my explicit prior approval per the workflow above.
 ### Reminder:
 Even if I say "fix this," "change that," "add X," or "just do Y" — these are conversation starters, NOT authorization to make changes. Always go through the full workflow above first.
 
-### Makefile 
+### Makefile
 For every coding project create a sensible Makefile that can do everything a developer needs in this project, with help target being default (getting help messages from comments of other targets)
 
 ## CLI Tool Preferences
