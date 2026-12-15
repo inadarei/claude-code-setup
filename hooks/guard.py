@@ -25,19 +25,21 @@ HEREDOC = "\uE0FF"  # first character of a word that is the text of a heredoc
 DELEGATE = "Give the work to a worker. If one is running, send it with `hc send <name>`. If not, start one."
 
 
-def is_free(path, cwd):
-    """True for documentation, temporary files, and Claude's own notes."""
+def is_free(path, cwd, write=False):
+    """True for documentation, temporary files, and Claude's own notes. write: create or edit, not delete or move."""
     if "$" in path:
         return False
-    path = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
+    given, path = path, os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
     if any((path + "/").startswith(f + "/") for f in FREE):
         return True
     root = os.path.dirname(path)
     while root != "/" and not os.path.exists(root + "/.git"):
         root = os.path.dirname(root)
+    if write and root != "/" and path.endswith(".md") and "agents.md" not in {os.path.basename(p).lower() for p in (given, path)}:
+        return True
     if root == "/":
         root = os.path.realpath(cwd)
-    return path == root + "/README.md" or (path + "/").startswith(root + "/docs/")
+    return path == root + "/README.md" or (path + "/").startswith((root + "/docs/", root + "/tmp/"))
 
 
 def sandboxed(args):
@@ -193,7 +195,7 @@ def changes_code(name, args, cwd):
         return CODE_WRITES.search(re.sub(r"""open\(\s*['"]/tmp/[^'"]*['"]""", "", line))
     elif name not in WRITERS:
         return False
-    return not paths or not all(is_free(p, cwd) for p in paths)
+    return not paths or not all(is_free(p, cwd, name in {">", "tee"}) for p in paths)
 
 
 def lead_shell(command, cwd):
@@ -246,7 +248,7 @@ def decide(event):
     if worker:
         return None
     path = data.get("file_path") or data["notebook_path"]
-    if is_free(path, cwd):
+    if is_free(path, cwd, write=True):
         return "allow", "Documentation or a temporary file"
     return "deny", "The lead cannot edit %s. %s" % (path, DELEGATE)
 

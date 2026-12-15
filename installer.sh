@@ -136,6 +136,7 @@ LEAD = """
 [permissions.lead.filesystem.":workspace_roots"]
 "." = "read"
 "docs" = "write"
+"tmp" = "write"
 "README.md" = "write"
 
 [permissions.lead.network]

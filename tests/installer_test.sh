@@ -497,6 +497,7 @@ check 'guard.py' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
 check 'rules' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/.codex/rules/claude-code-setup.rules"
 check 'worker settings' cmp -s "$ROOT/codex/worker.config.toml" "$H/.codex/worker.config.toml"
 check 'profile' has_line "$H/.codex/config.toml" 'default_permissions = "lead"'
+check 'tmp folder' has_line "$H/.codex/config.toml" '"tmp" = "write"'
 check 'hook' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/guard.py codex\""
 check 'manual step' out_has 'enter /hooks'
 
@@ -633,6 +634,7 @@ else
         refused() { ! boxed "$@"; }
         check 'lead: src refused' refused -- touch src/a
         check 'lead: docs' boxed -- touch docs/a
+        check 'lead: tmp' boxed -- mkdir tmp
         check 'lead: README.md' boxed -- touch README.md
         check 'worker: main checkout refused' refused -p worker -- touch src/a
         # shellcheck disable=SC2016 # the inner shell expands the variables
