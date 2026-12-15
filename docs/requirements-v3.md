@@ -20,12 +20,12 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | ID | Requirement |
 |---|---|
 | L1 | Each session is a lead, unless it is started as a worker or as an unlocked session. |
-| L2 | The lead can edit only `README.md`, files in `docs/`, and plan files. |
+| L2 | The lead can edit only `README.md`, files in `docs/`, and plan files in `.delegate/plans/`. |
 | L3 | L2 applies to the edit tools and to shell commands. |
 | L4 | The lead can read files, run research commands, and search the web. |
 | L5 | The lead can start a worker only with `delegate`. |
 | L6 | The lead cannot start an unlocked session. |
-| L7 | The lead can commit documentation, and only documentation, to `main`. |
+| L7 | The lead can commit and push documentation, and only documentation, to `main` with one command and without a prompt. |
 
 ## Approval
 
@@ -75,9 +75,6 @@ All decisions have the date 2026-12-14.
 - **D6:** Version 3 supports Claude Code, Codex, and Antigravity. Grok gets `AGENTS.md` only, without enforcement.
 - **D7:** The owner can start an unlocked session for a very small change.
 - **D8:** Text is removed from `AGENTS.md` only if a program enforces the same rule. See `agents-md-v3.md`.
-- **D9:** Version 3 stays on the `v3` branch until it is complete, because the installer downloads from `main`.
-
-## Open questions
-
-- **Q1:** Where are plan files stored? Proposal: `.delegate/plans/`, which Git ignores. The folder `docs/` must stay free of intermediate work.
-- **Q2:** How does the lead commit documentation when the sandbox protects `.git`? Proposal: the command `delegate docs "<message>"`. It commits only `README.md` and `docs/`, and it asks the owner before it pushes.
+- **D9:** Version 3 code and the new `AGENTS.md` stay off `main` until version 3 is complete, because the installer downloads from `main`. Version 3 documentation goes directly to `main`.
+- **D10:** Plan files are in `.delegate/plans/`, which Git ignores. The folder `docs/` stays free of intermediate work.
+- **D11:** Documentation does not use branches, worktrees, or PRs. The lead runs `delegate docs "<message>"`. The command commits `README.md` and `docs/` to `main` and pushes. It does not ask for confirmation.

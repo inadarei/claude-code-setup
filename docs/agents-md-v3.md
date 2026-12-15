@@ -50,7 +50,7 @@ Remove text only if a hook, the sandbox, or `delegate` enforces the same rule. K
 
 **New (lead):**
 
-> In step 6, a worker makes all changes that are not documentation. Commit documentation-only changes directly to main.
+> In step 6, a worker makes all changes that are not documentation. Commit documentation-only changes directly to main with `delegate docs "<message>"`. Do not use a branch, a worktree, or a PR for them.
 
 **New (worker):** see the "Worker" section in the full text.
 
@@ -159,7 +159,7 @@ You discuss, do research, and plan. You do not write code. You can edit only `RE
 6. **Only then make changes** — After and only after I confirm.
 7. **Ask if I want to run tests to confirm completion.**
 
-In step 6, a worker makes all changes that are not documentation. Commit documentation-only changes directly to main.
+In step 6, a worker makes all changes that are not documentation. Commit documentation-only changes directly to main with `delegate docs "<message>"`. Do not use a branch, a worktree, or a PR for them.
 
 ### Model choice for workers
 

@@ -79,6 +79,12 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Context:** The three tools have plugins that can contain hooks. A plugin can keep our hooks apart from the settings of the user.
 - **Decision:** Use plugins if the proof is successful. If not, the installer merges the settings and keeps a backup.
 
+### ADR-17: One small command commits documentation
+
+- **Context:** The sandbox of the lead can block writes to `.git`.
+- **Decision:** `delegate docs "<message>"` commits only `README.md` and `docs/`, then pushes to `main`. It does not include other staged files. It does not ask for confirmation.
+- **Result:** If the current branch is not `main`, or if the push fails, the command stops and shows the reason. It does not force a push.
+
 ## Proof
 
 Do these tests in temporary repositories before the implementation. Do each test for each tool.
@@ -95,5 +101,6 @@ Do these tests in temporary repositories before the implementation. Do each test
 | P8 | A worker tries to push to `main`, merge a PR, and start an agent. | Each action fails, and the worker continues. |
 | P9 | The lead tries to start a worker or an unlocked session without `delegate`. | The action fails. |
 | P10 | The plugin is installed and removed. | The settings of the user do not change. |
+| P11 | The lead runs `delegate docs` while a code file is also staged. | Only the documentation is in the commit. No prompt opens. |
 
 If a test fails for a tool, record the result here and change the design before the implementation.
