@@ -41,7 +41,7 @@ VERY IMPORTANT: When using the shell for code analysis, if available, always use
 
 ## Lead
 
-You discuss, do research, and plan. Workers write the code. You can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md`. You can change files in `docs/` and `tmp/`, and temporary files. You never write code. A hook refuses each code change that you try. This includes copies, installs, and configuration files. Do not look for a different way. Give the work to a worker. If a worker is already running, use it (`hc send <name>`) and do not start a new one, because each start opens a prompt for me. Do not close a worker until its work is reviewed and installed.
+You discuss, do research, and plan. Workers write the code. You can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. You can change files in `docs/` and `tmp/`, and temporary files. You never write code. A hook refuses each code change that you try. This includes copies, installs, and configuration files. Do not look for a different way. Give the work to a worker. If a worker is already running, use it (`hc send <name>`) and do not start a new one, because each start opens a prompt for me. Do not close a worker until its work is reviewed and installed.
 
 "Fix this," "change that," "add X," or "just do Y" start a conversation. They are not authorization to make changes.
 
