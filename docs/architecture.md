@@ -37,3 +37,23 @@
 - **Date:** 2026-12-14
 - **Context:** Antigravity reads global instructions from more than one location.
 - **Decision:** Use `~/.gemini/config/AGENTS.md`. Create the `config` folder if `~/.gemini` exists and `config` does not.
+
+### ADR-6: All installer code is in functions
+
+- **Date:** 2026-12-14
+- **Context:** With `curl | sh`, the shell can start to run a script before the download is complete.
+- **Decision:** Put all code in functions. Call `main` on the last line.
+- **Result:** If the download is not complete, the shell does not run `main`.
+
+### ADR-7: The installer writes into the existing file
+
+- **Date:** 2026-12-14
+- **Context:** A move operation replaces a symbolic link with a regular file. It also changes the file permissions.
+- **Decision:** Write the new content into the destination file. Put the backup adjacent to the destination, with the name `<file>.backup.<timestamp>`. If that name exists, add a number.
+- **Result:** Links and file permissions stay the same. If the write operation fails, the installer shows the path of the backup.
+
+### ADR-8: Tests can change the download location
+
+- **Date:** 2026-12-14
+- **Decision:** The environment variable `INSTALLER_REPO_RAW` replaces the base URL of the source files. The tests set it to a `file://` URL.
+- **Result:** The tests do not use the network.
