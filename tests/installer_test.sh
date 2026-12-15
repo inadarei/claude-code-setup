@@ -123,6 +123,12 @@ NEW='new agents'
 NEWGUARD='# new guard'
 UPTODATE='Everything is up to date.'
 
+# The rules for secrets, as a JSON list, in the order of the installer.
+# shellcheck disable=SC2089 # the quotes are part of the JSON
+SECRETS='["Read(~/.ssh/**)", "Read(~/.gnupg/**)", "Read(~/.aws/**)", "Read(~/.azure/**)", "Read(~/.config/gcloud/**)", "Read(~/.config/gh/**)", "Read(~/.kube/**)", "Read(~/Library/Keychains/**)", "Read(~/.netrc)", "Read(~/.npmrc)", "Read(~/.pypirc)", "Read(~/.git-credentials)", "Read(~/.docker/config.json)", "Read(//**/.env)", "Read(//**/.env.local)", "Read(//**/.env.production)"]'
+# shellcheck disable=SC2090
+export SECRETS
+
 # hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
 hook_ok() {
     "$PYTHON" - "$1" <<'PY'
@@ -137,10 +143,10 @@ PY
 # with the same order of keys and of hooks.
 others_kept() {
     "$PYTHON" - "$1" "$2" <<'PY'
-import json, sys
+import json, os, sys
 old, new = (json.load(open(f)) for f in sys.argv[1:])
 new["hooks"]["PreToolUse"].pop()
-if new.pop("permissions") != {"ask": ["Bash(sudo *)", "Bash(brew *)"]} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
+if new.pop("permissions") != {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
     sys.exit(1)
 for name in ("PreToolUse",):
     if name not in old.get("hooks", {}) and not new["hooks"][name]:
@@ -384,6 +390,7 @@ check 'summary' out_has '
 ~/.claude/settings.json needs a few additions:
   - the guard hook
   - "ask first" rules for sudo and brew
+  - "never read" rules for secrets
   - the agent teams setting
 The file also gets two-space indents: only the layout changes, not the values.
 All your existing settings stay. We make a backup first.
@@ -423,9 +430,9 @@ begin 'Claude settings: a value of the user stays'
 mkdir "$H/.claude"
 printf '%s\n' '{"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}}' >"$H/.claude/settings.json"
 run_tty y
-check 'values' "$PYTHON" -c 'import json, sys
+check 'values' "$PYTHON" -c 'import json, os, sys
 d = json.load(open(sys.argv[1])); del d["hooks"]
-sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
+sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"], "deny": json.loads(os.environ["SECRETS"])}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
 
 for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
     begin "guard hook: settings.json '$bad' is not changed"
@@ -597,9 +604,9 @@ check 'not changed' content_is "$H/.codex/worker.config.toml" mine
 settings_with() {
     mkdir -p "$H/.claude"
     "$PYTHON" - "$H/.claude/settings.json" "$1" <<'PY'
-import json, sys
+import json, os, sys
 entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"'}]}
-d = {"model": "opus", "hooks": {"PreToolUse": [entry]}, "permissions": {"ask": ["Bash(sudo *)", "Bash(brew *)"]},
+d = {"model": "opus", "hooks": {"PreToolUse": [entry]}, "permissions": {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])},
      "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}
 exec(sys.argv[2])
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
@@ -630,11 +637,73 @@ Should I add it [N/y] "
 one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook'
 one_missing 'd["permissions"]["ask"].remove("Bash(sudo *)")' '"ask first" rule for sudo'
 one_missing 'd["permissions"]["ask"].remove("Bash(brew *)")' '"ask first" rule for brew'
-one_missing 'del d["permissions"]' '"ask first" rules for sudo and brew'
+one_missing 'del d["permissions"]["ask"]' '"ask first" rules for sudo and brew'
 one_missing 'del d["env"]' 'the agent teams setting'
 
+one_missing 'del d["permissions"]["deny"]' '"never read" rules for secrets'
+one_missing 'd["permissions"]["deny"].remove("Read(~/.npmrc)")' '"never read" rule for ~/.npmrc'
+one_missing 'd["permissions"]["deny"] = d["permissions"]["deny"][2:-1]' '"never read" rules for ~/.ssh, ~/.gnupg, .env.production'
+
+# permissions_are <Python dict>: the permissions are equal, also the order in the lists.
+permissions_are() {
+    "$PYTHON" -c 'import json, os, sys
+S = json.loads(os.environ["SECRETS"])
+sys.exit(json.load(open(sys.argv[1]))["permissions"] != eval(sys.argv[2]))' "$H/.claude/settings.json" "$1"
+}
+
+begin 'secrets: a new settings.json gets all rules'
+mkdir "$H/.claude"
+run_notty
+check 'exit 0' status_is 0
+check 'rules' permissions_are '{"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": S}'
+run_notty
+check 'second run: up to date' out_has "$UPTODATE"
+
+begin 'secrets: rules of the user stay, also the same rule in allow and ask'
+settings_with 'd["permissions"] = {"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"], "allow": ["Read(~/.ssh/**)"], "ask": ["Bash(sudo *)", "Bash(brew *)", "Read(~/.netrc)"]}'
+run_tty y
+check 'exit 0' status_is 0
+check 'rules' permissions_are '{"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"] + [r for r in S if ".aws" not in r], "allow": ["Read(~/.ssh/**)"], "ask": ["Bash(sudo *)", "Bash(brew *)", "Read(~/.netrc)"]}'
+run_tty y
+check 'second run: up to date' out_has "$UPTODATE"
+
+begin 'secrets: a rule that the user removes stays away after the answer no'
+settings_with 'd["permissions"]["deny"].remove("Read(~/.npmrc)")'
+run_tty n
+check 'question' out_has 'Should I add it [N/y]'
+check 'same file' cmp -s "$H/old.json" "$H/.claude/settings.json"
+
+begin 'secrets: deny is not a list'
+settings_with 'd["permissions"]["deny"] = "x"'
+run_tty y
+check 'exit 1' status_is 1
+check 'not changed' cmp -s "$H/old.json" "$H/.claude/settings.json"
+check 'reported' out_has 'cannot merge the settings safely'
+
+# Claude Code uses the gitignore syntax. Git thus shows which files the rules match.
+# The folder $H/root has the function of the file system root, with the home folder /me.
+begin 'secrets: the files that the rules match'
+mkdir -p "$H/.claude" "$H/root"
+run_notty
+git init -q "$H/root"
+"$PYTHON" -c 'import json, sys
+for rule in json.load(open(sys.argv[1]))["permissions"].get("deny", []):
+    path = rule[len("Read("):-1]
+    print("/me" + path[1:] if path.startswith("~/") else path[1:])' "$H/.claude/settings.json" >"$H/root/.git/info/exclude"
+matched() { git -C "$H/root" check-ignore -q --no-index "$1"; }
+not_matched() { ! matched "$1"; }
+for p in me/.ssh/id me/.ssh/a/b me/.gnupg/k me/.aws/credentials me/.azure/t me/.config/gcloud/c me/.config/gh/hosts.yml \
+    me/.kube/config me/Library/Keychains/k me/.netrc me/.npmrc me/.pypirc me/.git-credentials me/.docker/config.json \
+    me/.env me/code/p/.env me/code/p/a/b/.env.local work/p/.env.production; do
+    check "blocked: /$p" matched "$p"
+done
+for p in me/code/p/.env.example me/code/p/a/.env.example me/code/p/.env.test me/code/p/env me/code/p/.npmrc \
+    me/.docker/other me/.config/other me/.sshx me/code/p/.envrc; do
+    check "not blocked: /$p" not_matched "$p"
+done
+
 begin 'summary: nothing is missing, but the format is different and there is no ask list'
-settings_with 'd["permissions"] = {"allow": ["Bash(sudo *)"], "deny": ["Bash(brew *)"]}'
+settings_with 'd["permissions"] = {"allow": ["Bash(sudo *)"], "deny": ["Bash(brew *)"] + d["permissions"]["deny"]}'
 "$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d))' "$H/.claude/settings.json"
 cp "$H/.claude/settings.json" "$H/old.json"
 run_tty y
@@ -720,6 +789,7 @@ codex_part_missing() {
 }
 has_line() { grep -Fxq -- "$2" "$1"; }
 no_line() { ! has_line "$@"; }
+no_deny() { ! grep -q '"deny"' "$@"; }
 
 begin 'Codex: fresh install'
 mkdir "$H/.codex"
@@ -729,6 +799,7 @@ check 'guard.py' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
 check 'rules' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/.codex/rules/claude-code-setup.rules"
 check 'worker settings' cmp -s "$ROOT/codex/worker.config.toml" "$H/.codex/worker.config.toml"
 check 'profile' has_line "$H/.codex/config.toml" 'default_permissions = "lead"'
+check 'no deny entry in a profile (ADR-30)' no_deny "$H/.codex/config.toml" "$H/.codex/worker.config.toml"
 check 'tmp folder' has_line "$H/.codex/config.toml" '"tmp" = "write"'
 check 'hook' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/guard.py codex\""
 check 'manual step' out_has 'enter /hooks'
