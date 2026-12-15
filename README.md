@@ -14,6 +14,8 @@ The installer writes a file only if the configuration folder of the tool exists:
 |---|---|---|
 | Claude Code | `AGENTS.md` | `~/.claude/CLAUDE.md` |
 | Claude Code | `.claude/settings.local.json` | `~/.claude/settings.local.json` |
+| Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
+| Claude Code | The hook entry | Added to `~/.claude/settings.json`. All other settings stay. |
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`) |
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
 | Grok | `AGENTS.md` | `~/.grok/AGENTS.md` |
@@ -21,6 +23,23 @@ The installer writes a file only if the configuration folder of the tool exists:
 If a file exists, the installer asks before it overwrites the file. The default answer is "no". If you answer "y", the installer makes a backup first.
 
 > **Warning:** The settings file sets the Claude Code permission mode to `bypassPermissions`. Claude Code then does most actions without a permission prompt. Read [the file](.claude/settings.local.json) before you install it.
+
+## The guard hook
+
+The hook keeps the lead agent (your usual session) away from the code:
+
+- It refuses a code change and the merge of a PR by the lead. Workers do the changes.
+- It asks you before a worker starts.
+- A worker cannot push to `main`, force a push, merge a PR, or start an agent.
+
+The hook prevents mistakes. It is not a security boundary. It needs `python3`. Without `python3`, the installer does not install it. Open Claude Code sessions can get the hook immediately.
+
+To remove the hook:
+
+1. In `~/.claude/settings.json`, delete the `PreToolUse` entry whose command contains `guard.py`.
+2. Delete `~/.claude/hooks/guard.py`.
+
+Obey this sequence. An entry without the script blocks the tools.
 
 The files of version 1 are available at the [`v1` tag](https://github.com/inadarei/claude-code-setup/tree/v1).
 

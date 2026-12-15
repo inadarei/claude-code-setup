@@ -118,6 +118,13 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Worker:** The hook never asks. It denies a push to `main`, a forced push, a merge of a PR, and the start of an agent. A worker has the environment variable `AGENT_ROLE=worker`, or it is a built-in sub-agent.
 - **Limit:** There is no sandbox. The hook finds the usual shell commands that change files. It does not find all of them.
 
+### ADR-23: The installer merges the hook into `settings.json`
+
+- **Date:** 2026-12-14
+- **Context:** The hook of ADR-22 needs a script and an entry in `~/.claude/settings.json`. That file contains personal settings. An entry without the script blocks all tools.
+- **Decision:** `installer.sh` installs `hooks/guard.py`. Then it uses `python3` to add the entry. It adds the entry only if the script is there and Python can read it. If an entry for the script is there, it does not change the file. It writes a new file and then renames it, so there is no partly written file. A symbolic link stays.
+- **Result:** Without `python3`, the installer does not install the hook, and it says why. The other files are not changed by this rule. The merge writes the JSON with an indent of two spaces.
+
 ## Proof
 
 Do these tests in temporary repositories before the implementation. Do each test for each tool.
