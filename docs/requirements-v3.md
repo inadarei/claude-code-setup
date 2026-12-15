@@ -19,11 +19,11 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | ID | Requirement |
 |---|---|
 | L1 | Each session is a lead, unless it is started as a worker. |
-| L2 | The lead can edit `README.md`, files in `docs/`, and plan files in `.delegate/plans/` without a prompt. For each other write, the tool asks the owner first. |
+| L2 | The lead can edit `README.md`, files in `docs/`, and plan files in `.delegate/plans/` without a prompt. The tool refuses each other write. |
 | L3 | L2 applies to the edit tools and to shell commands. |
 | L4 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. |
 | L5 | The lead can start a worker only with `delegate`. |
-| L6 | The limits of the lead ask. They do not block. If the owner answers "yes", the action continues. |
+| L6 | The limits of the lead refuse the action. The reason tells the lead to give the work to a worker. Only the start of a worker, and a command that the tool cannot check, ask the owner. |
 | L7 | The lead can commit and push documentation, and only documentation, to `main` with one command and without a prompt. |
 
 ## Approval
@@ -69,10 +69,10 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 
 All decisions have the date 2026-12-14.
 
-- **D4:** The lead can edit documentation. Workers do all other work, unless the owner approves a direct change (see D7).
+- **D4:** The lead can edit documentation. Workers do all other work (see D7).
 - **D5:** The approval uses the native prompt of each tool. In Claude Code, "Yes" is the selected answer when the prompt opens. The owner accepts this.
 - **D6:** Version 3 supports Claude Code, Codex, and Antigravity. Grok gets `AGENTS.md` only, without enforcement.
-- **D7:** The lead asks before a write. It is not blocked. The lead never writes code: the prompt is only a safety net. Unlocked sessions are not necessary.
+- **D7:** The tool refuses a code change by the lead. It does not ask. The lead never writes code: a worker makes each change. Unlocked sessions are not necessary.
 - **D8:** Text is removed from `AGENTS.md` only if a program enforces the same rule. See `agents-md-v3.md`.
 - **D9:** Version 3 code and the new `AGENTS.md` stay off `main` until version 3 is complete, because the installer downloads from `main`. Version 3 documentation goes directly to `main`.
 - **D10:** Plan files are in `.delegate/plans/`, which Git ignores. The folder `docs/` stays free of intermediate work.

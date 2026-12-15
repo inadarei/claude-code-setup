@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook. It is a guard against drift, not a security boundary.
 
-Lead (each usual session): asks the owner before a code change and before an agent starts.
+Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts.
 Worker (AGENT_ROLE=worker, or a built-in sub-agent): never asks. Cannot push to main, merge, or start agents.
 """
 import json, os, re, shlex, shutil, subprocess, sys
@@ -19,6 +19,7 @@ SPECIAL = "();<>|&\n$`'\"\\# "
 MASK = {ord(c): 0xE000 + ord(c) for c in SPECIAL}  # quoted characters have no function in the shell
 UNMASK = {v: k for k, v in MASK.items()}
 HEREDOC = "\uE0FF"  # first character of a word that is the text of a heredoc
+DELEGATE = "Give the work to a worker. If one is running, send it with `hc send <name>`. If not, start one."
 
 
 def is_free(path, cwd):
@@ -178,19 +179,22 @@ def changes_code(name, args, cwd):
 
 
 def lead_shell(command, cwd):
+    ask = None  # a refusal of a later step is stronger than a question
     for name, args, extra, cwd in steps(command, cwd):
         what = " ".join([name] + args[:4])[:200]
         if starts_agent(name, args):
             model = option(args, "--model", "-m")
             if name == "claude" and ("AGENT_ROLE=worker" not in extra or not model):
                 return "deny", "Start a worker with its role and its model. Use: env AGENT_ROLE=worker claude --model <model> --permission-mode auto \"<task>\""
-            return "ask", "Start sub-agent %s | %s | model %s" % (option(extra, "--name") or "", name if name in AGENTS else what, model or "default")
+            ask = ask or ("ask", "Start sub-agent %s | %s | model %s" % (option(extra, "--name") or "", name if name in AGENTS else what, model or "default"))
+            continue
         if merges_pr(name, args):
-            return "ask", "The lead wants to merge a PR"
+            return "deny", "The lead cannot merge a PR. Only the owner merges"
         if name == "hc" and (args[:1] in (["exec"], ["keys"], ["put"]) or args[:2] in (["file", "write"], ["file", "edit"])):
-            return "ask", "The lead wants to run: " + what
+            return "deny", "The lead cannot run: %s. %s" % (what, DELEGATE)
         if changes_code(name, args, cwd):
-            return "ask", "The lead wants to change files: " + what
+            return "deny", "The lead cannot change files: %s. %s" % (what, DELEGATE)
+    return ask
 
 
 def worker_shell(command, cwd):
@@ -226,7 +230,7 @@ def decide(event):
     path = data.get("file_path") or data["notebook_path"]
     if is_free(path, cwd):
         return "allow", "Documentation or a temporary file"
-    return "ask", "The lead wants to edit %s directly, not through a sub-agent" % path
+    return "deny", "The lead cannot edit %s. %s" % (path, DELEGATE)
 
 
 if __name__ == "__main__":

@@ -49,17 +49,20 @@ class Guard(unittest.TestCase):
         for p in ("docs/a.md", "README.md", "/tmp/a.py"):
             self.assertEqual(run("Write", {"file_path": os.path.join(REPO, p)}), "allow")
 
-    def test_lead_changes_ask(self):
-        self.shell("ask", [
+    def test_lead_changes_are_refused(self):
+        self.shell("deny", [
             "echo x > src/a.py", "sed -i '' 's/a/b/' src/a.py", "rm src/a.py", "ls && rm -rf src", "sh -c 'rm src/a.py'", "FOO=1 rm src/a.py",
             "/bin/rm src/a.py", "echo $(rm src/a.py)", "cat > src/a.py <<'E'\nx\nE", "echo x | tee src/a.py", "git checkout -- src", "git reset --hard",
             "git -C . clean -fd", "cp /tmp/a.py src/a.py", "mv docs/a.md src/a.md", "echo x > docs/link/a.py", "echo x > docs/../src/a.py", "cd src && touch a.py",
             "python3 - <<'E'\nopen('src/a.py','w').write('x')\nE", "python3 -c \"open('a','w')\"", "find . -name '*.py' -delete", "gh pr merge 1", "hc exec touch a",
-            "hc keys w1 enter", "echo 'not closed",
+            "hc keys w1 enter",
+            "hc put a w1:a", "hc file write w1 a", "hc file edit w1 a", "codex exec 'x' && rm src/a.py",
             "timeout 60 rm src/a.py", "fd x | xargs -0 rm", "xargs -I {} rm {}", "echo x > src/a.py; cd /tmp", "bash <<'E'\nrm src/a.py\nE", "echo \"$(rm src/a.py)\"",
             "git --no-pager restore src", "hc run touch src/a.py", "git stash"])
         for p in ("src/a.py", "AGENTS.md", "docs/link/a.py", "docs/../src/a.py"):
-            self.assertEqual(run("Edit", {"file_path": os.path.join(REPO, p)}), "ask")
+            self.assertEqual(run("Edit", {"file_path": os.path.join(REPO, p)}), "deny")
+        self.assertEqual(run("NotebookEdit", {"notebook_path": REPO + "/a.ipynb"}), "deny")
+        self.shell("ask", ["echo 'not closed"])
 
     def test_lead_starts_agents(self):
         good = "env AGENT_ROLE=worker claude --model opus --permission-mode auto 'You are a worker. Fix it'"
@@ -82,7 +85,7 @@ class Guard(unittest.TestCase):
             self.assertEqual(run("Agent", {"subagent_type": "general-purpose"}, **extra), "deny")
 
     def test_read_only_sub_agent_has_the_limits_of_the_lead(self):
-        self.shell("ask", ["rm src/a.py"], agent_id="a1", agent_type="Explore")
+        self.shell("deny", ["rm src/a.py"], agent_id="a1", agent_type="Explore")
 
 
 if __name__ == "__main__":
