@@ -368,7 +368,8 @@ merge_settings() {
     add_installed "$2 (added $4$note)"
 }
 
-# Install the guard hook script, then merge the settings into settings.json.
+# Install the guard hook script, then merge the settings into
+# settings.local.json. Never change settings.json: it belongs to the user (ADR-26).
 install_claude_settings() {
     guard="$claude_dir/hooks/guard.py"
     if ! have_python; then
@@ -377,10 +378,10 @@ install_claude_settings() {
     fi
     # An entry without a good script blocks all tools.
     if ! install_guard_script "$guard"; then
-        add_failed "$claude_dir/settings.json (hook not added: $guard is missing or damaged)"
+        add_failed "$claude_dir/settings.local.json (hook not added: $guard is missing or damaged)"
         return 1
     fi
-    if merge_settings claude "$claude_dir/settings.json" "$guard" \
+    if merge_settings claude "$claude_dir/settings.local.json" "$guard" \
         "the guard hook, the ask rules for sudo and brew, and the agent teams variable"; then
         hook_added=yes
     fi
@@ -510,14 +511,10 @@ main() {
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
-    if [ -e "$claude_dir/settings.local.json" ]; then
-        printf '\n%s is not changed. Claude Code reads it, and a bypassPermissions mode in it, only in a session that starts in the home folder.\n' \
-            "$claude_dir/settings.local.json"
-    fi
     if [ "$hook_added" = yes ]; then
         printf '\nOpen Claude Code sessions can get the guard hook immediately.\n'
-        printf 'To remove it: first delete the PreToolUse entry with guard.py from\n%s,\nthen delete %s.\n' \
-            "$claude_dir/settings.json" "$claude_dir/hooks/guard.py"
+        printf 'To remove it: first delete the PreToolUse entry with guard.py from\n%s,\nand from settings.json if an earlier version added it there. Then delete\n%s.\n' \
+            "$claude_dir/settings.local.json" "$claude_dir/hooks/guard.py"
     fi
     if [ "$codex_added" = yes ]; then
         printf '\nManual step for Codex: start codex, enter /hooks, and trust the guard.py hook. Until then, a worker does not have the limits of the hook.\n'

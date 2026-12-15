@@ -139,7 +139,7 @@ The tool behavior in this document comes from vendor documentation and from comm
 ### ADR-26: Never change `~/.claude/settings.json`
 
 - **Date:** 2026-12-15
-- **Status:** Accepted by the owner. Not implemented: `installer.sh` still changes `settings.json`.
+- **Status:** Accepted by the owner. Implemented in `installer.sh`. An entry that an earlier version added to `settings.json` stays there. The README tells the user how to remove it.
 - **Rule:** No program of this project creates or changes `~/.claude/settings.json`. That file belongs to the user. All our user settings for Claude Code, also the hook entry, go to `~/.claude/settings.local.json`.
 - **Replaces:** ADR-15, ADR-23, and ADR-24, where they select `settings.json` as the destination. The other rules of ADR-23 (script first, backup, safe rename) stay, but for `settings.local.json`.
 - **Context:** The lead wrote ADR-24 against the decision of the owner in ADR-2, and did not make the conflict sufficiently clear.

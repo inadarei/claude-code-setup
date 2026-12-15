@@ -121,7 +121,7 @@ PYTHON=$(command -v python3) || {
 NEW='new agents'
 NEWGUARD='# new guard'
 
-# hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
+# hook_ok <settings.local.json>: exactly one guard entry, the last one, with all values.
 hook_ok() {
     "$PYTHON" - "$1" <<'PY'
 import json, sys
@@ -161,7 +161,8 @@ mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
 check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$NEW"
-check 'no settings.local.json' missing "$H/.claude/settings.local.json"
+check 'no settings.json' missing "$H/.claude/settings.json"
+check 'settings.local.json' hook_ok "$H/.claude/settings.local.json"
 check 'no bypassPermissions line' out_lacks 'bypassPermissions'
 check 'no question' out_lacks 'Should I overwrite'
 check 'no backup' backup_count "$H/.claude/CLAUDE.md" 0
@@ -243,13 +244,19 @@ run_tty 'y,n'
 check 'first file overwritten' content_is "$H/.claude/CLAUDE.md" "$NEW"
 check 'second file not changed' content_is "$H/.claude/hooks/guard.py" '# old guard'
 
-begin 'settings.local.json is not changed'
+# The file has an entry of an earlier version, and no newline at the end.
+begin 'settings.json is never changed'
 mkdir "$H/.claude"
-printf 'old s\n' >"$H/.claude/settings.local.json"
+# shellcheck disable=SC2016 # the text is JSON, not a shell variable
+printf '%s' '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/guard.py\""}]}]},  "model": "m"}' >"$H/.claude/settings.json"
+cp "$H/.claude/settings.json" "$H/old.json"
 run_tty 'y,y,y'
-check 'not changed' content_is "$H/.claude/settings.local.json" 'old s'
-check 'no backup' backup_count "$H/.claude/settings.local.json" 0
-check 'tells the user' out_has 'only in a session that starts in the home folder'
+check 'exit 0' status_is 0
+check 'same bytes' cmp -s "$H/old.json" "$H/.claude/settings.json"
+check 'no backup' backup_count "$H/.claude/settings.json" 0
+check 'no question' out_lacks 'settings.json exists'
+check 'entry in settings.local.json' hook_ok "$H/.claude/settings.local.json"
+check 'how to remove names settings.local.json' out_has "$H/.claude/settings.local.json,"
 
 begin 'no terminal: skip the existing file, install the other file'
 mkdir "$H/.claude"
@@ -280,7 +287,7 @@ URL="file://$H/partial"
 run_notty
 check 'exit 1' status_is 1
 check 'CLAUDE.md installed' content_is "$H/.claude/CLAUDE.md" "$NEW"
-check 'no settings' missing "$H/.claude/settings.json"
+check 'no settings' missing "$H/.claude/settings.local.json"
 
 begin 'empty download'
 mkdir "$H/.grok" "$H/empty"
@@ -361,69 +368,69 @@ run_notty
 check 'exit 0' status_is 0
 check 'guard.py' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
 check 'executable' [ -x "$H/.claude/hooks/guard.py" ]
-check 'entry' hook_ok "$H/.claude/settings.json"
+check 'entry' hook_ok "$H/.claude/settings.local.json"
 check 'immediate effect' out_has 'can get the guard hook immediately'
 check 'how to remove' out_has 'To remove it'
-cp "$H/.claude/settings.json" "$H/first.json"
+cp "$H/.claude/settings.local.json" "$H/first.json"
 run_tty 'n,n,n'
 check 'second run: exit 0' status_is 0
 check 'second run: no settings question' out_lacks 'add the guard hook'
-check 'second run: same file' cmp -s "$H/first.json" "$H/.claude/settings.json"
-check 'second run: no backup' backup_count "$H/.claude/settings.json" 0
+check 'second run: same file' cmp -s "$H/first.json" "$H/.claude/settings.local.json"
+check 'second run: no backup' backup_count "$H/.claude/settings.local.json" 0
 
 begin 'guard hook: merge keeps the other settings and hooks'
 mkdir "$H/.claude"
-printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
+printf '%s\n' "$OLDSET" >"$H/.claude/settings.local.json"
 printf '%s\n' "$OLDSET" >"$H/old.json"
-chmod 600 "$H/.claude/settings.json"
+chmod 600 "$H/.claude/settings.local.json"
 run_tty y
 check 'exit 0' status_is 0
-check 'question' out_has "$H/.claude/settings.json exists. Should I add the guard hook, the ask rules for sudo and brew, and the agent teams variable to it [N/y]"
-check 'entry' hook_ok "$H/.claude/settings.json"
-check 'others kept' others_kept "$H/old.json" "$H/.claude/settings.json"
-check 'backup content' some_backup_is "$H/.claude/settings.json" "$OLDSET"
+check 'question' out_has "$H/.claude/settings.local.json exists. Should I add the guard hook, the ask rules for sudo and brew, and the agent teams variable to it [N/y]"
+check 'entry' hook_ok "$H/.claude/settings.local.json"
+check 'others kept' others_kept "$H/old.json" "$H/.claude/settings.local.json"
+check 'backup content' some_backup_is "$H/.claude/settings.local.json" "$OLDSET"
 # shellcheck disable=SC2012 # the test controls the file name
-check 'permissions kept' [ "$(ls -l "$H/.claude/settings.json" | cut -c1-10)" = '-rw-------' ]
-cp "$H/.claude/settings.json" "$H/merged.json"
+check 'permissions kept' [ "$(ls -l "$H/.claude/settings.local.json" | cut -c1-10)" = '-rw-------' ]
+cp "$H/.claude/settings.local.json" "$H/merged.json"
 run_tty 'y,y,y'
-check 'second run: same file' cmp -s "$H/merged.json" "$H/.claude/settings.json"
-check 'second run: one backup' backup_count "$H/.claude/settings.json" 1
+check 'second run: same file' cmp -s "$H/merged.json" "$H/.claude/settings.local.json"
+check 'second run: one backup' backup_count "$H/.claude/settings.local.json" 1
 
 begin 'guard hook: symbolic link stays'
 mkdir "$H/.claude" "$H/dotfiles"
-printf '{}\n' >"$H/dotfiles/settings.json"
-ln -s ../dotfiles/settings.json "$H/.claude/settings.json"
+printf '{}\n' >"$H/dotfiles/settings.local.json"
+ln -s ../dotfiles/settings.local.json "$H/.claude/settings.local.json"
 run_tty y
-check 'link kept' [ -L "$H/.claude/settings.json" ]
-check 'entry' hook_ok "$H/dotfiles/settings.json"
+check 'link kept' [ -L "$H/.claude/settings.local.json" ]
+check 'entry' hook_ok "$H/dotfiles/settings.local.json"
 
 begin 'guard hook: answer no for each question'
 mkdir -p "$H/.claude/hooks"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
 printf '# old guard\n' >"$H/.claude/hooks/guard.py"
-printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
+printf '%s\n' "$OLDSET" >"$H/.claude/settings.local.json"
 run_tty 'n,n,n,n'
 check 'exit 0' status_is 0
 check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" 'old a'
 check 'guard.py' content_is "$H/.claude/hooks/guard.py" '# old guard'
-check 'settings.json' content_is "$H/.claude/settings.json" "$OLDSET"
-check 'no backup' backup_count "$H/.claude/settings.json" 0
+check 'settings.local.json' content_is "$H/.claude/settings.local.json" "$OLDSET"
+check 'no backup' backup_count "$H/.claude/settings.local.json" 0
 
 begin 'Claude settings: a value of the user stays'
 mkdir "$H/.claude"
-printf '%s\n' '{"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}}' >"$H/.claude/settings.json"
+printf '%s\n' '{"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}}' >"$H/.claude/settings.local.json"
 run_tty y
 check 'values' "$PYTHON" -c 'import json, sys
 d = json.load(open(sys.argv[1])); del d["hooks"]
-sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
+sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.local.json"
 
 for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
-    begin "guard hook: settings.json '$bad' is not changed"
+    begin "guard hook: settings.local.json '$bad' is not changed"
     mkdir "$H/.claude"
-    printf '%s\n' "$bad" >"$H/.claude/settings.json"
+    printf '%s\n' "$bad" >"$H/.claude/settings.local.json"
     run_tty y
     check 'exit 1' status_is 1
-    check 'not changed' content_is "$H/.claude/settings.json" "$bad"
+    check 'not changed' content_is "$H/.claude/settings.local.json" "$bad"
     check 'reported' out_has 'cannot merge the settings safely'
     check 'no question' out_lacks 'add the guard hook'
 done
@@ -435,7 +442,7 @@ URL="file://$H/partial"
 run_notty
 check 'exit 1' status_is 1
 check 'no guard.py' missing "$H/.claude/hooks/guard.py"
-check 'no settings.json' missing "$H/.claude/settings.json"
+check 'no settings.local.json' missing "$H/.claude/settings.local.json"
 
 begin 'guard hook: no python3'
 mkdir "$H/.claude" "$H/bin"
@@ -447,7 +454,7 @@ run_notty
 check 'exit 0' status_is 0
 check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$NEW"
 check 'no hooks folder' missing "$H/.claude/hooks"
-check 'no settings.json' missing "$H/.claude/settings.json"
+check 'no settings.local.json' missing "$H/.claude/settings.local.json"
 check 'says why' out_has 'need python3'
 
 # codex_old: a config.toml with old sandbox keys, comments, and other settings.

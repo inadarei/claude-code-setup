@@ -30,7 +30,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 |---|---|---|
 | Claude Code | `AGENTS.md` | `~/.claude/CLAUDE.md` |
 | Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
-| Claude Code | The hook entry, `ask` rules for `sudo` and `brew`, and the agent teams variable | Added to `~/.claude/settings.json`. All other settings stay. |
+| Claude Code | The hook entry, `ask` rules for `sudo` and `brew`, and the agent teams variable | Added to `~/.claude/settings.local.json`. All other settings stay. |
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`) |
 | Codex | `codex/worker.config.toml` | `~/.codex/worker.config.toml` |
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
@@ -41,7 +41,9 @@ The installer writes a file only if the configuration folder of the tool exists:
 
 If a file exists, the installer asks before it overwrites the file. The default answer is "no". If you answer "y", the installer makes a backup first.
 
-The installer does not set a permission mode. The file [`.claude/settings.local.json`](.claude/settings.local.json) sets `bypassPermissions`, but only for work in this repository. Earlier versions copied it to `~/.claude/settings.local.json`. Claude Code reads that copy only in a session that starts in the home folder. The installer does not change it. You can delete it.
+The installer does not set a permission mode. The file [`.claude/settings.local.json`](.claude/settings.local.json) sets `bypassPermissions`, but only for work in this repository. Earlier versions copied it to `~/.claude/settings.local.json`. The installer adds its settings to that file and keeps all other settings in it, also a permission mode.
+
+The installer never creates or changes `~/.claude/settings.json`. That file belongs to you.
 
 ## The guard hook
 
@@ -55,10 +57,16 @@ The hook prevents mistakes. It is not a security boundary. It needs `python3` an
 
 To remove the hook:
 
-1. In `~/.claude/settings.json`, delete the `PreToolUse` entry whose command contains `guard.py`.
+1. In `~/.claude/settings.local.json`, delete the `PreToolUse` entry whose command contains `guard.py`. If an earlier version added the same entry to `~/.claude/settings.json`, delete it there also.
 2. Delete `~/.claude/hooks/guard.py`.
 
 Obey this sequence. An entry without the script blocks the tools.
+
+An earlier version added the hook entry, the two `ask` rules, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` to `~/.claude/settings.json`. The installer does not remove them. To keep the hook and remove only the old entry:
+
+1. Run the installer, and make sure that `~/.claude/settings.local.json` contains the `guard.py` entry.
+2. Make a copy of `~/.claude/settings.json`. Then delete the `PreToolUse` entry whose command contains `guard.py` from it. You can also delete the two `ask` rules and the variable.
+3. Start a new session in a project folder, and make sure that the hook operates: `/hooks` must show the `guard.py` entry. If it does not, put the old entry back.
 
 ## Codex
 
