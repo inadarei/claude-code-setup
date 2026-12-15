@@ -67,7 +67,11 @@ In Codex, use this command (`-p worker` loads the worker settings). Request esca
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-daemon -p worker -m <model> "You are a worker. <exact task and files>. Report with hc send <terminal id> when done or stuck."
 ```
 
-If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker."
+If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
+
+```sh
+env AGENT_ROLE=worker codex exec -p worker -m <model> -C <repo> -o /tmp/<short-name>.md "You are a worker. <exact task and files>."
+```
 
 - Never cross-launch another agent runtime: Claude Code starts `claude`, Codex starts `codex`, Antigravity starts `agy`. The flags in each example are only for that runtime.
 - Check `hc templates` first and use a fitting template for your own runtime if one exists.

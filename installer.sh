@@ -330,7 +330,7 @@ install_guard_script() {
 }
 
 # merge_settings claude|codex <settings file> <hook script> <what is added>
-# True if the file was changed.
+# Exit 0: the file was changed. Exit 2: no change is necessary. Exit 1: not changed.
 merge_settings() {
     if [ -e "$2" ] && [ ! -f "$2" ]; then
         add_failed "$2 (not a regular file)"
@@ -340,7 +340,7 @@ merge_settings() {
     write_merge_script "$merge"
     python3 -I "$merge" check "$1" "$2" "$3" </dev/null
     case $? in
-        0) return 1 ;;
+        0) return 2 ;;
         10) ;;
         *)
             add_failed "$2 (cannot merge the settings safely; file not changed)"
@@ -398,27 +398,39 @@ check_default_rules() {
     done
 }
 
+# config.toml is first: the other files have no use without it.
 install_codex_settings() {
     if ! have_python || ! command -v codex >/dev/null 2>&1; then
         printf '\nThe Codex settings are not installed: they need python3 and the codex command.\n'
         return 0
     fi
     guard="$codex_dir/hooks/guard.py"
-    if ! install_guard_script "$guard"; then
-        add_failed "$codex_dir/config.toml (not changed: $guard is missing or damaged)"
-        return 1
-    fi
+    fetch hooks/guard.py "$tmp_dir/guard.py"
     fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
     fetch codex/worker.config.toml "$tmp_dir/worker.toml"
+    if [ ! -s "$tmp_dir/guard.py" ] || [ ! -s "$tmp_dir/codex.rules" ] || [ ! -s "$tmp_dir/worker.toml" ]; then
+        add_failed "$codex_dir/config.toml (not changed: a download failed)"
+        return 1
+    fi
+
+    merge_settings codex "$codex_dir/config.toml" "$guard" "the lead profile and the worker hook"
+    case $? in
+        0) codex_added=yes ;;
+        2) ;;
+        *)
+            printf '\nThe Codex part is not installed, because %s is not changed. The hook, the rules, and the worker settings need that change. Codex gets only AGENTS.md.\n' \
+                "$codex_dir/config.toml"
+            return 1
+            ;;
+    esac
+
+    install_guard_script "$guard" || add_failed "$guard (missing or damaged)"
     if [ -d "$codex_dir/rules" ] || mkdir "$codex_dir/rules"; then
         install_if_new "$tmp_dir/codex.rules" "$codex_dir/rules/claude-code-setup.rules"
     else
         add_failed "$codex_dir/rules (cannot make the folder)"
     fi
     install_if_new "$tmp_dir/worker.toml" "$codex_dir/worker.config.toml"
-    if merge_settings codex "$codex_dir/config.toml" "$guard" "the lead profile and the worker hook"; then
-        codex_added=yes
-    fi
     check_default_rules
 }
 

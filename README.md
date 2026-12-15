@@ -60,7 +60,7 @@ Obey this sequence. An entry without the script blocks the tools.
 
 ## Codex
 
-Codex uses its sandbox and command rules. The installer shows the change to `config.toml` and asks first.
+Codex uses its sandbox and command rules. The installer shows the change to `config.toml` and asks first. If you answer "no", it installs only `AGENTS.md` for Codex.
 
 The lead (your usual session):
 

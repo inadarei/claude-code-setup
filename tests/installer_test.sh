@@ -480,6 +480,12 @@ TOML
     printf 'prefix_rule(pattern=["ls"], decision="allow")\n' >"$H/.codex/rules/default.rules"
     chmod 600 "$H/.codex/config.toml"
 }
+codex_part_missing() {
+    check 'no hook' missing "$H/.codex/hooks/guard.py"
+    check 'no rules' missing "$H/.codex/rules/claude-code-setup.rules"
+    check 'no worker settings' missing "$H/.codex/worker.config.toml"
+    check 'says that it is not installed' out_has 'The Codex part is not installed'
+}
 has_line() { grep -Fxq -- "$2" "$1"; }
 no_line() { ! has_line "$@"; }
 
@@ -529,6 +535,36 @@ run_tty n
 check 'exit 0' status_is 0
 check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
 check 'no backup' backup_count "$H/.codex/config.toml" 0
+codex_part_missing
+run_notty
+check 'no terminal: not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
+codex_part_missing
+
+begin 'Codex: failed download of one file'
+codex_old
+mkdir -p "$H/partial/hooks"
+cp "$SRC/AGENTS.md" "$H/partial/"
+cp "$SRC/hooks/guard.py" "$H/partial/hooks/"
+URL="file://$H/partial"
+run_tty y
+check 'exit 1' status_is 1
+check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
+check 'no question' out_lacks 'the lead profile'
+check 'no hook' missing "$H/.codex/hooks"
+
+begin 'Codex: no python3'
+codex_old
+mkdir "$H/bin"
+for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname mkdir mktemp rm; do
+    ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+done
+ln -s "$WORK/stub/codex" "$H/bin/codex"
+RUN_PATH="$H/bin"
+run_notty
+check 'exit 0' status_is 0
+check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
+check 'no hook' missing "$H/.codex/hooks"
+check 'says why' out_has 'need python3 and the codex command'
 
 for bad in 'default_permissions = "mine"' 'sandbox_workspace_write = { writable_roots = ["/a"] }' '[permissions.lead.filesystem]' 'a = ['; do
     begin "Codex: '$bad' is not changed"
@@ -539,6 +575,7 @@ for bad in 'default_permissions = "mine"' 'sandbox_workspace_write = { writable_
     check 'not changed' content_is "$H/.codex/config.toml" "$bad"
     check 'says why' out_has 'Error: '
     check 'reported' out_has 'cannot merge the settings safely'
+    codex_part_missing
 done
 
 begin 'Codex does not accept the result'
@@ -570,7 +607,7 @@ else
         PATH="$REAL_PATH" CODEX_HOME="$H/.codex" codex execpolicy check --rules "$H/.codex/rules/default.rules" \
             --rules "$H/.codex/rules/claude-code-setup.rules" "$@" 2>/dev/null | grep -q "],\"decision\":\"$want\""
     }
-    for c in 'hc run --bg x' 'codex x' 'claude -p x' 'agy x' 'env AGENT_ROLE=worker codex'; do
+    for c in 'hc run --bg x' 'codex x' 'claude -p x' 'agy x' 'env AGENT_ROLE=worker codex exec -p worker -m x'; do
         # shellcheck disable=SC2086 # the words are separate arguments
         check "prompt: $c" decision prompt $c
     done
