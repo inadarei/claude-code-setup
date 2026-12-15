@@ -4,9 +4,7 @@
     "ask": [
       "Bash(rm *)",
       "Bash(sudo *)",
-      "Bash(brew *)",
-      "WebSearch(*)",
-      "WebFetch(*)"
+      "Bash(brew *)"
     ]
   },
   "env": {
