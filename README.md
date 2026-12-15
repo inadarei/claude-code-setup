@@ -21,6 +21,7 @@ A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) f
 1. **Token costs optimized**: Cheaper where it can be. Each worker gets a suggested model: Opus for hard work, Sonnet for routine
 1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
 1. **Multi-model**. CLAUDE Code is the focus, but AGENTS.md and other coding harnesses are also reasonably supported
+1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of this setup.
 
 
 ## Files Affected
