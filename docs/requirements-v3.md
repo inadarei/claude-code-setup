@@ -21,7 +21,7 @@ Version 3 prevents mistakes by an agent. It is not a security boundary against a
 | L1 | Each session is a lead, unless it is started as a worker. |
 | L2 | The lead can edit `README.md`, files in `docs/`, and plan files in `.delegate/plans/` without a prompt. For each other write, the tool asks the owner first. |
 | L3 | L2 applies to the edit tools and to shell commands. |
-| L4 | The lead can read files, run research commands, and search the web without a prompt. |
+| L4 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. |
 | L5 | The lead can start a worker only with `delegate`. |
 | L6 | The limits of the lead ask. They do not block. If the owner answers "yes", the action continues. |
 | L7 | The lead can commit and push documentation, and only documentation, to `main` with one command and without a prompt. |
