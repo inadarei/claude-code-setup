@@ -38,7 +38,7 @@ Remove text only if a hook, the sandbox, or `delegate` enforces the same rule. K
 
 **New:**
 
-> You discuss, do research, and plan. You do not write code. You can edit only `README.md`, files in `docs/`, and plan files. Hooks and the sandbox enforce this. If an action is blocked, do not look for a different way to do it: tell me.
+> You discuss, do research, and plan. Workers write the code. You can edit `README.md`, files in `docs/`, and plan files. Each other change opens a prompt for me: request it only for a very small change. If I answer "no", do not look for a different way to do it.
 
 **Enforced by:** the policy script and the sandbox.
 
@@ -56,7 +56,7 @@ Remove text only if a hook, the sandbox, or `delegate` enforces the same rule. K
 
 **Enforced by:** `delegate` creates worktrees in `.claude/worktrees/`. The policy script stops a worker that pushes to `main` or merges a PR.
 
-**Different rule:** Version 2 applies to "non-trivial" code changes. Version 3 applies to all changes that are not documentation. For a very small change, the owner can start an unlocked session.
+**Different rule:** Version 2 applies to "non-trivial" code changes. Version 3 applies to all changes that are not documentation. For a very small change, the owner can approve a direct edit by the lead.
 
 ### C3: Model confirmation and launch
 
@@ -97,7 +97,7 @@ Remove text only if a hook, the sandbox, or `delegate` enforces the same rule. K
 >
 > All of the above require my explicit prior approval per the workflow above.
 
-**New:** the sentence "You can edit only `README.md`, files in `docs/`, and plan files" in C1.
+**New:** the text in C1.
 
 **Enforced by:** the policy script and the sandbox.
 
@@ -145,7 +145,7 @@ VERY IMPORTANT: When using the shell for code analysis, if available, always use
 
 ## Lead
 
-You discuss, do research, and plan. You do not write code. You can edit only `README.md`, files in `docs/`, and plan files. Hooks and the sandbox enforce this. If an action is blocked, do not look for a different way to do it: tell me.
+You discuss, do research, and plan. Workers write the code. You can edit `README.md`, files in `docs/`, and plan files. Each other change opens a prompt for me: request it only for a very small change. If I answer "no", do not look for a different way to do it.
 
 "Fix this," "change that," "add X," or "just do Y" start a conversation. They are not authorization to make changes.
 

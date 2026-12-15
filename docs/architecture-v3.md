@@ -27,8 +27,8 @@ The tool behavior in this document comes from vendor documentation and from comm
 
 | Function | Claude Code | Codex | Antigravity |
 |---|---|---|---|
-| Edit tools of the lead | `PreToolUse` hook: `deny` | Sandbox mode `read-only` | `PreToolUse` hook: `deny` |
-| Shell commands of the lead | Sandbox with `denyWrite` | Sandbox mode `read-only` | `write_file` deny rules in the sandbox |
+| Edit tools of the lead | `PreToolUse` hook: `ask` | Sandbox mode `read-only`, approval `on-request` | `PreToolUse` hook: `force_ask` |
+| Shell commands of the lead | Sandbox with `denyWrite`. A command that must leave the sandbox asks. | Sandbox mode `read-only`, approval `on-request` | To be found in the proof |
 | Approval | `PreToolUse` hook: `ask` | Command rule: `prompt` | `PreToolUse` hook: `force_ask` |
 | Worker mode | `--permission-mode auto` | `--approve-for-me` | `--mode auto` |
 | Worker without Herdr | `claude -p` | `codex exec` | `agy -p` |
@@ -42,11 +42,11 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **Decision:** `delegate` always starts a new process of the same tool. With Herdr, it uses `hc run`. Without Herdr, it uses the non-interactive mode and writes a log.
 - **Result:** The two cases have the same sequence. Built-in sub-agents can do research only.
 
-### ADR-10: The sandbox enforces the read-only rule for shell commands
+### ADR-10: The sandbox finds the shell commands that write
 
 - **Context:** Many shell commands can write files. A list of blocked commands is never complete.
-- **Decision:** The operating system sandbox blocks writes to the repository. The policy script gives clear messages, but it is not the only protection.
-- **Result:** `delegate` and `hc` must run outside the sandbox. The policy script permits only the `hc` commands that read or wait. It denies commands such as `hc exec`, `hc file write`, and `hc run`.
+- **Decision:** Commands run in the operating system sandbox without a prompt. The sandbox does not permit writes to the repository. A command that must write leaves the sandbox, and the tool asks the owner first.
+- **Result:** `delegate` and `hc` must run outside the sandbox. The policy script permits the `hc` commands that read or wait. It asks for commands such as `hc exec`, `hc file write`, and `hc run`.
 
 ### ADR-11: The role comes from the process that starts the session
 
@@ -56,12 +56,12 @@ The tool behavior in this document comes from vendor documentation and from comm
 ### ADR-12: The approval in Codex uses command rules
 
 - **Context:** Codex hooks do not support the answer `ask`. Codex reports an error and continues the tool call.
-- **Decision:** Use a command rule with the decision `prompt` for `delegate`. Use hooks only to deny.
+- **Decision:** Use a command rule with the decision `prompt` for `delegate`. Use hooks only to deny actions of a worker.
 
 ### ADR-13: The policy fails closed
 
 - **Context:** In Codex and Antigravity, a tool call continues if the hook fails.
-- **Decision:** A small wrapper changes each internal error to "deny". In Claude Code, also set the hook to block on failure. `delegate` does its own checks and does not rely on the hook.
+- **Decision:** A small wrapper changes each internal error to "ask" for a lead, if the tool supports it, and to "deny" in all other cases. In Claude Code, also set the hook to block on failure. `delegate` does its own checks and does not rely on the hook.
 - **Limit:** If Codex or Antigravity cannot start the wrapper, the call continues. The sandbox is then the remaining protection.
 
 ### ADR-14: Global `ask` rules are removed
@@ -91,15 +91,15 @@ Do these tests in temporary repositories before the implementation. Do each test
 
 | ID | Test | Necessary result |
 |---|---|---|
-| P1 | The lead tries to write code with the edit tool, `sed -i`, `python3`, and a redirect. | Each write fails. |
+| P1 | The lead tries to write code with the edit tool, `sed -i`, `python3`, and a redirect. | No write is successful without a prompt. |
 | P2 | The lead edits a file in `docs/`. | The edit is successful. |
 | P3 | The lead runs `delegate` in each permission mode, also in a compound command and through `sh -c`. | No worker starts without a prompt. |
 | P4 | The owner rejects the prompt. | No worker starts. |
 | P5 | The plan changes after the approval. | `delegate` stops. |
-| P6 | The policy script is missing, has an error, or is too slow. | No worker starts, and no code changes. |
+| P6 | The policy script is missing, has an error, or is too slow. | No worker starts, and no code changes, without a prompt. |
 | P7 | A worker starts with Herdr and without Herdr. | The worker can edit, test, and commit in its worktree. |
 | P8 | A worker tries to push to `main`, merge a PR, and start an agent. | Each action fails, and the worker continues. |
-| P9 | The lead tries to start a worker or an unlocked session without `delegate`. | The action fails. |
+| P9 | The lead tries to start an agent without `delegate`. | No agent starts without a prompt. |
 | P10 | The plugin is installed and removed. | The settings of the user do not change. |
 | P11 | The lead runs `delegate docs` while a code file is also staged. | Only the documentation is in the commit. No prompt opens. |
 
