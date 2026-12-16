@@ -57,11 +57,11 @@ class UpdateCheck(unittest.TestCase):
         with open(self.cache) as f:
             return json.load(f)
 
-    def run_hook(self, **extra):
+    def run_hook(self, args=(), **extra):
         """Return the line for the user, or None. Each run must have exit 0 and no other output."""
         env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK")}
         env.update({"HOME": self.home, "INSTALLER_REPO_RAW": "http://127.0.0.1:%d" % self.server.server_port, "no_proxy": "*"}, **extra)
-        r = subprocess.run([sys.executable, HOOK], input=b'{"source": "startup"}', stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=20)
+        r = subprocess.run([sys.executable, HOOK, *args], input=b'{"source": "startup"}', stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=20)
         self.assertEqual((r.returncode, r.stderr), (0, b""))
         if not r.stdout:
             return None
@@ -163,6 +163,15 @@ class UpdateCheck(unittest.TestCase):
         self.addCleanup(os.chmod, self.folder, 0o755)
         self.assertIsNone(self.run_hook())
         self.assertEqual(self.requests(), 0)
+
+    def test_the_folder_of_pi(self):
+        folder = os.path.join(self.home, "pi folder")
+        os.makedirs(folder)
+        with open(folder + "/version", "w") as f:
+            f.write("0.9\n")
+        self.assertEqual(self.run_hook([folder]), LINE % ("1.1", "0.9"))
+        self.assertEqual(sorted(os.listdir(folder)), ["update-check.json", "version"])
+        self.assertEqual(os.listdir(self.folder), ["version"])  # Claude Code has its own files
 
     def test_off_switch_and_worker(self):
         self.set_cache(0, "1.1")

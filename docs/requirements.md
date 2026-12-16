@@ -26,7 +26,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | The owner approves the start of a worker | Yes | Yes | Yes | No | No |
 | Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | No | No |
 | Agents do not read secrets | Yes | **No** (see ADR-30) | Yes | No | No |
-| Notice about a new version | Yes | No (see ADR-31) | No | No | No |
+| Notice about a new version | Yes | No (see ADR-31) | Yes | No | No |
 
 ## Lead
 
@@ -96,7 +96,7 @@ The limits:
 
 ## Update check
 
-When a Claude Code session starts, the user sees one line if a newer version of this setup exists:
+When a Claude Code or Pi session starts, the user sees one line if a newer version of this setup exists:
 
 ```
 inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
@@ -107,10 +107,11 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 | U1 | The line appears in each new or resumed session until the user installs the update. After the update, it does not appear again. |
 | U2 | There is no more than one request in 3 hours. After a failed request, the next one is possible after one hour. The sessions between two requests use the saved result. If the installer saves a different version, it deletes this result, and the next session can send a request. |
 | U3 | The check never installs an update. |
-| U4 | The check never blocks a session. It waits for the network for a maximum of 2 seconds. An error gives no output. If an earlier check found a newer version, its line still appears. |
+| U4 | The check never blocks a session. In Pi, it runs in the background and does not delay the start. It waits for the network for a maximum of 2 seconds. An error gives no output. If an earlier check found a newer version, its line still appears. |
 | U5 | **Privacy:** The request is a plain GET of the file `VERSION` on GitHub, with a generic `User-Agent`. It contains no data about the user, the project, or the installed version. As with each request, GitHub sees the IP address. |
 | U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. |
-| U7 | A worker (`AGENT_ROLE=worker`) does no check. |
+| U7 | A worker (`AGENT_ROLE=worker`) does no check. Pi also does no check in print mode and JSON mode, because it cannot show the line. |
+| U8 | Claude Code and Pi each have their own installed version, saved result, and request limit. Each one operates without the other. |
 
 The file `VERSION` contains the version of the setup, for example `1.0`. We raise it only for a change that users must know about, not for each merge.
 
@@ -134,6 +135,8 @@ The installer writes only for a tool whose configuration folder exists.
 | Codex | `~/.codex/config.toml` | Asks, then changes only the necessary settings |
 | Pi | `~/.pi/agent/AGENTS.md` | Asks, then replaces |
 | Pi | `~/.pi/agent/claude-code-setup/guard.py` | Replaces |
+| Pi | `~/.pi/agent/claude-code-setup/update_check.py` | Replaces |
+| Pi | `~/.pi/agent/claude-code-setup/version` | Replaces |
 | Pi | `~/.pi/agent/extensions/claude-code-setup.ts` | Replaces |
 | Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then replaces |
 | Grok | `~/.grok/AGENTS.md` | Asks, then replaces |
@@ -161,7 +164,7 @@ The entries for `~/.claude/settings.json` are: the guard hook, the update check 
 | I11 | The installer tells the user about each manual step, for example to trust the hook in Codex. |
 | I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
 | I13 | The user can remove the setup. The README gives the steps. |
-| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for Claude Code failed. If not, the earlier saved version stays. |
+| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code and to Pi. |
 
 The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
 
@@ -204,4 +207,5 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The setup tells the user about a new version, but the user installs it. This is on by default and has an off switch. |
 | 2026-12-15 | The owner makes releases with one command, `make release`. |
 | 2026-12-15 | The first official version is 1.0. All earlier states are prototypes. |
+| 2026-12-15 | Pi also shows the update notice, with its own saved version. |
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |

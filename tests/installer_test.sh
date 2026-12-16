@@ -1218,6 +1218,55 @@ check 'manual step' out_has 'enter /reload'
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
 
+PIVERSION=.pi/agent/claude-code-setup/version
+PICACHE=.pi/agent/claude-code-setup/update-check.json
+
+begin 'Pi: update check, only Pi installed'
+mkdir -p "$H/.pi/agent/claude-code-setup"
+printf '1.0\n' >"$H/$PIVERSION"
+printf 'saved\n' >"$H/$PICACHE"
+run_notty
+check 'exit 0' status_is 0
+check 'script' content_is "$H/.pi/agent/claude-code-setup/update_check.py" '# new check'
+check 'version' content_is "$H/$PIVERSION" 1.1
+check 'new version: saved result deleted' missing "$H/$PICACHE"
+check 'no .claude' missing "$H/.claude"
+printf 'saved\n' >"$H/$PICACHE"
+run_notty
+check 'same version: saved result stays' content_is "$H/$PICACHE" saved
+
+begin 'Pi: a failure in the Claude Code part does not stop the version of Pi'
+mkdir -p "$H/.claude/claude-code-setup" "$H/.pi/agent/claude-code-setup"
+printf '1.0\n' >"$H/$VERSIONFILE"
+printf '1.0\n' >"$H/$PIVERSION"
+printf '[]\n' >"$H/.claude/settings.json"
+run_notty
+check 'exit 1' status_is 1
+check 'Claude Code: the old version stays' content_is "$H/$VERSIONFILE" 1.0
+check 'Pi: new version' content_is "$H/$PIVERSION" 1.1
+
+begin 'Pi: a failure in the Pi part does not stop the version of Claude Code'
+mkdir -p "$H/.claude" "$H/.pi/agent/claude-code-setup" "$H/.pi/agent/$PIEXT"
+printf '1.0\n' >"$H/$PIVERSION"
+printf 'saved\n' >"$H/$PICACHE"
+run_notty
+check 'exit 1' status_is 1
+check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
+check 'Pi: the old version stays' content_is "$H/$PIVERSION" 1.0
+check 'Pi: the saved result stays' content_is "$H/$PICACHE" saved
+
+for part in AGENTS.md hooks/guard.py hooks/update_check.py pi/claude-code-setup.ts VERSION; do
+    begin "Pi: $part is not downloaded, so the version does not change"
+    mkdir -p "$H/.pi/agent/claude-code-setup"
+    printf '1.0\n' >"$H/$PIVERSION"
+    cp -R "$SRC" "$H/bad"
+    rm "$H/bad/$part"
+    URL="file://$H/bad"
+    run_notty
+    check 'exit 1' status_is 1
+    check 'the old version stays' content_is "$H/$PIVERSION" 1.0
+done
+
 begin 'Pi: no agent folder'
 mkdir "$H/.pi"
 run_notty

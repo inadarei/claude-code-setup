@@ -1,5 +1,5 @@
 // Part of claude-code-setup. Sends each tool call of Pi to guard.py and obeys the answer.
-// If there is no good answer, the call is blocked. The installer replaces this file: do not change it.
+// If there is no good answer, the call is blocked. It also shows the notice about a new version. The installer replaces this file: do not change it.
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Pi sets the variable also for --agent-dir. The location of this file is not correct if the file is a link.
 const AGENT_DIR = (process.env.PI_CODING_AGENT_DIR || "~/.pi/agent").replace(/^~(?=\/|$)/, homedir());
-const GUARD = join(AGENT_DIR, "claude-code-setup", "guard.py");
+const FOLDER = join(AGENT_DIR, "claude-code-setup");
+const GUARD = join(FOLDER, "guard.py");
 
 function askGuard(event: object): Promise<any> {
 	return new Promise((resolve, reject) => {
@@ -27,6 +28,16 @@ function askGuard(event: object): Promise<any> {
 }
 
 export default function (pi: ExtensionAPI) {
+	// Not async: the start of Pi does not wait. A failed check gives no output.
+	pi.on("session_start", (event, ctx) => {
+		if (!ctx.hasUI || !["startup", "resume"].includes(event.reason)) return;
+		execFile("python3", [join(FOLDER, "update_check.py"), FOLDER], { timeout: 10_000, killSignal: "SIGKILL" }, (_error, stdout) => {
+			try {
+				ctx.ui.notify(JSON.parse(stdout).systemMessage, "info");
+			} catch {} // no newer version, an error, or the session is replaced
+		});
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		let answer;
 		try {

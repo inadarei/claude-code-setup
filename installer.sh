@@ -499,8 +499,9 @@ merge_settings() {
     add_installed "$2 (our settings added$note)"
 }
 
-# save_version: the update check compares this version with the newest one (ADR-31).
+# save_version <configuration folder>: the update check compares this version with the newest one (ADR-31).
 save_version() {
+    version_dir="$1/claude-code-setup"
     fetch VERSION "$tmp_dir/VERSION"
     version=$(cat "$tmp_dir/VERSION" 2>/dev/null)
     case "$version" in
@@ -509,15 +510,15 @@ save_version() {
         *) version="" ;;
     esac
     if [ -z "$version" ]; then
-        add_failed "$claude_dir/claude-code-setup/version (no version number downloaded; file not changed)"
-    elif [ -d "$claude_dir/claude-code-setup" ] || mkdir "$claude_dir/claude-code-setup"; then
-        if ! cmp -s "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version" &&
-            replace_file "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version"; then
+        add_failed "$version_dir/version (no version number downloaded; file not changed)"
+    elif [ -d "$version_dir" ] || mkdir "$version_dir"; then
+        if ! cmp -s "$tmp_dir/VERSION" "$version_dir/version" &&
+            replace_file "$tmp_dir/VERSION" "$version_dir/version"; then
             # The saved result can be higher than the new version (3.0 of the first build).
-            rm -f "$claude_dir/claude-code-setup/update-check.json"
+            rm -f "$version_dir/update-check.json"
         fi
     else
-        add_failed "$claude_dir/claude-code-setup (cannot make the folder)"
+        add_failed "$version_dir (cannot make the folder)"
     fi
 }
 
@@ -541,7 +542,7 @@ install_claude_settings() {
         hook_added=yes
     fi
     # After a failure, the old version is correct: the notice stays and the user tries again.
-    [ -n "$failed" ] || save_version
+    [ -n "$failed" ] || save_version "$claude_dir"
 }
 
 # Warn if a wide allow rule of the user runs a program outside the sandbox.
@@ -594,7 +595,7 @@ install_codex_settings() {
     check_default_rules
 }
 
-# The extension is last: without a good guard.py, it blocks all tools.
+# install_pi_extension <earlier failures>. The extension is after the guard: without a good guard.py, it blocks all tools.
 install_pi_extension() {
     if ! have_python; then
         complete=no
@@ -608,6 +609,7 @@ install_pi_extension() {
     if ! grep -q 'pi\.on("tool_call"' "$tmp_dir/claude-code-setup.ts" 2>/dev/null; then
         rm -f "$tmp_dir/claude-code-setup.ts"
     fi
+    fetch_hook update_check.py
     if ! install_hook "$pi_dir/claude-code-setup/guard.py"; then
         add_failed "$extension (not installed: guard.py is missing or damaged)"
     elif [ ! -d "$pi_dir/extensions" ] && ! mkdir "$pi_dir/extensions"; then
@@ -616,6 +618,9 @@ install_pi_extension() {
         replace_file "$tmp_dir/claude-code-setup.ts" "$extension"; then
         pi_added=yes
     fi
+    install_hook "$pi_dir/claude-code-setup/update_check.py"
+    # $1: the failures before the Pi part. They have no effect on the version of Pi.
+    [ "$failed" != "$1" ] || save_version "$pi_dir"
 }
 
 main() {
@@ -688,8 +693,9 @@ main() {
     fi
 
     if [ -d "$pi_dir" ]; then
+        failed_before="$failed"
         install_file "$agents" "$pi_dir/AGENTS.md"
-        install_pi_extension
+        install_pi_extension "$failed_before"
     fi
 
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"

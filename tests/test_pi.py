@@ -2,7 +2,7 @@
 
 No test uses a real model, a login, or the network. Without Node or Pi, their tests are skipped.
 """
-import http.server, json, os, shutil, subprocess, sys, tempfile, threading, unittest
+import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
@@ -130,6 +130,18 @@ console.log(JSON.stringify({ result, question, input: event.input }));
 """
 
 
+SESSION_DRIVER = """
+const { default: load } = await import(process.argv[2]);
+const { reason, hasUI, stale } = JSON.parse(process.argv[3]);
+let handler, old = false;
+load({ on: (name, f) => { if (name === "session_start") handler = f; } });
+const ctx = { hasUI, get ui() { if (old) throw new Error("stale"); return { notify: (text, type) => console.log(JSON.stringify([text, type])) }; } };
+const result = handler({ type: "session_start", reason }, ctx);
+if (result !== undefined) console.log("the handler must not give a promise: Pi waits for it");
+old = stale;
+"""
+
+
 def node_runs_typescript():
     if not shutil.which("node"):
         return False
@@ -172,6 +184,29 @@ class Extension(unittest.TestCase):
     def test_changed_input(self):
         self.assertEqual(self.call("grep", {"pattern": "x"})["input"], {"pattern": "x", "glob": "!{.env,.env.local,.env.production}"})
 
+    def session(self, script, reason="startup", ui=True, stale=False, **env):
+        write(BASE + "/session.mjs", SESSION_DRIVER)
+        agent = BASE + "/session-agent"
+        write(agent + "/claude-code-setup/update_check.py", script)
+        job = json.dumps({"reason": reason, "hasUI": ui, "stale": stale})
+        r = subprocess.run([shutil.which("node"), BASE + "/session.mjs", AGENT + "/extensions/claude-code-setup.ts", job], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment(**dict({"PI_CODING_AGENT_DIR": agent}, **env)), timeout=30)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        return r.stdout.decode()
+
+    def test_update_notice(self):
+        script = "import json, sys; print(json.dumps({'systemMessage': sys.argv[1]}))"
+        for reason in ("startup", "resume"):
+            self.assertEqual(json.loads(self.session(script, reason)), [BASE + "/session-agent/claude-code-setup", "info"])
+        for reason in ("reload", "new", "fork"):
+            self.assertEqual(self.session(script, reason), "")
+        self.assertEqual(self.session(script, ui=False), "")
+        self.assertEqual(self.session(script, stale=True), "")  # the session is replaced before the answer
+
+    def test_a_failed_update_check_gives_no_output(self):
+        for script in ("", "print('x')", "print('null')", "def broken(", "raise SystemExit(1)"):
+            self.assertEqual(self.session(script), "")
+        self.assertEqual(self.session("", PATH=BASE + "/no-folder"), "")
+
     def test_a_guard_that_does_not_operate_blocks(self):
         ls = {"command": "ls"}
         self.blocked(self.call(data=ls, PATH=BASE + "/no-folder"), "ENOENT")
@@ -187,6 +222,16 @@ class Extension(unittest.TestCase):
 
 class Model(http.server.BaseHTTPRequestHandler):
     """A false model with the OpenAI protocol. It asks for the next call of server.calls, and saves the results."""
+
+    def do_GET(self):
+        self.server.version_requests.append(self.path)
+        self.server.go.wait(10)
+        try:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"1.1\n")
+        except OSError:
+            pass  # the check did not wait
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -250,6 +295,110 @@ class RealPi(unittest.TestCase):
             p.communicate()
         self.assertEqual(len(self.server.results), len(calls))
         return self.server.results, questions
+
+    def update(self, commands=(), installed="1.0", latest=None, want=0, role=None, offline=False, slow=False, **more):
+        """Start Pi with a saved version and answer one prompt. Return the events, after `want` notices and a quiet time."""
+        agent = BASE + "/update-agent"
+        shutil.rmtree(agent, ignore_errors=True)
+        shutil.copytree(AGENT, agent)
+        shutil.copy(os.path.join(ROOT, "hooks", "update_check.py"), agent + "/claude-code-setup/")
+        write(agent + "/claude-code-setup/version", installed + "\n")
+        if latest:
+            write(agent + "/claude-code-setup/update-check.json", json.dumps({"next": 0, "latest": latest}))
+        self.server.version_requests, self.server.go = [], threading.Event()
+        if not slow:
+            self.server.go.set()
+        self.server.calls, self.server.results = [("bash", {"command": "echo ok-shell"})], []
+        raw = "http://127.0.0.1:%d" % (1 if offline else self.server.server_port)
+        env = environment(role, PI_OFFLINE="1", PI_CODING_AGENT_DIR=agent, INSTALLER_REPO_RAW=raw, no_proxy="*", **more)
+        env = {k: v for k, v in env.items() if k != "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK" or k in more}
+        p = subprocess.Popen(["pi", "--provider", "false", "--model", "m", "--mode", "rpc"], cwd=REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        events = []
+        reader = threading.Thread(target=lambda: [events.append(json.loads(line)) for line in p.stdout], daemon=True)
+        reader.start()
+
+        def until(test):
+            end = time.time() + 30
+            while not test():
+                self.assertLess(time.time(), end, events)
+                time.sleep(0.02)
+
+        try:
+            for number, command in enumerate(list(commands) or [{"type": "prompt", "message": "go"}]):
+                command = command(events) if callable(command) else command
+                p.stdin.write(json.dumps(dict(command, id="c%d" % number)).encode() + b"\n")
+                p.stdin.flush()
+                until(lambda: any(e.get("id") == "c%d" % number and e["type"] == "response" for e in events))
+                self.assertTrue([e for e in events if e.get("id") == "c%d" % number][0]["success"], events)
+                if command["type"] == "prompt":
+                    until(lambda: any(e["type"] == "agent_end" for e in events))
+            until(lambda: len(self.notices(events)) >= want)
+            time.sleep(3 if slow else 1)  # the check waits 2 seconds for a slow server
+            self.assertIsNone(p.poll())
+        finally:
+            self.server.go.set()
+            p.kill()
+            reader.join()
+            errors = p.stderr.read().decode()
+            p.communicate()
+        self.assertEqual([e for e in events if e["type"] == "extension_error"], [])
+        self.assertEqual(errors, "")
+        self.assertEqual(len(self.notices(events)), want, events)
+        return events
+
+    def notices(self, events):
+        return [e["message"] for e in list(events) if e.get("method") == "notify"]
+
+    LINE = "inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
+
+    def test_update_newer_with_only_pi(self):
+        self.assertEqual(self.notices(self.update(want=1)), [self.LINE])
+        self.assertIn("ok-shell", self.server.results[0])
+        self.assertEqual(self.server.version_requests, ["/VERSION"])
+        self.assertFalse(os.path.exists(HOME + "/.claude"))
+
+    def test_update_with_claude_code(self):
+        write(HOME + "/.claude/claude-code-setup/version", "1.1\n")
+        try:
+            self.assertEqual(self.notices(self.update(want=1)), [self.LINE])
+            self.assertEqual(os.listdir(HOME + "/.claude/claude-code-setup"), ["version"])
+        finally:
+            shutil.rmtree(HOME + "/.claude")
+
+    def test_update_no_notice(self):
+        self.update(installed="1.1")
+        self.assertEqual(len(self.server.version_requests), 1)
+        self.update(offline=True)
+        self.assertIn("ok-shell", self.server.results[0])
+        self.update(latest="1.1", CLAUDE_CODE_SETUP_NO_UPDATE_CHECK="1")
+        self.assertEqual(self.server.version_requests, [])
+        self.update(latest="1.1", role="worker")
+        self.assertEqual(self.server.version_requests, [])
+
+    def test_update_print_mode(self):
+        path = AGENT + "/claude-code-setup/"
+        shutil.copy(os.path.join(ROOT, "hooks", "update_check.py"), path)
+        write(path + "version", "1.0\n")
+        write(path + "update-check.json", json.dumps({"next": time.time() + 3600, "latest": "1.1"}))
+        self.server.calls = []
+        try:
+            r = subprocess.run(["pi", "--provider", "false", "--model", "m", "--no-session", "-p", "go"], cwd=REPO, env=environment(PI_OFFLINE="1", INSTALLER_REPO_RAW="http://127.0.0.1:1"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        finally:
+            for name in ("update_check.py", "version", "update-check.json"):
+                os.unlink(path + name)
+        self.assertEqual((r.returncode, r.stdout), (0, b"done\n"))
+
+    def test_update_slow_server_does_not_delay(self):
+        events = self.update(latest="1.1", slow=True, want=1)  # the line comes after 2 seconds, from the saved result
+        kinds = ["notice" if e.get("method") == "notify" else e["type"] for e in events]
+        self.assertLess(kinds.index("agent_end"), kinds.index("notice"))
+
+    def test_update_resumed_and_replaced_session(self):
+        resume = lambda events: {"type": "switch_session", "sessionPath": [e for e in events if e.get("command") == "get_state"][0]["data"]["sessionFile"]}
+        commands = [{"type": "prompt", "message": "go"}, {"type": "get_state"}, {"type": "new_session"}]
+        self.update(commands, want=1)  # no second line for a new session
+        self.update(commands + [resume], want=2)
+        self.update([{"type": "new_session"}], latest="1.1", slow=True)  # replaced before the answer: no line and no error
 
     def test_lead(self):
         edit = {"path": "src/a.py", "edits": [{"oldText": "x", "newText": "y"}]}

@@ -8,12 +8,12 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 |---|---|
 | `AGENTS.md` | The only source of the agent instructions. The installer copies it for each tool. |
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
-| `hooks/update_check.py` | The update check. It runs when a Claude Code session starts. |
+| `hooks/update_check.py` | The update check. It runs when a Claude Code or Pi session starts. |
 | `VERSION` | The version of the setup. |
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
-| `pi/claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. |
+| `pi/claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. It also starts the update check. |
 | `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. |
 | `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them. |
 
@@ -141,6 +141,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Hook entry:** The installer adds it only if the script is installed. It has no `onFailure: "block"`, because a failure must not stop a session.
 - **Test location:** The script also uses `INSTALLER_REPO_RAW` (ADR-8).
 - **Limit:** If `python3` does not find the TLS certificates of the system, each request fails and there is no line.
+- **Pi:** The extension starts the same script with one argument: the folder that contains `version` and `update-check.json`. Without an argument, the script uses the folder of Claude Code. See ADR-34.
 - **Codex:** Not included. Codex 0.177.3 has a `SessionStart` hook and shows its `systemMessage` as a warning (from the documentation and the source code, not from a live session). The owner of the computer must trust each new hook with `/hooks`.
 
 ### ADR-32: `make release` makes a release
@@ -174,6 +175,8 @@ Numbers that are missing here are in "Replaced decisions".
 - **Location:** `guard.py` is in `claude-code-setup/` in the agent folder. Pi shows a warning if there is a folder `hooks/`.
 - **Agent folder:** `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`. The extension uses the same folder to find `guard.py`. The option `--agent-dir` sets this variable. The extension does not use its own location, because that is incorrect if the file is a symbolic link.
 - **`pi` as an agent:** The guard asks a lead of each tool before it starts `pi`, and refuses it for a worker. Help, the version, the list of models, and the commands for packages and MCP servers start no agent. `pi auth` can print a credential, so it has no exception. In Codex, our command rule asks for each `pi` command, as for `codex` and `claude`.
+- **Update check:** On `session_start` with the reason `startup` or `resume`, the extension starts `update_check.py` (ADR-31) and shows its `systemMessage` with `ctx.ui.notify`. The handler does not wait for the script, so the start of Pi has no delay. Each error is ignored, also the error that Pi gives if the session is replaced before the answer. This is the opposite of the guard, because a failed check must not stop work.
+- **Saved version:** It is in `claude-code-setup/` in the agent folder. A user can have only Pi, and a failure in the Claude Code part must not change the version of the Pi part. The installer thus compares the list of failures before and after the Pi part.
 - **Limits:** See [`requirements.md`](requirements.md#limits-in-pi).
 
 ## Replaced decisions

@@ -42,6 +42,8 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Codex | The lead profile and the hook entry | Added to `~/.codex/config.toml`. All other settings stay. |
 | Pi | `AGENTS.md` | `~/.pi/agent/AGENTS.md` (or `$PI_CODING_AGENT_DIR/AGENTS.md`) |
 | Pi | `hooks/guard.py` | `~/.pi/agent/claude-code-setup/guard.py` |
+| Pi | `hooks/update_check.py` | `~/.pi/agent/claude-code-setup/update_check.py` |
+| Pi | `VERSION` | `~/.pi/agent/claude-code-setup/version` |
 | Pi | `pi/claude-code-setup.ts` | `~/.pi/agent/extensions/claude-code-setup.ts` |
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
 | Grok | `AGENTS.md` | `~/.grok/AGENTS.md` |
@@ -92,18 +94,20 @@ To remove one rule in Claude Code, delete its line from `permissions.deny` in `~
 
 ## Update check
 
-When a Claude Code session starts, you see one line if a newer version of this setup exists. The line contains the command for the update. Nothing is updated automatically.
+When a Claude Code or Pi session starts, you see one line if a newer version of this setup exists. The line contains the command for the update. Nothing is updated automatically.
 
 The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 3 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
 
-To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`.
+To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Pi, set it in your shell profile.
 
-To remove it:
+To remove it from Claude Code:
 
 1. In `~/.claude/settings.json`, delete the `SessionStart` entry whose command contains `update_check.py`.
 2. Delete `~/.claude/hooks/update_check.py` and the folder `~/.claude/claude-code-setup`.
 
 If you run the installer again, it installs the script again and asks to add the entry.
+
+To remove it from Pi, delete `~/.pi/agent/claude-code-setup/update_check.py`. The guard continues to operate. The installer installs the script again.
 
 ## Codex
 
@@ -141,12 +145,11 @@ The limits:
 - In print mode (`pi -p`), Pi cannot ask you. The extension then blocks each call that needs a question.
 - The guard does not examine the tools of MCP servers and of other extensions, or the commands that you enter with `!`.
 - If `~/.pi/agent/AGENTS.override.md` exists, Pi reads it and ignores our `AGENTS.md`. If you have a `CLAUDE.md` in this folder, Pi ignores it after the installation.
-- There is no update notice in Pi.
 
 To remove the Pi part:
 
 1. Delete `~/.pi/agent/extensions/claude-code-setup.ts`.
-2. Delete the folder `~/.pi/agent/claude-code-setup`.
+2. Delete the folder `~/.pi/agent/claude-code-setup`. It contains the guard and the update check.
 3. Delete `~/.pi/agent/AGENTS.md`, or copy your backup `AGENTS.md.backup.<date>` to it.
 
 Obey this sequence. The extension without `guard.py` blocks all tools.
