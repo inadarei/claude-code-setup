@@ -2,6 +2,7 @@
 # Installs AGENTS.md, the hooks, and the Claude Code, Codex, and Pi settings for
 # the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
+# For one Git repository, not the home folder (ADR-36): ... | sh -s -- --project
 #
 # All code is in functions, and main is called on the last line. Thus, an
 # incomplete download runs nothing.
@@ -52,8 +53,14 @@ confirm() {
 }
 
 # make_backup <file>: sets $backup. Never writes to a file that exists.
+# In a project, $backup_dir is in the Git folder, so that nobody commits a backup.
 make_backup() {
-    backup_base="$1.backup.$(date +%Y%m%d%H%M%S)"
+    backup_base="$1"
+    if [ -n "$backup_dir" ]; then
+        mkdir -p "$backup_dir" || return 1
+        backup_base="$backup_dir/$(printf '%s' "$1" | tr / _)"
+    fi
+    backup_base="$backup_base.backup.$(date +%Y%m%d%H%M%S)"
     backup="$backup_base"
     n=0
     while [ -e "$backup" ] || [ -L "$backup" ]; do
@@ -112,7 +119,9 @@ install_file() {
 
 # write_merge_script <file>: the Python program that changes the settings files.
 # Use: merge.py check|write claude|codex <settings file> <hook script>
+#      merge.py check|write claude-project|codex-hooks|agents|claude-md|gitignore <file> <new AGENTS.md>
 #      merge.py replace <new file> <destination>
+#      merge.py outside <folder> <file>...: print each file that leads out of the folder
 # "check" prints a summary and the question for a file that exists, and changes nothing.
 # Exit 0: nothing to change, or written. Exit 10: there is a change to make.
 write_merge_script() {
@@ -123,6 +132,14 @@ ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}],
 }
+# The folder where the session starts. Claude Code reads the project settings only there.
+PROJECT_ENTRY = dict(ENTRY, hooks=[dict(ENTRY["hooks"][0], command='python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.py"')])
+CODEX_ENTRY = {
+    "matcher": "*",
+    "hooks": [{"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/guard.py" codex', "timeout": 10}],
+}
+START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
+WORKTREES = ".claude/worktrees/"
 UPDATE = {
     "matcher": "startup|resume",
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/update_check.py"', "timeout": 10}],
@@ -180,7 +197,7 @@ timeout = 10
 """
 
 
-def claude(text, update, asks):
+def claude(text, update, asks, project=False):
     """Return the new text, the names of the missing entries, and the removed rules.
     update: the script of the update check is installed. asks: the new guard.py is installed."""
     data = json.loads(text) if text is not None else {}
@@ -189,7 +206,7 @@ def claude(text, update, asks):
     if not isinstance(entries, list):
         raise ValueError("PreToolUse is not a list")
     if not any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
-        data.setdefault("hooks", {})["PreToolUse"] = entries + [ENTRY]
+        data.setdefault("hooks", {})["PreToolUse"] = entries + [PROJECT_ENTRY if project else ENTRY]
         missing.append("the guard hook")
     entries = data["hooks"].get("SessionStart", [])
     if not isinstance(entries, list):
@@ -212,10 +229,87 @@ def claude(text, update, asks):
         data.setdefault("permissions", {})["deny"] = deny + ["Read(%s)" % p for p in paths]
         files = ["secrets"] if paths == SECRETS else [p.replace("//**/", "").replace("/**", "") for p in paths]
         missing.append('"never read" rule%s for %s' % ("s" if paths[1:] else "", ", ".join(files)))
-    if TEAMS not in data.setdefault("env", {}):
+    if not project and TEAMS not in data.setdefault("env", {}):
         data["env"][TEAMS] = "1"
         missing.append("the agent teams setting")
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing, names
+
+
+def codex_hooks(text):
+    data = json.loads(text) if text is not None else {}
+    entries = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    if not isinstance(entries, list):
+        raise ValueError("PreToolUse is not a list")
+    if any(".codex/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        return text, []
+    entries.append(CODEX_ENTRY)
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", ["the guard hook"]
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, ValueError):
+        return ""
+
+
+def test_command():
+    """The test command of the project, if it is certain."""
+    if re.search(r"(?m)^test\s*:(?!=)", read("Makefile")):
+        return "make test"
+    try:
+        script = json.loads(read("package.json"))["scripts"]["test"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return None if "no test specified" in script else "npm test"
+
+
+def agents(text, source):
+    """Change only the block between the markers."""
+    with open(source, encoding="utf-8") as f:
+        block = "%s\n%s\n%s" % (START, f.read().strip(), END)
+    if text is None:
+        test = test_command()
+        about = "- Run the tests: `%s`\n" % test if test else "Write here what the project does, its structure, and its commands.\n"
+        return "# AGENTS.md\n\n## About this project\n\n%s\n%s\n" % (about, block), ["our instructions"]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = block.replace("\n", newline)
+    lines = [line.strip() for line in text.splitlines()]
+    if START not in text and END not in text:
+        return text.rstrip() + newline * 2 * bool(text.strip()) + block + newline, ["our instructions, in one block at the end of the file"]
+    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
+        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+    return text[:text.index(START)] + block + text[text.index(END) + len(END):], ["the new version of our instructions, only between the two marker comments"]
+
+
+def loads_agents(path):
+    """True if Claude Code gets AGENTS.md from this file: a link to it, or an import outside code and comments."""
+    if not os.path.exists(path):
+        return False
+    text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1|<!--.*?-->|`[^`\n]*`", "", read(path))
+    imports = [os.path.join(os.path.dirname(path), os.path.expanduser(p)) for p in re.findall(r"(?<!\S)@(\S+)", text)]
+    return any(os.path.exists(p) and os.path.samefile(p, "AGENTS.md") for p in [path] + imports)
+
+
+def claude_md(text, name):
+    if text is None or any(map(loads_agents, ("CLAUDE.md", ".claude/CLAUDE.md"))):
+        return text, []
+    newline = "\r\n" if "\r\n" in text else "\n"
+    line = "@" + os.path.relpath("AGENTS.md", os.path.dirname(name) or ".")
+    return text.rstrip() + newline * 2 * bool(text.strip()) + line + newline, ["the line %s: without it, Claude Code does not read AGENTS.md" % line]
+
+
+def gitignore(text):
+    text = text or ""
+    if WORKTREES in text.splitlines():
+        return text, []
+    return text + "\n" * (text[-1:] not in ("", "\n")) + WORKTREES + "\n", ["the line %s: workers make their worktrees there" % WORKTREES]
+
+
+def outside(folder, *names):
+    folder = os.path.join(os.path.realpath(folder), "")
+    print("".join("  %s -> %s\n" % (n, os.path.realpath(n)) for n in names if not os.path.realpath(n).startswith(folder)), end="")
 
 
 def statements(text):
@@ -382,6 +476,9 @@ def codex_changes(old, new):
     return lines
 
 
+JSON_KINDS = {"claude", "claude-project", "codex-hooks"}
+
+
 def summary(kind, path, old, lines, removed):
     """The text before the answer. The shell adds [N/y]. removed: the names in the removed "ask first" rules."""
     home = os.path.expanduser("~")
@@ -391,13 +488,14 @@ def summary(kind, path, old, lines, removed):
         lines.append('remove the "ask first" rule%s for %s: the guard hook now asks, but only if a command really runs %s, not for text' % (
             "s" if removed[1:] else "", " and ".join(removed), "them" if removed[1:] else "it"))
     one = len(lines) == 1
-    if kind == "claude" and not removed:
-        need, stay = "one addition" if one else "a few additions", "All your existing settings stay."
+    if kind != "codex" and not removed and START not in old:
+        need = "one addition" if one else "a few additions"
+        stay = "All your existing settings stay." if kind in JSON_KINDS else "All other text stays."
         question = "Should I add it" if one else "Should I add them"
     else:
-        need, stay = "one change" if one else "a few changes", "All other settings stay."
+        need, stay = "one change" if one else "a few changes", "All other %s." % ("text stays" if kind == "agents" else "settings stay")
         question = "Should I make this change" if one else "Should I make these changes"
-    if kind == "claude" and json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
+    if kind in JSON_KINDS and json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
         stay = "The file also gets two-space indents: only the layout changes, not the values.\n" + stay
     return "\n%s needs %s:\n%s%s We make a backup first.\n%s" % (path, need, "".join("  - %s\n" % x for x in lines), stay, question)
 
@@ -421,9 +519,19 @@ def merge(action, kind, name, guard):
     removed = []
     if kind == "claude":
         new, lines, removed = claude(old, os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")), is_new(guard))
-    else:
+    elif kind == "codex":
         new = codex(old, guard)
         lines = codex_changes(old or "", new)
+    elif kind == "claude-project":
+        new, lines, _ = claude(old, False, False, project=True)
+    elif kind == "agents":
+        new, lines = agents(old, guard)
+    elif kind == "claude-md":
+        new, lines = claude_md(old, name)
+    else:
+        new, lines = {"codex-hooks": codex_hooks, "gitignore": gitignore}[kind](old)
+    if new == old:
+        return 0
     if not lines and not removed:
         return 0
     if kind == "codex":
@@ -437,7 +545,7 @@ def merge(action, kind, name, guard):
 
 
 try:
-    sys.exit(replace(*sys.argv[2:]) if sys.argv[1] == "replace" else merge(*sys.argv[1:]))
+    sys.exit({"replace": replace, "outside": outside}.get(sys.argv[1], lambda *a: merge(sys.argv[1], *a))(*sys.argv[2:]))
 except Exception as error:
     sys.exit("Error: %s: %s" % (sys.argv[3], error))
 PY
@@ -494,7 +602,7 @@ install_hook() {
     valid_python "$1"
 }
 
-# merge_settings claude|codex <settings file> <hook script>
+# merge_settings <kind> <file> <hook script or new AGENTS.md>: see write_merge_script for the kinds.
 # Exit 0: the file was changed. Exit 2: no change is necessary. Exit 1: not changed.
 merge_settings() {
     if [ -e "$2" ] && [ ! -f "$2" ]; then
@@ -514,6 +622,11 @@ merge_settings() {
     esac
 
     note=""
+    what="settings changed"
+    if [ -n "$backup_dir" ]; then
+        what=changed
+        [ -e "$2" ] || what="new file"
+    fi
     if [ -e "$2" ]; then
         if ! confirm "$summary"; then
             add_skipped "$2"
@@ -529,7 +642,7 @@ merge_settings() {
         add_failed "$2 (cannot write; file not changed)"
         return 1
     fi
-    add_installed "$2 (settings changed$note)"
+    add_installed "$2 ($what$note)"
 }
 
 # save_version <configuration folder>: the update check compares this version with the newest one (ADR-31).
@@ -690,7 +803,149 @@ install_pi_extension() {
     [ "$failed" != "$1" ] || save_version "$pi_dir"
 }
 
+usage() {
+    warn "Error: unknown option: $1"
+    warn "Usage: installer.sh            Install into the home folder."
+    warn "       installer.sh --project  Install into the Git repository of the current folder."
+    exit 2
+}
+
+# find_project: go to the top folder of the Git repository, or stop.
+find_project() {
+    top=$(git rev-parse --show-toplevel 2>/dev/null)
+    if [ -z "$top" ] || ! cd "$top"; then
+        warn "Error: this folder is not in a Git repository. Go to your project, or run 'git init' first. Nothing is changed."
+        exit 1
+    fi
+    if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
+        warn "Error: the top folder of this Git repository is your home folder. Go to a project. Nothing is changed."
+        exit 1
+    fi
+    if ! have_python; then
+        warn "Error: the guard needs python3. Nothing is changed."
+        exit 1
+    fi
+    backup_dir="$(git rev-parse --git-common-dir)/claude-code-setup-backups"
+}
+
+# warn_claude_md: Claude Code ignores AGENTS.md if one of these files exists and the project has no CLAUDE.md.
+warn_claude_md() {
+    [ ! -e CLAUDE.md ] && [ ! -e .claude/CLAUDE.md ] || return 0
+    dir=$(pwd -P)
+    home=$(cd "$HOME" && pwd -P)
+    set -- "$dir/CLAUDE.local.md"
+    while [ "$dir" != / ]; do
+        dir=$(dirname "$dir")
+        set -- "$@" "${dir%/}/CLAUDE.md" "${dir%/}/CLAUDE.local.md"
+        [ "$dir" = "$home" ] || set -- "$@" "${dir%/}/.claude/CLAUDE.md"
+    done
+    for f in "$@"; do
+        [ ! -e "$f" ] || printf '\nWarning: Claude Code finds %s and thus does not read AGENTS.md. To correct this, add a file CLAUDE.md with the line @AGENTS.md to the project.\n' "$f"
+    done
+}
+
+# install_project: the current folder is the top folder of the project (ADR-36).
+install_project() {
+    extension=.pi/extensions/inadarei-claude-code-setup.ts
+    rules=.codex/rules/claude-code-setup.rules
+    ours=".claude/hooks/guard.py .codex/hooks/guard.py $rules .pi/claude-code-setup/guard.py $extension"
+    merge="$tmp_dir/merge.py"
+    write_merge_script "$merge"
+    # shellcheck disable=SC2086 # our file names have no spaces
+    out=$(python3 -I "$merge" outside . $ours AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json .gitignore </dev/null)
+    if [ -n "$out" ]; then
+        warn "Error: these files lead out of the project. Nothing is changed."
+        warn "$out"
+        exit 1
+    fi
+
+    fetch_hook guard.py
+    fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
+    fetch pi/inadarei-claude-code-setup.ts "$tmp_dir/pi.ts"
+    # An allow rule runs a command outside the sandbox. In a project, that is not safe (ADR-36).
+    grep -v 'decision="allow"' "$tmp_dir/codex.rules" >"$tmp_dir/claude-code-setup.rules" 2>/dev/null
+    sed 's/^const PROJECT = false;/const PROJECT = true;/' "$tmp_dir/pi.ts" >"$tmp_dir/inadarei-claude-code-setup.ts" 2>/dev/null
+    if [ ! -s "$agents" ] || [ ! -s "$tmp_dir/guard.py" ] || ! grep -q 'decision="prompt"' "$tmp_dir/claude-code-setup.rules" ||
+        ! grep -q '^const PROJECT = true;' "$tmp_dir/inadarei-claude-code-setup.ts"; then
+        warn "Error: a download failed. Nothing is changed."
+        exit 1
+    fi
+    if ! mkdir -p .claude/hooks .codex/hooks .codex/rules .pi/claude-code-setup .pi/extensions; then
+        warn "Error: cannot make the folders in $(pwd -P)."
+        exit 1
+    fi
+
+    new_agents=no
+    [ -e AGENTS.md ] || new_agents=yes
+    merge_settings agents AGENTS.md "$agents"
+    claude_md=CLAUDE.md
+    [ -e CLAUDE.md ] || claude_md=.claude/CLAUDE.md
+    if [ -e "$claude_md" ] && grep -q 'inadarei-claude-code-setup: start' AGENTS.md 2>/dev/null; then
+        merge_settings claude-md "$claude_md" "$agents"
+    fi
+    # An entry without a good script blocks all tools.
+    if install_hook .claude/hooks/guard.py; then
+        merge_settings claude-project .claude/settings.json "$agents"
+    fi
+    if install_hook .codex/hooks/guard.py; then
+        merge_settings codex-hooks .codex/hooks.json "$agents"
+    fi
+    replace_file "$tmp_dir/claude-code-setup.rules" "$rules"
+    if install_hook .pi/claude-code-setup/guard.py; then
+        replace_file "$tmp_dir/inadarei-claude-code-setup.ts" "$extension"
+    fi
+    # The global ignore file of this user does not help the team.
+    git -c core.excludesFile=/dev/null check-ignore -q .claude/worktrees/x || merge_settings gitignore .gitignore "$agents"
+
+    printf 'Project: %s\n' "$(pwd -P)"
+    show_results
+    ignored=""
+    for f in $ours AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json; do
+        [ ! -e "$f" ] || ! git check-ignore -q "$f" || ignored="$ignored
+  $f"
+    done
+    [ -z "$ignored" ] || printf '\nWarning: Git ignores these files, so your team does not get them. Examine .gitignore:%s\n' "$ignored"
+    warn_claude_md
+    [ ! -e AGENTS.override.md ] || printf '\nWarning: Codex and Pi read AGENTS.override.md and ignore AGENTS.md.\n'
+    if [ -n "$installed" ]; then
+        cat <<'TEXT'
+
+Each teammate needs python3, and does this one time:
+  - Claude Code: start it in the top folder of the repository, and trust the folder.
+  - Codex: trust the project. Then select "Trust all and continue" below "Hooks need review".
+  - Pi: start it in the top folder of the repository, and trust the project.
+In Claude Code and Pi, a usual session now cannot change code: it gives the work to a worker.
+A CI job or a cloud session that must write code needs the environment variable AGENT_ROLE=worker.
+TEXT
+        if [ "$new_agents" = yes ]; then
+            printf '\nGive this sentence to an agent: "Read this repository and complete the section '\''About this project'\'' in AGENTS.md."\n'
+            printf 'In Claude Code and Pi, a worker must make this change: the guard refuses AGENTS.md for your usual session.\n'
+        fi
+        printf '\nNext step: Examine the changes and commit them. To update later, run the same command again.\n'
+    fi
+    [ -z "$failed" ] || exit 1
+    exit 0
+}
+
+# show_results: the lists at the end of each installation.
+show_results() {
+    [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
+    [ -z "$removed" ] || printf '\nRemoved:\n  %s\n' "$removed"
+    [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
+    [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
+    if [ "$complete$installed$removed$skipped$failed" = yes ]; then
+        printf 'Everything is up to date.\n'
+    fi
+}
+
 main() {
+    project=no
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--project) project=yes ;;
+        1:*) usage "$1" ;;
+        *) usage "$*" ;;
+    esac
     if [ -z "${HOME:-}" ]; then
         warn "Error: HOME is not set."
         exit 1
@@ -713,8 +968,11 @@ main() {
     codex_trust=no
     pi_added=no
     removed=""
+    backup_dir=""
 
-    if [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
+    if [ "$project" = yes ]; then
+        find_project
+    elif [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
         [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ] && [ ! -d "$pi_dir" ]; then
         printf 'No tool folder found. Nothing to install.\n'
         printf 'Looked for:\n  %s\n  %s\n  %s\n  %s\n  %s\n' \
@@ -740,6 +998,7 @@ main() {
 
     agents="$tmp_dir/AGENTS.md"
     fetch AGENTS.md "$agents"
+    [ "$project" = no ] || install_project
 
     if [ -d "$claude_dir" ]; then
         install_file "$agents" "$claude_dir/CLAUDE.md"
@@ -768,13 +1027,7 @@ main() {
         install_pi_extension "$failed_before"
     fi
 
-    [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
-    [ -z "$removed" ] || printf '\nRemoved:\n  %s\n' "$removed"
-    [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
-    [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
-    if [ "$complete$installed$removed$skipped$failed" = yes ]; then
-        printf 'Everything is up to date.\n'
-    fi
+    show_results
     if [ -e "$claude_dir/settings.local.json" ]; then
         printf '\n%s is not changed. Claude Code reads it, and a bypassPermissions mode in it, only in a session that starts in the home folder.\n' \
             "$claude_dir/settings.local.json"

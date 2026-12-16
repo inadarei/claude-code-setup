@@ -19,6 +19,11 @@ def write(path, text="x\n"):
         f.write(text)
 
 
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def setUpModule():
     for p in (REPO + "/.env", REPO + "/.env.local", REPO + "/a/.env.production", HOME + "/.ssh/id", HOME + "/.netrc", HOME + "/dotfiles/aws/credentials"):
         write(p, SECRET + "\n")
@@ -191,6 +196,34 @@ class Extension(unittest.TestCase):
         self.blocked(out, "Pi cannot ask the owner")
         self.assertNotIn("question", out)
 
+    def test_two_copies_ask_one_time(self):
+        project = BASE + "/project"
+        write(project + "/.pi/extensions/x.ts", read(EXTENSION).replace("const PROJECT = false;", "const PROJECT = true;", 1))
+        write(project + "/.pi/claude-code-setup/guard.py", read(GUARD))
+        driver = '''
+const handlers = [], questions = [];
+for (const path of process.argv.slice(2, 4)) (await import(path)).default({ on: (name, f) => { if (name === "tool_call") handlers.push(f); } });
+const ctx = { cwd: process.argv[4], hasUI: true, ui: { confirm: async (_, text) => { questions.push(text); return true; } } };
+const results = [];
+for (const event of JSON.parse(process.argv[5])) {
+	let result;
+	for (const handler of handlers) if ((result = await handler(event, ctx))?.block) break;
+	results.push([result ?? null, event.input]);
+}
+console.log(JSON.stringify({ results, questions }));
+'''
+        write(BASE + "/two.mjs", driver)
+        calls = [("bash", {"command": "pi x"}), ("bash", {"command": "pi x"}), ("bash", {"command": "rm src/a.py"}), ("grep", {"pattern": "x"})]
+        events = json.dumps([{"toolName": t, "input": i} for t, i in calls])
+        copies = [AGENT + "/extensions/" + os.path.basename(EXTENSION), project + "/.pi/extensions/x.ts"]
+        for pair in (copies, copies[::-1]):
+            r = subprocess.run(["node", BASE + "/two.mjs", *pair, project, events], stdout=subprocess.PIPE, env=environment(), check=True, timeout=30)
+            out = json.loads(r.stdout)
+            self.assertEqual(len(out["questions"]), 2)  # one for each call
+            self.assertEqual([x[0] for x in out["results"][:2]], [None, None])
+            self.assertIn("The lead cannot change files", out["results"][2][0]["reason"])
+            self.assertEqual(out["results"][3], [None, {"pattern": "x", "glob": "!{.env,.env.local,.env.production}"}])
+
     def test_agent_folder(self):
         for folder in ("", "~/.pi/agent"):
             self.assertNotIn("result", self.call(data={"command": "ls"}, PI_CODING_AGENT_DIR=folder))
@@ -284,16 +317,16 @@ class RealPi(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def pi(self, calls, role=None, answer=None, options=(), **more):
+    def pi(self, calls, role=None, answer=None, options=(), cwd=None, **more):
         """Run the calls. answer: the reply to each question, or None for the print mode. Return the results and the questions."""
         self.server.calls, self.server.results = calls, []
         command = ["pi", "--provider", "false", "--model", "m", "--no-session", *options]
         env = environment(role, PI_OFFLINE="1", PATH=BASE + "/stand-ins:" + os.environ["PATH"], **more)
         questions = []
         if answer is None:
-            subprocess.run(command + ["-p", "go"], cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=60)
+            subprocess.run(command + ["-p", "go"], cwd=cwd or REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=60)
         else:
-            p = subprocess.Popen(command + ["--mode", "rpc"], cwd=REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            p = subprocess.Popen(command + ["--mode", "rpc"], cwd=cwd or REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             timer = threading.Timer(60, p.kill)
             timer.start()
             send = lambda m: (p.stdin.write(json.dumps(m).encode() + b"\n"), p.stdin.flush())
@@ -521,14 +554,14 @@ class RealPi(unittest.TestCase):
     def test_upgrade_from_the_old_name(self):
         agent, log = BASE + "/upgrade-agent", BASE + "/guard-calls"
         old, new = (agent + "/extensions/" + name for name in ("claude-code-setup.ts", "inadarei-claude-code-setup.ts"))
-        write(agent + "/models.json", open(AGENT + "/models.json").read())
-        write(old, open(EXTENSION).read())
+        write(agent + "/models.json", read(AGENT + "/models.json"))
+        write(old, read(EXTENSION))
         env = environment(PI_CODING_AGENT_DIR=agent, INSTALLER_REPO_RAW="file://" + ROOT)
         r = subprocess.run(["sh", ROOT + "/installer.sh"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(os.listdir(agent + "/extensions"), ["inadarei-claude-code-setup.ts"])
         guard_py = agent + "/claude-code-setup/guard.py"
-        text = open(guard_py).read()
+        text = read(guard_py)
         write(guard_py, text.replace('if __name__ == "__main__":\n', 'if __name__ == "__main__":\n    open(%r, "a").write("call\\n")\n' % log, 1))
 
         def guard_calls():
@@ -542,6 +575,36 @@ class RealPi(unittest.TestCase):
         self.assertEqual(guard_calls(), 2)  # one for each tool call
         shutil.copy(new, old)  # with both names, there is a second call for the permitted command
         self.assertEqual(guard_calls(), 3)
+
+    def test_project_installation(self):
+        empty, project = BASE + "/empty-agent", BASE + "/team project"
+        write(empty + "/models.json", read(AGENT + "/models.json"))
+        write(project + "/.env", SECRET)
+        write(project + "/src/a.py")
+        write(project + "/sub/x")
+        subprocess.run(["git", "init", "-q", "-b", "main", project], check=True)
+        env = environment(INSTALLER_REPO_RAW="file://" + ROOT)
+        r = subprocess.run(["sh", ROOT + "/installer.sh", "--project"], cwd=project, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        rm, secret, start = (("bash", {"command": c}) for c in ("rm src/a.py", "cat .env", "pi --no-such-option x; echo after-question"))
+        for agent in (empty, AGENT):  # only the project, and also the installation in the home folder
+            with self.subTest(agent):
+                more = {"PI_CODING_AGENT_DIR": agent, "cwd": project, "options": ["--approve"]}
+                r, questions = self.pi([rm, secret, start, ("grep", {"pattern": "x", "path": "src"})], answer=True, **dict(more, options=["--approve", "--tools", "+grep"]))
+                self.assertIn("The lead cannot change files", r[0])
+                self.assertIn("secret file", r[1])
+                self.assertIn("after-question", r[2])
+                self.assertEqual(len(questions), 1)
+                self.assertNotIn("glob can match", r[3])
+                self.assertIn("You are a worker", self.server.system)
+                r, _ = self.pi([("write", {"path": "src/w.py", "content": "w"}), ("bash", {"command": "git push origin main"}), secret], "worker", **more)
+                self.assertTrue(os.path.exists(project + "/src/w.py"))
+                self.assertIn("cannot push to main", r[1])
+                self.assertIn("secret file", r[2])
+        # The limits in the documentation: no trust, or a subfolder.
+        for limit in ({"cwd": project}, {"cwd": project + "/sub", "options": ["--approve"]}):
+            r, _ = self.pi([("bash", {"command": "cat '%s/.env'" % project})], PI_CODING_AGENT_DIR=empty, **limit)
+            self.assertIn(SECRET, r[0])
 
     def test_link_to_the_extension(self):
         path, target = AGENT + "/extensions/inadarei-claude-code-setup.ts", HOME + "/dotfiles/extension.ts"

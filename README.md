@@ -4,6 +4,14 @@
 curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 ```
 
+For one project and its team, go to the Git repository and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh -s -- --project
+```
+
+See [Install into a project](#install-into-a-project).
+
 # What This Is
 
 A powerful and safe Claude Code setup (with partial support for Antigravity/Codex/Pi.dev, etc. as well) for experienced software engineers. 
@@ -59,6 +67,38 @@ If a file exists, the installer does this:
 The default answer is "no". If you answer "y", the installer makes a backup first.
 
 The installer does not set a permission mode. The file [`.claude/settings.local.json`](.claude/settings.local.json) sets `bypassPermissions`, but only for work in this repository. Earlier versions copied it to `~/.claude/settings.local.json`. Claude Code reads that copy only in a session that starts in the home folder. The installer does not change it. You can delete it.
+
+## Install into a project
+
+With `--project`, the installer adds the setup to the Git repository of the current folder, and changes nothing in your home folder. Then examine the changes and commit them. Each person who clones the repository gets the instructions and the guard. Run the same command again to update.
+
+The installer never replaces your text. In `AGENTS.md`, it writes only one block between two marker comments. It asks before it changes a file that exists, and puts the backup in `.git/claude-code-setup-backups/`, where Git cannot commit it. The full list of files is in [`docs/requirements.md`](docs/requirements.md#installation-into-a-project).
+
+**Each teammate** needs `python3`, and does this one time:
+
+- **Claude Code** (2.1.295 or later): start it in the top folder of the repository, and trust the folder.
+- **Codex:** trust the project. Then select "Trust all and continue" below "Hooks need review".
+- **Pi:** start it in the top folder of the repository, and trust the project.
+
+**What teammates see:** Their usual session is a lead. In Claude Code and Pi, it cannot change code and gives the work to a worker. Tell your team about this before you commit.
+
+**CI and cloud sessions:** They are also a lead, and thus cannot change code. If a job must write code, set the environment variable `AGENT_ROLE=worker` for it. It then cannot push to `main`.
+
+The limits:
+
+- **Codex:** A project cannot contain the sandbox profiles. The lead can thus change code, and a worker needs your approval for `git commit`. The protection of secrets, the question before a worker starts, and the refusals for a worker operate. For the full function, also install the setup into your home folder.
+- **Subfolders:** Claude Code and Pi load the guard only if you start them in the top folder.
+- **Antigravity and Grok:** They read only the instructions.
+- **If you also have the installation in your home folder:** You get one question, not two. Update it with the usual command: an older version can ask two times in Pi. The instructions are loaded two times, which costs approximately 1,900 tokens in each session.
+
+To remove the setup from a project:
+
+1. In `.claude/settings.json`, delete the `PreToolUse` entry with `guard.py`, and the `Read(...)` rules in `permissions.deny` that you do not want.
+2. In `.codex/hooks.json`, delete the entry with `guard.py`.
+3. Delete `.claude/hooks/guard.py`, `.codex/hooks/guard.py`, `.codex/rules/claude-code-setup.rules`, `.pi/extensions/inadarei-claude-code-setup.ts`, and `.pi/claude-code-setup/`.
+4. In `AGENTS.md`, delete the block between the two marker comments, with the markers.
+
+Obey this sequence, or revert the commit. An entry without the script blocks the tools.
 
 ## The guard hook
 
