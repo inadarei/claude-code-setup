@@ -20,11 +20,14 @@ def tearDownModule():
 
 
 def run(tool, data, role=None, args=(), **extra):
-    env = dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, HOME=HOME)
+    return send(json.dumps(dict({"tool_name": tool, "tool_input": data, "cwd": REPO}, **extra)).encode(), role, args)
+
+
+def send(event, role=None, args=(), **more):
+    env = dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, HOME=HOME, **more)
     if role:
         env["AGENT_ROLE"] = role
-    event = dict({"tool_name": tool, "tool_input": data, "cwd": REPO}, **extra)
-    r = subprocess.run([sys.executable, GUARD, *args], input=json.dumps(event).encode(), stdout=subprocess.PIPE, env=env, check=True)
+    r = subprocess.run([sys.executable, GUARD, *args], input=event, stdout=subprocess.PIPE, env=env, check=True)
     return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout else None
 
 
@@ -184,6 +187,75 @@ class Guard(unittest.TestCase):
 
     def test_read_only_sub_agent_has_the_limits_of_the_lead(self):
         self.shell("deny", ["rm src/a.py"], agent_id="a1", agent_type="Explore")
+
+    def test_input_that_is_not_utf_8(self):
+        for locale in ("en_US.UTF-8", "C"):
+            for tool, command, role, args, want in (("Bash", b"rm src/a.py", None, [], "deny"), ("Bash", b"git push origin main", "worker", [], "deny"), ("Bash", b"ls", None, [], None),
+                                                    ("Bash", b"cat .env", None, ["codex"], "deny"), ("Bash", b"git push origin main", "worker", ["codex"], "deny"), ("Bash", b"ls", None, ["codex"], None),
+                                                    ("bash", b"rm src/a.py", None, ["pi"], "deny"), ("bash", b"cat .env", "worker", ["pi"], "deny"), ("bash", b"ls", None, ["pi"], "allow")):
+                with self.subTest(command, locale=locale, args=args):
+                    event = b'{"tool_name":"%s","tool_input":{"command":"%s # \xff"},"cwd":"%s"}' % (tool.encode(), command, REPO.encode())
+                    self.assertEqual(send(event, role, args, LC_ALL=locale), want)
+
+    def test_cd_applies_only_in_its_own_part(self):
+        self.shell("deny", ["(cd /tmp); rm src/a.py", "(cd /tmp && ls); rm src/a.py", "(cd /tmp && ls)>/tmp/o; rm src/a.py", "cd /tmp | cat; rm src/a.py", "ls | cd /tmp; rm src/a.py", "cd /tmp && ls & rm src/a.py",
+                            "echo $(cd /tmp); rm src/a.py", "echo \"$(cd /tmp)\"; rm src/a.py", "echo `cd /tmp`; rm src/a.py", "sh -c 'cd /tmp && ls'; rm src/a.py", "((cd /tmp); rm src/a.py)", "(cd /tmp; (cd src)); rm src/a.py",
+                            "{ cd /tmp; ls; } | cat; rm src/a.py", "for d in a; do cd /tmp; done | cat; rm src/a.py", "if cd /tmp | cat; then rm src/a.py; fi", "(case x in a) cd /tmp;; esac); rm src/a.py", "(cd /tmp); cd src && rm a.py"])
+        self.shell(None, ["cd /tmp && rm a", "(cd /tmp && rm a)", "{ cd /tmp; }; rm a", "(cd /tmp; (cd /usr); rm a)", "(cd /usr; (cd /tmp && rm a))", "cd /tmp; (cd /usr | cat); rm a", "ls | (cd /tmp && tee a)", "cd /tmp && ls | cat && rm a",
+                          "cd /tmp || exit; rm a", "if cd /tmp; then rm a; fi", "for d in a; do cd /tmp; done; rm a", "case x in a) cd /tmp;; esac; rm a", "cd /tmp\nls | wc\nrm a", "cd /tmp; sh -c 'cd /usr && ls'; rm a", "(cd src); rm docs/a.md"])
+
+    def test_cd_selects_the_branch_for_the_push(self):
+        other = BASE + "/other"
+        subprocess.run(["git", "init", "-q", "-b", "my-branch", other], check=True)
+        self.shell("deny", ["(cd %s); git push origin HEAD" % other, "cd %s | cat; git push" % other, "echo $(cd %s); git push origin HEAD" % other], "worker")
+        self.shell(None, ["cd %s && git push origin HEAD" % other, "(cd %s && git push)" % other, "{ cd %s; }; git push" % other], "worker")
+
+    def test_eval(self):
+        self.shell("deny", ["eval rm src/a.py", "eval 'rm src/a.py'", "eval \"rm\" 'src/a.py'", "eval echo x '>' src/a.py", "eval eval rm src/a.py", "eval cat .env", "eval claude -p x", "eval gh pr merge 1", "eval cd src; rm a.py"])
+        self.shell("ask", ["eval codex exec x", "eval brew list"])
+        self.shell(None, ["eval ls", "eval rm /tmp/a", "eval cd /tmp; rm a", "eval \"$(ssh-agent -s)\"", "eval $X", "eval", "eval echo 'rm src/a.py'"])
+        for extra in WORKERS:
+            self.shell("deny", ["eval git push origin main", "eval 'git push origin main'", "eval claude -p x", "eval cat .env"], **extra)
+            self.shell(None, ["eval rm src/a.py", "eval git push origin x"], **extra)
+
+    def test_lead_downloads_and_archives(self):
+        self.shell("deny", ["curl -o src/a.py URL", "curl -osrc/a.py URL", "curl -sSLo src/a.py URL", "curl URL --output src/a.py", "curl --output=src/a.py URL", "curl -O URL", "curl -sSLO URL", "curl --remote-name URL", "curl --output-dir src -O URL", "curl --output-dir src -o a URL", "curl -o $f URL", "curl -o /tmp/a URL -o src/a.py URL",
+                            "wget URL", "wget -q URL", "wget -O src/a.py URL", "wget -qOsrc/a.py URL", "wget -P src URL", "wget -i list", "tar xf a.tar", "tar -xzf a.tar", "tar xf a.tar -C src", "tar xfC a.tar src", "tar -x --file a.tar --directory=src", "git archive HEAD | tar x", "tar czf a.tgz src", "tar -c -f a.tar src", "tar rf a.tar src",
+                            "unzip a.zip", "unzip -o a.zip -d src", "rsync -a a/ src/", "rsync -a a/ src/ --exclude /tmp/x", "scp host:a src/a.py", "scp -P 22 host:a src/a.py", "awk -i inplace '{print}' src/a.py", "gawk -iinplace '{print}' src/a.py", "gawk --include=inplace -f /tmp/p.awk src/a.py", "cd /tmp && tar xf a.tar -C " + REPO])
+        self.shell(None, ["curl URL", "curl -fsSL URL | sh", "curl -XPOST URL", "curl -H 'A: -o b' URL", "curl -o /dev/null -w '%{http_code}' URL", "curl -o - URL", "curl -o /tmp/x URL", "curl -sSLo /tmp/x URL", "curl --output-dir /tmp -O URL", "cd /tmp && curl -O URL", "cd /tmp && for p in a b; do curl URL/$p -o $p.md; done", "curl -o docs/$p.md URL", "curl -o GUIDE.md URL",
+                          "wget -O - URL", "wget -qO- URL", "wget -O /tmp/x URL", "wget -P /tmp URL", "wget --spider URL", "wget --version", "tar tf a.tar", "tar -tzvf a.tgz", "tar xf a.tar -C /tmp/x", "tar -xzf a.tar -C docs", "tar xfC a.tar /tmp/x", "tar xOf a.tar a", "cd /tmp && tar xf a.tar", "tar czf /tmp/a.tgz src", "tar cf - src | tar xf - -C /tmp/x",
+                          "unzip -l a.zip", "unzip -t a.zip", "unzip -p a.zip a", "unzip -q a.zip -d /tmp/x", "rsync -n a/ src/", "rsync -avn a/ src/", "rsync --dry-run a/ src/", "rsync -a src/ /tmp/x --exclude a", "rsync -a src/ host:b", "scp src/a.py host:b", "scp host:a /tmp/a", "awk '{print}' src/a.py", "awk -i inplace '{print}' docs/a.md"])
+        self.shell(None, ["curl -o src/a.py URL", "tar xf a.tar", "unzip a.zip"], "worker")
+
+    def test_secrets_in_shell_commands(self):
+        for extra in ({},) + WORKERS:
+            self.shell("deny", ["cat .env", "head -n 5 ~/.ssh/id", "grep KEY .env.local", "cp .env /tmp/x", "(cd ~/.ssh && cat id)", "echo \"$(cat .env)\"", "sudo cat .env", "cat .env 'not closed", "x ~/.ssh/id 'not closed"], **extra)
+            self.shell(None, ["cat .env.example", "ls -la .env", "grep .env README.md", "rg '\\.env' src", "git commit -m 'Read .env'", "ssh -i ~/.ssh/id host", "(cd ~/.ssh); cat id"], **extra)
+        self.shell(None, ["cat .env.example 'not closed"], "worker")
+
+    def test_searches(self):
+        os.makedirs(HOME + "/.ssh/sub", exist_ok=True)
+        with open(REPO + "/.env", "w") as f:
+            f.write("KEY=false\n")
+        self.addCleanup(os.unlink, REPO + "/.env")
+        free = ["rg KEY", "rg KEY .", "rg --hidden KEY .", "rg -uuu KEY", "grep -rn KEY .", "grep -rn KEY", "grep -r KEY *", "grep -r KEY src", "grep -r --include='*.py' KEY .", "grep -rn --include='*' KEY .", "rg -g '!.env' KEY", "rg KEY -g '**/*'", "rg -g '*.{ts,tsx}' KEY",
+                "grep -r --exclude=.env KEY .", "grep -r KEY . --exclude .env", "rg '\\.env' .", "rg .env", "rg -e .env .", "rg --sort path .env", "rg KEY ~/code", "grep -r KEY ~", "cd ~ && rg KEY", "rg -g .env.example KEY", "rg --files -g .env", "cat src/a.py | rg KEY",
+                "cd ~/.ssh; ls | rg KEY", "cd ~/.ssh; ls | grep KEY", "cd ~/.ssh; ls | (rg KEY)", "cd ~/.ssh; ls | while read f; do echo $f | rg KEY; done", "(cd ~/.ssh); rg KEY", "cd ~/.ssh; rg KEY <<'E'\nKEY\nE"]
+        stop = ["cat .env", "cat .e*", "grep KEY .env", "rg KEY .env", "rg -e KEY .env", "rg -A 3 KEY .env", "grep -f .env a", "grep -r KEY ~/.ssh", "rg KEY ~/.ssh/sub", "cd ~/.ssh && rg KEY", "cd ~/.ssh/sub && rg -e KEY", "cd ~/.ssh && grep -r KEY", "cd ~/.ssh && grep -d recurse KEY", "cd ~/.ssh && ls | head && rg KEY", "ls | wc; cd ~/.ssh; rg KEY",
+                "rg -g '.env' KEY", "rg -g.env KEY", "rg --glob='.e*' KEY", "rg KEY --glob '**/.env*'", "rg --iglob .ENV KEY", "rg -g '*.{env,ts}' KEY", "rg -g '*.py' -g '*.env' KEY", "grep -r --include='.e*' KEY .", "grep -r --include .env.local KEY ."]
+        for role in (None, "worker"):
+            for tool, args, none in (("Bash", [], None), ("Bash", ["codex"], None), ("bash", ["pi"], "allow")):
+                for want, commands in ((none, free), ("deny", stop)):
+                    for c in commands:
+                        with self.subTest(c, role=role, args=args):
+                            self.assertEqual(run(tool, {"command": c}, role, args), want)
+                for c in ("rg KEY", "grep -r KEY"):
+                    with self.subTest(c + " in ~/.ssh/sub", role=role, args=args):
+                        self.assertEqual(run(tool, {"command": c}, role, args, cwd=HOME + "/.ssh/sub"), "deny")
+
+    def test_lead_harmless_forms(self):
+        self.shell(None, ["rm --help", "cp --version", "mkdir --help 2>&1 | head", "git rm --help", "git stash --help", "git clean -n", "git clean -nd", "git clean -fdn", "git clean --dry-run", "git apply --check a.patch", "git apply --stat a.patch", "git apply --numstat a.patch", "git apply --summary -p1 a.patch"])
+        self.shell("deny", ["rm src/a.py --help", "rm --help src/a.py", "cp a src/a.py --version", "echo x > --help", "git rm src/a.py --help", "git clean -fd", "git clean -fd -en", "git clean -f -- -n", "git apply a.patch", "git apply --stat --apply a.patch", "git apply -- --check", "git merge --abort", "git rebase --abort"])
 
 
 if __name__ == "__main__":

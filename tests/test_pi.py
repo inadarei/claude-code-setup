@@ -111,15 +111,19 @@ class Guard(unittest.TestCase):
                                     "rg KEY ~/.ssh", "sed -n 1p .env", "awk '{print}' .env", "cp .env /tmp/x", "sh -c 'cat .env'", "echo \"$(cat .env)\"", "timeout 5 cat .env", "dd if=.env", "ls && tail .env.local", "while read l; do echo $l; done < .env"])
         self.check("allow", "bash", ["cat .env.example", "ls -la .env", "grep .env README.md", "rg '\\.env' src", "git status", "echo .env", "test -f .env", "ls ~/.ssh", "ssh -i ~/.ssh/id host", "cat < src/a.py"])
         self.check("allow", "bash", ["cp .env.example .env"], ["worker"])
+        self.check("deny", "bash", ["cat .env 'not closed", "x ~/.ssh/id 'not closed"])
+        self.check("allow", "bash", ["echo 'not closed", "cat .env.example 'not closed"], ["worker"])
 
     def test_grep_in_a_folder(self):
         for data in ({"pattern": "x"}, {"pattern": "x", "path": "src"}):
             answer = guard("grep", data)
             self.assertEqual((answer["permissionDecision"], answer["updatedInput"]), ("allow", {"glob": "!{.env,.env.local,.env.production}"}))
         glob = lambda *globs: [{"pattern": "x", "glob": g} for g in globs]
-        self.check("deny", "grep", glob(".env", "*.env", "*", "**/.env*", "*.{env,ts}", "!*.ts", "{a,.env.local}", "**"))
-        self.check("allow", "grep", glob("*.ts", "*.{ts,tsx}", "src/**/*.py", ".env.example"))
-        self.check("deny", "grep", ["~", "/", HOME])
+        self.check("deny", "grep", glob(".env", "*.env", "**/.env*", ".e*", ".ENV", "*.{env,ts}", "{a,.env.local}"))
+        self.check("allow", "grep", glob("*.ts", "*.{ts,tsx}", "src/**/*.py", ".env.example", "*", "**", "**/*", "!dist", "!*.ts"))
+        self.check("allow", "grep", ["~", "/", HOME, "."])
+        self.check("deny", "grep", ["~/.ssh", "keys"])
+        self.check("deny", "grep", ["."], cwd=HOME + "/.ssh")
         self.assertNotIn("updatedInput", guard("grep", {"pattern": "x", "path": "src/a.py"}))
 
     def test_other_tools(self):
