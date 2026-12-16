@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""SessionStart hook for Claude Code: one line for the user if a newer version of claude-code-setup exists (ADR-31).
+"""SessionStart hook for Claude Code and Codex: one line for the user if a newer version of claude-code-setup exists (ADR-31).
 
-The Pi extension gives its own folder for the saved files as the argument (ADR-34).
+The Codex hook (ADR-35) and the Pi extension (ADR-34) give their own folder for the saved files as the argument.
 
 It never updates, and it never fails a session: each error gives no output and exit 0.
 """

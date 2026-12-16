@@ -825,11 +825,56 @@ check 'version' content_is "$H/$VERSIONFILE" 1.1
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
 
-begin 'update check: not for Codex'
-mkdir "$H/.codex"
+CXVERSION=.codex/claude-code-setup/version
+CXCACHE=.codex/claude-code-setup/update-check.json
+TRUST='Select "Trust all and continue"'
+
+begin 'update check: only Codex installed'
+mkdir -p "$H/.codex/claude-code-setup"
+printf '1.0\n' >"$H/$CXVERSION"
+printf 'saved\n' >"$H/$CXCACHE"
 run_notty
-check 'no script' missing "$H/.codex/hooks/update_check.py"
+check 'exit 0' status_is 0
+check 'script' content_is "$H/.codex/hooks/update_check.py" '# new check'
+check 'version' content_is "$H/$CXVERSION" 1.1
+check 'new version: saved result deleted' missing "$H/$CXCACHE"
 check 'no .claude' missing "$H/.claude"
+check 'manual step' out_has "$TRUST"
+printf 'saved\n' >"$H/$CXCACHE"
+run_notty
+check 'same version: saved result stays' content_is "$H/$CXCACHE" saved
+check 'second run: no manual step' [ "$OUT" = "$UPTODATE" ]
+
+begin 'update check: a failure in the Claude Code part does not stop the version of Codex'
+mkdir -p "$H/.claude/claude-code-setup" "$H/.codex/claude-code-setup"
+printf '1.0\n' >"$H/$VERSIONFILE"
+printf '1.0\n' >"$H/$CXVERSION"
+printf '[]\n' >"$H/.claude/settings.json"
+run_notty
+check 'exit 1' status_is 1
+check 'Claude Code: the old version stays' content_is "$H/$VERSIONFILE" 1.0
+check 'Codex: new version' content_is "$H/$CXVERSION" 1.1
+
+begin 'update check: a failure in the Codex part changes only the version of Codex'
+mkdir -p "$H/.claude" "$H/.codex/claude-code-setup" "$H/.codex/rules/claude-code-setup.rules" "$H/.pi/agent"
+printf '1.0\n' >"$H/$CXVERSION"
+run_notty
+check 'exit 1' status_is 1
+check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
+check 'Codex: the old version stays' content_is "$H/$CXVERSION" 1.0
+check 'Pi: new version' content_is "$H/.pi/agent/claude-code-setup/version" 1.1
+
+for part in AGENTS.md hooks/guard.py hooks/update_check.py codex/worker.config.toml VERSION; do
+    begin "update check: $part is not downloaded, so the version of Codex does not change"
+    mkdir -p "$H/.codex/claude-code-setup"
+    printf '1.0\n' >"$H/$CXVERSION"
+    cp -R "$SRC" "$H/bad"
+    rm "$H/bad/$part"
+    URL="file://$H/bad"
+    run_notty
+    check 'exit 1' status_is 1
+    check 'the old version stays' content_is "$H/$CXVERSION" 1.0
+done
 
 begin 'update check: a SessionStart hook of the user stays'
 MINE='{"matcher": "startup", "hooks": [{"type": "command", "command": "mine"}]}'
@@ -1046,7 +1091,70 @@ check 'profile' has_line "$H/.codex/config.toml" 'default_permissions = "lead"'
 check 'no deny entry in a profile (ADR-30)' no_deny "$H/.codex/config.toml" "$H/.codex/worker.config.toml"
 check 'tmp folder' has_line "$H/.codex/config.toml" '"tmp" = "write"'
 check 'hook' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/guard.py codex\""
-check 'manual step' out_has 'enter /hooks'
+check 'update check' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/update_check.py $H/.codex/claude-code-setup\""
+check 'manual step' out_has "$TRUST"
+
+begin 'Codex: a folder with a space'
+CODEX="$H/my codex"
+mkdir "$CODEX"
+run_notty
+check 'hook' has_line "$CODEX/config.toml" "command = \"python3 '$CODEX/hooks/guard.py' codex\""
+check 'update check' has_line "$CODEX/config.toml" "command = \"python3 '$CODEX/hooks/update_check.py' '$CODEX/claude-code-setup'\""
+
+begin 'Codex: an installation from before the update check'
+mkdir "$H/.codex"
+run_notty
+"$PYTHON" -c 'import sys
+text = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(text[:text.index("\n# Added by claude-code-setup: one line")])' "$H/.codex/config.toml"
+cp "$H/.codex/config.toml" "$H/old.toml"
+printf '# old guard\n' >"$H/.codex/hooks/guard.py"
+run_tty y
+check 'exit 0' status_is 0
+check 'summary' out_has '
+~/.codex/config.toml needs one change:
+  - the update check (a new hook)
+All other settings stay. We make a backup first.
+Should I make this change [N/y] '
+# Codex trusts the text and the position of an entry (ADR-35).
+check 'the old text stays, also the entry of the guard' "$PYTHON" -c 'import sys
+old, new = (open(f).read() for f in sys.argv[1:])
+sys.exit(not (new.startswith(old) and new.count("guard.py") == 1 and new.count("[[hooks.PreToolUse]]") == 1))' "$H/old.toml" "$H/.codex/config.toml"
+check 'manual step' out_has "$TRUST"
+printf '# old guard\n' >"$H/.codex/hooks/guard.py"
+run_tty y
+check 'only a new guard.py: replaced' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
+check 'only a new guard.py: no question' out_lacks '[N/y]'
+check 'only a new guard.py: no manual step' out_lacks 'Manual step'
+
+begin 'Codex: no trust step if only a setting changes'
+mkdir "$H/.codex"
+run_notty
+sed 's/^approval_policy.*/approval_policy = "never"/' "$H/.codex/config.toml" >"$H/old.toml"
+cp "$H/old.toml" "$H/.codex/config.toml"
+run_tty y
+check 'changed' has_line "$H/.codex/config.toml" 'approval_policy = "on-request"'
+check 'no manual step' out_lacks 'Manual step'
+check 'start again' out_has 'Start Codex again'
+
+begin 'Codex: a SessionStart hook of the user stays'
+mkdir "$H/.codex"
+cat >"$H/.codex/config.toml" <<'TOML'
+[[hooks.SessionStart]]
+matcher = "startup|resume"
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "mine"
+TOML
+cp "$H/.codex/config.toml" "$H/mine.toml"
+run_tty y
+check 'exit 0' status_is 0
+check 'the entry of the user is first' "$PYTHON" -c 'import sys
+text = open(sys.argv[1]).read()
+sys.exit(not (text.count("[[hooks.SessionStart]]") == 2 and text.index("\"mine\"") < text.index("hooks/update_check.py")))' "$H/.codex/config.toml"
+check 'summary' out_has '  - the update check (a new hook)
+'
 
 begin 'Codex: merge keeps the other settings'
 codex_old
@@ -1059,7 +1167,8 @@ check 'summary' out_has '
   - approvals_reviewer: set to "user"
   - features.network_proxy: set to true
   - the profile lead (limits where the lead can write; network access is on)
-  - the worker hook
+  - the guard hook (secret files, and the limits of a worker)
+  - the update check (a new hook)
   - sandbox_mode: removed (was "workspace-write"), replaced by the profile lead
   - approval_policy: "never" -> "on-request"
   - writable folders: moved to the profile lead
@@ -1142,7 +1251,7 @@ type = "command"
 command = "mine"
 TOML
 run_tty y
-check 'worker hook' out_has '  - the worker hook
+check 'guard hook' out_has '  - the guard hook (secret files, and the limits of a worker)
 '
 check 'no changed value' out_lacks ' -> '
 check 'no removed value' out_lacks 'removed'

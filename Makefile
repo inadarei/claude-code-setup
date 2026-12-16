@@ -6,11 +6,12 @@ help: ## Show this help
 
 lint: ## Check the shell scripts with shellcheck and the Python syntax
 	shellcheck installer.sh scripts/release.sh tests/installer_test.sh
-	python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' hooks/guard.py hooks/update_check.py tests/test_guard.py tests/test_pi.py tests/test_update_check.py tests/test_release.py
+	python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' hooks/guard.py hooks/update_check.py tests/test_guard.py tests/test_codex.py tests/test_pi.py tests/test_update_check.py tests/test_release.py
 
 test: ## Run all tests in temporary folders
 	sh tests/installer_test.sh
 	python3 tests/test_guard.py
+	python3 tests/test_codex.py
 	python3 tests/test_pi.py
 	python3 tests/test_update_check.py
 	python3 tests/test_release.py

@@ -158,11 +158,22 @@ enabled = true
 "*" = "allow"
 """
 HOOK = """
-# Added by claude-code-setup: the limits of a worker. A lead gets no answer.
+# Added by claude-code-setup: the secret files, and the limits of a worker.
+# After a change of this entry, the hook is off until the user trusts it again (ADR-35).
 [[hooks.PreToolUse]]
 matcher = "*"
 
 [[hooks.PreToolUse.hooks]]
+type = "command"
+command = %s
+timeout = 10
+"""
+NOTICE = """
+# Added by claude-code-setup: one line if a newer version exists.
+[[hooks.SessionStart]]
+matcher = "startup|resume"
+
+[[hooks.SessionStart.hooks]]
 type = "command"
 command = %s
 timeout = 10
@@ -289,8 +300,13 @@ def codex(text, guard):
         out.append("\n[features]\nnetwork_proxy = true\n")
     if not has_lead:
         out.append(LEAD % "".join('%s = "write"\n' % json.dumps(r, ensure_ascii=False) for r in roots if r not in {"~/.npm", "~/.cache", "~/.cargo", "~/go/pkg", "~/Library/Caches"}))
-    if not any(path[:1] == ["hooks"] and "guard.py" in (value or "") for _, path, value in items):
-        out.append(HOOK % json.dumps("python3 %s codex" % shlex.quote(guard), ensure_ascii=False))
+    folder = os.path.dirname(os.path.dirname(guard))
+    for entry, script, command in (
+        (HOOK, "guard.py", [guard, "codex"]),
+        (NOTICE, "update_check.py", [folder + "/hooks/update_check.py", folder + "/claude-code-setup"]),
+    ):
+        if not any(path[:1] == ["hooks"] and script in (value or "") for _, path, value in items):
+            out.append(entry % json.dumps("python3 " + shlex.join(command), ensure_ascii=False))
     return "".join(out)
 
 
@@ -345,8 +361,10 @@ def codex_changes(old, new):
     for name, value in added:
         if name.startswith("permissions.lead"):
             line = "the profile lead (limits where the lead can write; network access is on)"
+        elif name.startswith("hooks.SessionStart"):
+            line = "the update check (a new hook)"
         elif name.startswith("hooks."):
-            line = "the worker hook"
+            line = "the guard hook (secret files, and the limits of a worker)"
         elif value is None or name in old_names:
             continue
         else:
@@ -573,7 +591,7 @@ check_default_rules() {
     done
 }
 
-# config.toml is first: the other files have no use without it.
+# install_codex_settings <earlier failures>. config.toml is first: the other files have no use without it.
 install_codex_settings() {
     if ! have_python || ! command -v codex >/dev/null 2>&1; then
         complete=no
@@ -582,16 +600,25 @@ install_codex_settings() {
     fi
     guard="$codex_dir/hooks/guard.py"
     fetch_hook guard.py
+    fetch_hook update_check.py
     fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
     fetch codex/worker.config.toml "$tmp_dir/worker.toml"
-    if [ ! -s "$tmp_dir/guard.py" ] || [ ! -s "$tmp_dir/codex.rules" ] || [ ! -s "$tmp_dir/worker.toml" ]; then
+    if [ ! -s "$tmp_dir/guard.py" ] || [ ! -s "$tmp_dir/update_check.py" ] || [ ! -s "$tmp_dir/codex.rules" ] || [ ! -s "$tmp_dir/worker.toml" ]; then
         add_failed "$codex_dir/config.toml (not changed: a download failed)"
         return 1
     fi
 
+    new_entry=yes # Codex asks for the trust only if we add a hook entry
+    if grep -q 'hooks/guard\.py' "$codex_dir/config.toml" 2>/dev/null &&
+        grep -q 'hooks/update_check\.py' "$codex_dir/config.toml"; then
+        new_entry=no
+    fi
     merge_settings codex "$codex_dir/config.toml" "$guard"
     case $? in
-        0) codex_added=yes ;;
+        0)
+            codex_added=yes
+            codex_trust="$new_entry"
+            ;;
         2) ;;
         *)
             printf '\nThe Codex part is not installed, because %s is not changed. The hook, the rules, and the worker settings need that change. Codex gets only AGENTS.md.\n' \
@@ -601,12 +628,15 @@ install_codex_settings() {
     esac
 
     install_hook "$guard" || add_failed "$guard (missing or damaged)"
+    install_hook "$codex_dir/hooks/update_check.py"
     if [ -d "$codex_dir/rules" ] || mkdir "$codex_dir/rules"; then
         replace_file "$tmp_dir/codex.rules" "$codex_dir/rules/claude-code-setup.rules"
     else
         add_failed "$codex_dir/rules (cannot make the folder)"
     fi
     install_file "$tmp_dir/worker.toml" "$codex_dir/worker.config.toml"
+    # $1: the failures before the Codex part. They have no effect on the version of Codex.
+    [ "$failed" != "$1" ] || save_version "$codex_dir"
     check_default_rules
 }
 
@@ -658,6 +688,7 @@ main() {
     complete=yes # no: a part is not installed, because a command is missing
     hook_added=no
     codex_added=no
+    codex_trust=no
     pi_added=no
 
     if [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
@@ -692,8 +723,9 @@ main() {
         install_claude_settings
     fi
     if [ -d "$codex_dir" ]; then
+        failed_before="$failed"
         install_file "$agents" "$codex_dir/AGENTS.md"
-        install_codex_settings
+        install_codex_settings "$failed_before"
     fi
     if [ -d "$gemini_dir" ]; then
         if [ -d "$gemini_dir/config" ] || [ ! -s "$agents" ] ||
@@ -728,9 +760,12 @@ main() {
         printf 'To remove it: first delete the PreToolUse entry with guard.py from\n%s,\nthen delete %s.\n' \
             "$claude_dir/settings.json" "$claude_dir/hooks/guard.py"
     fi
+    if [ "$codex_trust" = yes ]; then
+        printf '\nManual step for Codex: start codex one time. It shows "Hooks need review". Select "Trust all and continue".\n'
+        printf 'Until then, the new hooks do not run, and a worker stops at this question.\n'
+    fi
     if [ "$codex_added" = yes ]; then
-        printf '\nManual step for Codex: start codex, enter /hooks, and trust the guard.py hook. Until then, a worker does not have the limits of the hook.\n'
-        printf 'Start Codex again to use the new settings. The README tells you how to remove them.\n'
+        printf '\nStart Codex again to use the new settings. The README tells you how to remove them.\n'
     fi
     if [ "$pi_added" = yes ]; then
         printf '\nManual step for Pi: start pi again, or enter /reload in each open session. The README tells you how to remove the extension.\n'

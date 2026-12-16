@@ -8,7 +8,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 |---|---|
 | `AGENTS.md` | The only source of the agent instructions. The installer copies it for each tool. |
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
-| `hooks/update_check.py` | The update check. It runs when a Claude Code or Pi session starts. |
+| `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, or Pi session starts. |
 | `VERSION` | The version of the setup. |
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
@@ -35,8 +35,8 @@ In Pi, `guard.py` does all of these functions, and a failure blocks the tool cal
 | Start of a worker | `guard.py` asks | Command rule with `prompt` |
 | Limits of a worker | `guard.py` refuses | `guard.py` refuses, and the sandbox profile `worker` limits the writes |
 | `sudo` and `brew` | `guard.py` asks (ADR-33) | No rule. The sandbox limits the command. |
-| Secrets | `permissions.deny` rules | None (ADR-30) |
-| Failure of the hook | The tool call is blocked (`onFailure: "block"`) | The tool call continues |
+| Secrets | `permissions.deny` rules | `guard.py` refuses, for the lead and the workers (ADR-35) |
+| Failure of the hook | The tool call is blocked (`onFailure: "block"`) | The tool call continues. But if `guard.py` is missing, each call is blocked (ADR-35). |
 
 ## Decisions
 
@@ -78,7 +78,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **File names:** The hook refuses `AGENTS.md` and `CLAUDE.md` in each letter case and through a link, but not in `docs/` or the temporary folders.
 - **Limits:** There is no sandbox. The hook finds the usual shell commands that change files, but not all of them. If the hook prints nothing or text that is not JSON, Claude Code continues.
 
-### ADR-25: Codex uses its own settings, and the hook only for workers
+### ADR-25: Codex uses its own settings, and the hook only for workers and secrets
 
 - **Date:** 2026-12-14. Checked with Codex 0.177.3.
 - **Context:** Codex hooks cannot ask. Codex has sandbox profiles, and command rules that ask.
@@ -90,7 +90,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Old sandbox settings:** `sandbox_mode` makes Codex ignore `default_permissions`. Thus the installer moves the writable folders into the profile `lead`, and removes `sandbox_mode` and `[sandbox_workspace_write]`.
 - **Installer:** It changes `config.toml` first. If this is not possible, or if the answer is "no", it installs only `AGENTS.md`. Thus there is no incomplete Codex part. Before it writes, `codex features list` must accept the new file in a temporary folder. This uses no model.
 - **Limits:**
-  - The hook does not run until the owner trusts it with `/hooks`. If it fails, Codex continues.
+  - The hook does not run until the owner trusts it. If it fails, Codex continues. If the file `guard.py` is missing, Codex blocks each tool call. See ADR-35.
   - The owner can select "don't ask again" in a prompt. This makes a permanent rule.
   - A wide `allow` rule of the user, for example for `python3`, can defeat our rules. The installer prints a warning if it finds one.
 
@@ -116,14 +116,14 @@ Numbers that are missing here are in "Replaced decisions".
 - **Decision:** List the changes in plain words. The list comes from the real change. For `settings.json`, it names the missing entries, and the removed rules with the reason. For `config.toml`, it names each added, changed, moved, or removed setting, with the old and the new value if they are short.
 - **Result:** If we add an entry to the installer, we must also write its text.
 
-### ADR-30: `deny` rules protect secrets in Claude Code, but not in Codex
+### ADR-30: `deny` rules protect secrets in Claude Code. Codex cannot use them
 
 - **Date:** 2026-12-15
 - **Decision:** The installer adds `Read(...)` rules to `permissions.deny` in `~/.claude/settings.json`. The full list is in [`requirements.md`](requirements.md#secret-files-that-agents-cannot-read). They apply to the lead and the workers.
 - **Syntax:** `Read(~/.ssh/**)` is for a folder in the home folder. `Read(//**/.env)` applies at each depth of the full file system. `Read(.env)` applies only below the folder where the session starts.
 - **No pattern `.env.*`:** A `deny` rule always wins, so this pattern would also block `.env.example`.
 - **Live check (2026-12-15):** In a Claude Code session, the Read tool read a test file `.env` before the installation, and was refused after it. The session did not start again between the two.
-- **Codex:** One `deny` entry in the active profile stops Codex from running an `allow` command outside the sandbox. This comes from the source code of version 0.177.3, not from a live session. `git push` over SSH and `hc` fail in the sandbox, and a worker cannot ask. Thus Codex has no such entry.
+- **Codex:** One `deny` entry in the active profile stops Codex from running an `allow` command outside the sandbox. Live sessions with version 0.177.3 show this for the lead and the worker: with one `deny` entry, `git push` to a local repository and a command with the name `hc` fail with "Operation not permitted". Without the entry, they succeed. Thus Codex has no such entry. There, the hook protects the secrets (ADR-35).
 
 ### ADR-31: A `SessionStart` hook tells the user about a new version
 
@@ -143,7 +143,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Test location:** The script also uses `INSTALLER_REPO_RAW` (ADR-8).
 - **Limit:** If `python3` does not find the TLS certificates of the system, each request fails and there is no line.
 - **Pi:** The extension starts the same script with one argument: the folder that contains `version` and `update-check.json`. Without an argument, the script uses the folder of Claude Code. See ADR-34.
-- **Codex:** Not included. Codex 0.177.3 has a `SessionStart` hook and shows its `systemMessage` as a warning (from the documentation and the source code, not from a live session). The owner of the computer must trust each new hook with `/hooks`.
+- **Codex:** A `SessionStart` hook starts the same script with the folder of Codex as the argument. See ADR-35.
 
 ### ADR-32: `make release` makes a release
 
@@ -194,6 +194,27 @@ Numbers that are missing here are in "Replaced decisions".
 - **Update check:** On `session_start` with the reason `startup` or `resume`, the extension starts `update_check.py` (ADR-31) and shows its `systemMessage` with `ctx.ui.notify`. The handler does not wait for the script, so the start of Pi has no delay. If `PI_OFFLINE` is `1`, the extension does not start the script. Pi sets this value for `--offline`, and also for the values `true` and `yes`. Each error is ignored, also the error that Pi gives if the session is replaced before the answer. This is the opposite of the guard, because a failed check must not stop work.
 - **Saved version:** It is in `claude-code-setup/` in the agent folder. A user can have only Pi, and a failure in the Claude Code part must not change the version of the Pi part. The installer thus compares the list of failures before and after the Pi part.
 - **Limits:** See [`requirements.md`](requirements.md#limits-in-pi).
+
+### ADR-35: In Codex, the hook also protects secrets and shows the update notice
+
+- **Date:** 2026-12-15. All statements are from live sessions with Codex 0.177.3 and a false model, if there is no other note.
+- **Context:** `deny` entries stop `git push` and `hc` (ADR-30). A refusal by a hook does not: allowed commands still run outside the sandbox.
+- **Secrets:** `guard.py codex` refuses a call that reads or changes a secret file. It uses the same list and functions as for Pi. It examines shell commands, the file names in `apply_patch`, and the path in `view_image`. This applies to the lead, to the workers, and to sub-agents. For a command that needs an approval, the refusal comes first, and the owner gets no prompt.
+- **Lead:** The hook gives the lead only this check. All other limits of the lead stay with the sandbox and the command rules.
+- **Not readable:** Codex hooks cannot ask. If the hook cannot read a command, it refuses the command only if the text contains the name of a secret file.
+- **The entry of the guard does not change:** Codex trusts the text and the position of an entry, not the content of the script. Thus an owner who already trusts the hook gets the protection with no manual step.
+- **No `onFailure = "block"`:** Codex supports this field. But a changed entry is not trusted, and then the full hook is off until the owner trusts it again. The effect: if the hook has a defect or needs more than 10 seconds, the tool call continues. If the file `guard.py` is missing, `python3` ends with the status 2, and Codex blocks each tool call.
+- **Update notice:** The installer adds a second entry, for `SessionStart` with the matcher `startup|resume`. It starts `update_check.py` (ADR-31). The entry is the last one in the file, so it does not move an entry of the user.
+- **When the line appears:** Codex runs a `SessionStart` hook with the first message of the user, not when the window opens. The line thus appears below the first message. The check can delay the first answer by a maximum of approximately 2 seconds. The owner accepts this.
+- **Saved version:** It is in `claude-code-setup/` in the Codex folder. The installer compares the list of failures before and after the Codex part, as for Pi.
+- **Trust:** At the next start, Codex shows "Hooks need review". The selection "Trust all and continue" is sufficient for all new entries. A worker that starts before this stops at the same question and does no work. If an entry of the user is put before our entry, our entry needs the trust again.
+- **MCP tools:** The hook does not examine their arguments. Claude Code and Pi also do not do this.
+- **`sudo` and `brew`:** There is no rule. A command rule with `prompt` asks the lead for the plain command, also with a full path or in a compound command. It does not find the command behind `env`, in `sh -c`, or in `$(...)`. For a worker, it is a refusal.
+- **Limits:**
+  - Text that the agent types into an open shell (`write_stdin`) does not reach the hook.
+  - `codex exec` does not show a message if a hook is not trusted. It continues without the hook.
+  - A script, or a command such as `grep -r`, can still read the files.
+- **Tests:** `make test` starts the real Codex, if it is installed, from `tests/test_codex.py`. The owner permitted this with these limits: a temporary `HOME` and `CODEX_HOME`, a false model on 127.0.0.1, no login, and a dead proxy for all other network access. The tests use `--no-daemon`, so that no Codex server continues after them.
 
 ## Replaced decisions
 
