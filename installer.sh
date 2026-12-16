@@ -610,6 +610,26 @@ install_codex_settings() {
     check_default_rules
 }
 
+# remove_old_extension: the first name of the Pi extension. With both files, Pi loads two extensions.
+# Call it only after the new file is good. A file of the user with the old name stays (ADR-34).
+remove_old_extension() {
+    old="$pi_dir/extensions/claude-code-setup.ts"
+    first_line=""
+    [ ! -f "$old" ] || read -r first_line <"$old"
+    case "$first_line" in "// Part of claude-code-setup."*) ;; *) return 0 ;; esac
+    # One file with two names: Pi loads it only once, and the new name can need the old one.
+    # shellcheck disable=SC3013 # sh, bash, dash, and BusyBox have -ef
+    [ ! "$old" -ef "$extension" ] || return 0
+    note="the old name of our Pi extension; the new name is ${extension##*/}"
+    [ ! -L "$old" ] || note="$note; only the link is removed, its target stays"
+    if rm -f "$old"; then
+        removed="$old ($note)"
+        pi_added=yes
+    else
+        add_failed "$old (cannot remove the old Pi extension; Pi loads it and the new one)"
+    fi
+}
+
 # install_pi_extension <earlier failures>. The extension is after the guard: without a good guard.py, it blocks all tools.
 install_pi_extension() {
     if ! have_python; then
@@ -617,21 +637,23 @@ install_pi_extension() {
         printf '\nThe Pi extension is not installed: it needs python3. Pi gets only AGENTS.md.\n'
         return 0
     fi
-    extension="$pi_dir/extensions/claude-code-setup.ts"
+    extension="$pi_dir/extensions/inadarei-claude-code-setup.ts"
     fetch_hook guard.py
-    fetch pi/claude-code-setup.ts "$tmp_dir/claude-code-setup.ts"
+    fetch pi/inadarei-claude-code-setup.ts "$tmp_dir/inadarei-claude-code-setup.ts"
     # An error page is a failed download. Pi does not start with a damaged extension.
-    if ! grep -q 'pi\.on("tool_call"' "$tmp_dir/claude-code-setup.ts" 2>/dev/null; then
-        rm -f "$tmp_dir/claude-code-setup.ts"
+    if ! grep -q 'pi\.on("tool_call"' "$tmp_dir/inadarei-claude-code-setup.ts" 2>/dev/null; then
+        rm -f "$tmp_dir/inadarei-claude-code-setup.ts"
     fi
     fetch_hook update_check.py
     if ! install_hook "$pi_dir/claude-code-setup/guard.py"; then
         add_failed "$extension (not installed: guard.py is missing or damaged)"
     elif [ ! -d "$pi_dir/extensions" ] && ! mkdir "$pi_dir/extensions"; then
         add_failed "$extension (cannot make the folder)"
-    elif ! cmp -s "$tmp_dir/claude-code-setup.ts" "$extension" &&
-        replace_file "$tmp_dir/claude-code-setup.ts" "$extension"; then
+    elif cmp -s "$tmp_dir/inadarei-claude-code-setup.ts" "$extension"; then
+        remove_old_extension
+    elif replace_file "$tmp_dir/inadarei-claude-code-setup.ts" "$extension"; then
         pi_added=yes
+        remove_old_extension
     fi
     install_hook "$pi_dir/claude-code-setup/update_check.py"
     # $1: the failures before the Pi part. They have no effect on the version of Pi.
@@ -659,6 +681,7 @@ main() {
     hook_added=no
     codex_added=no
     pi_added=no
+    removed=""
 
     if [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
         [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ] && [ ! -d "$pi_dir" ]; then
@@ -714,9 +737,10 @@ main() {
     fi
 
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
+    [ -z "$removed" ] || printf '\nRemoved:\n  %s\n' "$removed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
-    if [ "$complete$installed$skipped$failed" = yes ]; then
+    if [ "$complete$installed$removed$skipped$failed" = yes ]; then
         printf 'Everything is up to date.\n'
     fi
     if [ -e "$claude_dir/settings.local.json" ]; then
