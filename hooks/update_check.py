@@ -9,11 +9,11 @@ REPO = "https://raw.githubusercontent.com/inadarei/claude-code-setup/main"
 FOLDER = os.path.expanduser("~/.claude/claude-code-setup")
 CACHE = os.path.join(FOLDER, "update-check.json")  # {"next": time of the next permitted request, "latest": version}
 HOUR = 3600
-DAY = 24 * HOUR
+LIMIT = 3 * HOUR
 
 
 def numbers(text):
-    """"3.10" -> (3, 10). All other text is an error: it is never printed."""
+    """"1.10" -> (1, 10). All other text is an error: it is never printed."""
     if not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}", text):
         raise ValueError("not a version number")
     return tuple(int(n) for n in text.split("."))
@@ -56,7 +56,7 @@ def main():
         installed = f.read().strip()
     numbers(installed)
     cache, now = load(), time.time()
-    if not now < cache["next"] <= now + DAY:  # a time that is too far in the future is an error of the clock
+    if not now < cache["next"] <= now + LIMIT:  # a time that is too far in the future is an error of the clock
         # Save the retry limit first. If this fails, there is no request.
         cache["next"] = now + HOUR
         save(cache)
@@ -65,7 +65,7 @@ def main():
         thread.start()
         thread.join(2)  # the timeout of urllib does not include the name lookup
         if result:
-            cache = {"next": now + DAY, "latest": result[0]}
+            cache = {"next": now + LIMIT, "latest": result[0]}
             save(cache)
     if numbers(cache["latest"]) > numbers(installed):
         print(json.dumps({"systemMessage": "inadarei's Claude Code Setup %s is available (you have %s). Update: curl -fsSL %s/installer.sh | sh" % (cache["latest"], installed, REPO)}))

@@ -27,7 +27,7 @@ chmod +x "$WORK/stub/codex"
 PATH="$WORK/stub:$PATH"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
 printf '# new check\n' >"$SRC/hooks/update_check.py"
-printf '3.1\n' >"$SRC/VERSION"
+printf '1.1\n' >"$SRC/VERSION"
 printf 'new agents\n' >"$SRC/AGENTS.md"
 
 # run.py tty <answers> <command>: run in a new pty. Send one answer per prompt.
@@ -399,7 +399,7 @@ check 'exit 0' status_is 0
 check 'summary' out_has '
 ~/.claude/settings.json needs a few additions:
   - the guard hook
-  - the daily update check
+  - the update check
   - "ask first" rules for sudo and brew
   - "never read" rules for secrets
   - the agent teams setting
@@ -655,7 +655,7 @@ Should I add it [N/y] "
     check 'then complete: up to date' out_has "$UPTODATE"
 }
 one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook'
-one_missing 'del d["hooks"]["SessionStart"]' 'the daily update check'
+one_missing 'del d["hooks"]["SessionStart"]' 'the update check'
 one_missing 'd["permissions"]["ask"].remove("Bash(sudo *)")' '"ask first" rule for sudo'
 one_missing 'd["permissions"]["ask"].remove("Bash(brew *)")' '"ask first" rule for brew'
 one_missing 'del d["permissions"]["ask"]' '"ask first" rules for sudo and brew'
@@ -749,7 +749,7 @@ check 'exit 0' status_is 0
 check 'script' content_is "$H/.claude/hooks/update_check.py" '# new check'
 check 'executable' [ -x "$H/.claude/hooks/update_check.py" ]
 check 'entry' update_entries_are '[U]'
-check 'version' content_is "$H/$VERSIONFILE" 3.1
+check 'version' content_is "$H/$VERSIONFILE" 1.1
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
 
@@ -770,16 +770,16 @@ begin 'update check: an update replaces the script and the version with no quest
 settings_with ''
 mkdir -p "$H/.claude/hooks" "$H/.claude/claude-code-setup" "$H/hard"
 printf '# old\n' >"$H/.claude/hooks/update_check.py"
-printf '3.0\n' >"$H/$VERSIONFILE"
+printf '1.0\n' >"$H/$VERSIONFILE"
 ln "$H/.claude/hooks/update_check.py" "$H/hard/check"
 ln "$H/$VERSIONFILE" "$H/hard/version"
 run_tty 'n,n,n'
 check 'exit 0' status_is 0
 check 'no question' out_lacks '[N/y]'
 check 'script' content_is "$H/.claude/hooks/update_check.py" '# new check'
-check 'version' content_is "$H/$VERSIONFILE" 3.1
+check 'version' content_is "$H/$VERSIONFILE" 1.1
 check 'script: renamed into place' content_is "$H/hard/check" '# old'
-check 'version: renamed into place' content_is "$H/hard/version" 3.0
+check 'version: renamed into place' content_is "$H/hard/version" 1.0
 check 'script: no backup' only_ours "$H/.claude/hooks"
 check 'version: no backup' [ "$(ls -A "$H/.claude/claude-code-setup")" = version ]
 
@@ -787,30 +787,48 @@ begin 'update check: the old notice does not appear after the update'
 cp -R "$SRC" "$H/real"
 cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
 URL="file://$H/real"
-printf '3.0\n' >"$H/real/VERSION"
+printf '1.0\n' >"$H/real/VERSION"
 mkdir "$H/.claude"
 run_notty
-printf '3.1\n' >"$H/real/VERSION"
+printf '1.1\n' >"$H/real/VERSION"
 notice() { OUT=$(env -u AGENT_ROLE -u CLAUDE_CODE_SETUP_NO_UPDATE_CHECK HOME="$H" INSTALLER_REPO_RAW="$URL" "$PYTHON" "$H/.claude/hooks/update_check.py" 2>&1 </dev/null); }
 notice
-check 'before: the line' out_has "inadarei's Claude Code Setup 3.1 is available (you have 3.0)"
+check 'before: the line' out_has "inadarei's Claude Code Setup 1.1 is available (you have 1.0)"
 run_notty
 check 'installed' status_is 0
 notice
 check 'after: no line' [ -z "$OUT" ]
 
-for bad in '' '<html>3.1</html>' '3' '3.1.1' '3.' '.1' '3.1
-3.2'; do
+# The first build had the number 3.0. The first official version is 1.0.
+begin 'update check: 1.0 replaces the saved 3.0 of the first build'
+cp -R "$SRC" "$H/real"
+cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
+printf '1.0\n' >"$H/real/VERSION"
+URL="file://$H/real"
+mkdir -p "$H/.claude/claude-code-setup"
+printf '3.0\n' >"$H/$VERSIONFILE"
+"$PYTHON" -c 'import json, sys, time; json.dump({"next": time.time() + 80000, "latest": "3.0"}, open(sys.argv[1], "w"))' "$H/.claude/claude-code-setup/update-check.json"
+run_notty
+check 'exit 0' status_is 0
+check 'version' content_is "$H/$VERSIONFILE" 1.0
+notice
+check 'no line for 3.0' [ -z "$OUT" ]
+cp "$H/.claude/claude-code-setup/update-check.json" "$H/checked.json"
+run_notty
+check 'same version: the saved result stays' cmp -s "$H/checked.json" "$H/.claude/claude-code-setup/update-check.json"
+
+for bad in '' '<html>1.1</html>' '1' '1.1.1' '1.' '.1' '1.1
+1.2'; do
     begin "update check: the downloaded VERSION is '$bad'"
     mkdir -p "$H/.claude/claude-code-setup"
-    printf '3.0\n' >"$H/$VERSIONFILE"
+    printf '1.0\n' >"$H/$VERSIONFILE"
     cp -R "$SRC" "$H/bad"
     printf '%s' "$bad" >"$H/bad/VERSION"
     URL="file://$H/bad"
     run_notty
     check 'exit 1' status_is 1
     check 'reported' out_has 'no version number downloaded'
-    check 'the old version stays' content_is "$H/$VERSIONFILE" 3.0
+    check 'the old version stays' content_is "$H/$VERSIONFILE" 1.0
     check 'the hook is installed' hook_ok "$H/.claude/settings.json"
 done
 
@@ -826,13 +844,13 @@ check 'no version' missing "$H/$VERSIONFILE"
 for part in hooks/guard.py hooks/update_check.py AGENTS.md; do
     begin "update check: $part is not downloaded, so the version does not change"
     mkdir -p "$H/.claude/claude-code-setup"
-    printf '3.0\n' >"$H/$VERSIONFILE"
+    printf '1.0\n' >"$H/$VERSIONFILE"
     cp -R "$SRC" "$H/bad"
     rm "$H/bad/$part"
     URL="file://$H/bad"
     run_notty
     check 'exit 1' status_is 1
-    check 'the old version stays' content_is "$H/$VERSIONFILE" 3.0
+    check 'the old version stays' content_is "$H/$VERSIONFILE" 1.0
 done
 
 begin 'update check: no entry without the script'
@@ -854,7 +872,7 @@ printf 'default_permissions = "mine"\n' >"$H/.codex/config.toml"
 run_tty 'n,n,n'
 check 'exit 1 from Codex' status_is 1
 check 'CLAUDE.md stays' content_is "$H/.claude/CLAUDE.md" mine
-check 'version' content_is "$H/$VERSIONFILE" 3.1
+check 'version' content_is "$H/$VERSIONFILE" 1.1
 
 begin 'summary: nothing is missing, but the format is different and there is no ask list'
 settings_with 'd["permissions"] = {"allow": ["Bash(sudo *)"], "deny": ["Bash(brew *)"] + d["permissions"]["deny"]}'

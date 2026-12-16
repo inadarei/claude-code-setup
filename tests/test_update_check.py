@@ -39,8 +39,8 @@ class UpdateCheck(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.server.stop.set)
-        self.install("3.0")
-        self.publish("3.1\n")
+        self.install("1.0")
+        self.publish("1.1\n")
 
     def install(self, version):
         with open(os.path.join(self.folder, "version"), "w") as f:
@@ -73,28 +73,28 @@ class UpdateCheck(unittest.TestCase):
         return len(self.server.requests)
 
     def test_compares_the_numbers(self):
-        for installed, latest, newer in (("3.0", "3.1", True), ("3.0", "3.0", False), ("3.1", "3.0", False),
-                                         ("3.9", "3.10", True), ("3.10", "3.9", False), ("3.9", "4.0", True)):
+        for installed, latest, newer in (("1.0", "1.1", True), ("1.0", "1.0", False), ("1.1", "1.0", False),
+                                         ("1.9", "1.10", True), ("1.10", "1.9", False), ("1.9", "2.0", True)):
             with self.subTest(installed=installed, latest=latest):
                 self.install(installed)
                 self.set_cache(0, "0.0")
                 self.publish(latest)
                 self.assertEqual(self.run_hook(), LINE % (latest, installed) if newer else None)
 
-    def test_one_request_in_24_hours_and_a_line_in_each_session(self):
+    def test_one_request_in_3_hours_and_a_line_in_each_session(self):
         before = time.time()
         for _ in range(3):
-            self.assertEqual(self.run_hook(), LINE % ("3.1", "3.0"))
+            self.assertEqual(self.run_hook(), LINE % ("1.1", "1.0"))
         self.assertEqual(self.requests(), 1)
-        self.assertAlmostEqual(self.read_cache()["next"], before + 24 * HOUR, delta=20)
-        self.publish("3.2")
-        self.set_cache(time.time() - 1, "3.1")
-        self.assertEqual(self.run_hook(), LINE % ("3.2", "3.0"))
+        self.assertAlmostEqual(self.read_cache()["next"], before + 3 * HOUR, delta=20)
+        self.publish("1.2")
+        self.set_cache(time.time() - 1, "1.1")
+        self.assertEqual(self.run_hook(), LINE % ("1.2", "1.0"))
         self.assertEqual(self.requests(), 2)
 
     def test_no_line_after_the_update(self):
         self.assertIsNotNone(self.run_hook())
-        self.install("3.1")
+        self.install("1.1")
         self.assertIsNone(self.run_hook())
         self.assertEqual(self.requests(), 1)
 
@@ -112,8 +112,8 @@ class UpdateCheck(unittest.TestCase):
         self.assertAlmostEqual(self.read_cache()["next"], before + HOUR, delta=20)
         self.assertIsNone(self.run_hook())
         self.assertEqual(self.requests(), 0)
-        self.set_cache(0, "3.1")
-        self.assertEqual(self.run_hook(**offline), LINE % ("3.1", "3.0"))  # the saved result stays
+        self.set_cache(0, "1.1")
+        self.assertEqual(self.run_hook(**offline), LINE % ("1.1", "1.0"))  # the saved result stays
 
     def test_404(self):
         self.server.status = 404
@@ -142,11 +142,12 @@ class UpdateCheck(unittest.TestCase):
             with self.subTest(bad):
                 with open(self.cache, "w") as f:
                     f.write(bad)
-                self.assertEqual(self.run_hook(), LINE % ("3.1", "3.0"))
+                self.assertEqual(self.run_hook(), LINE % ("1.1", "1.0"))
 
     def test_a_time_far_in_the_future(self):
-        self.set_cache(time.time() + 1000 * HOUR, "3.0")
-        self.assertEqual(self.run_hook(), LINE % ("3.1", "3.0"))
+        for hours in (1000, 20):  # 20: saved by the first build, which had a limit of 24 hours
+            self.set_cache(time.time() + hours * HOUR, "1.0")
+            self.assertEqual(self.run_hook(), LINE % ("1.1", "1.0"))
 
     def test_no_good_installed_version(self):
         for bad in ("", "x", "3"):
@@ -164,7 +165,7 @@ class UpdateCheck(unittest.TestCase):
         self.assertEqual(self.requests(), 0)
 
     def test_off_switch_and_worker(self):
-        self.set_cache(0, "3.1")
+        self.set_cache(0, "1.1")
         for extra in ({"CLAUDE_CODE_SETUP_NO_UPDATE_CHECK": "1"}, {"AGENT_ROLE": "worker"}):
             self.assertIsNone(self.run_hook(**extra))
         self.assertEqual(self.requests(), 0)

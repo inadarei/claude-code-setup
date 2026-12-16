@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes a release (ADR-32): the commit of VERSION, the tag, the push, and the GitHub release.
-# Usage: make release [VERSION=4.0]
+# Usage: make release [VERSION=2.0]
 
 die() {
     printf 'Error: %s\n' "$*" >&2
@@ -22,13 +22,13 @@ higher() {
 
 tag_exists() { git rev-parse -q --verify "refs/tags/$1" >/dev/null; }
 
-# find_last_release: sets $last (a version) and $last_tag. The tags v1 and v2 are 1.0 and 2.0.
+# find_last_release: sets $last (a version) and $last_tag (empty: no release yet).
+# Only v<number>.<number> is a release. The old tags v1 and v2 are prototypes.
 find_last_release() {
     last=0.0
     last_tag=""
     for t in $(git tag -l 'v[0-9]*'); do
         v=${t#v}
-        case "$v" in *.*) ;; *) v="$v.0" ;; esac
         if valid "$v" && higher "$v" "$last"; then
             last="$v"
             last_tag="$t"
@@ -76,7 +76,7 @@ at_exit() {
 
 main() {
     cd "$(dirname "$0")/.." || exit 1
-    # With "make release VERSION=4.0", make gives the variable also to the make commands below.
+    # With "make release VERSION=2.0", make gives the variable also to the make commands below.
     unset VERSION MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
 
     # 1. The checks. Nothing changes.
@@ -90,7 +90,7 @@ main() {
 
     # 2. The version.
     current=$(cat VERSION)
-    valid "$current" || die "the file VERSION does not contain a version such as 3.0."
+    valid "$current" || die "the file VERSION does not contain a version such as 1.0."
     find_last_release
     if [ "$#" -gt 0 ]; then
         new="$1"
@@ -99,7 +99,7 @@ main() {
     else
         new="$current" # it has no release yet
     fi
-    valid "$new" || die "\"$new\" is not a version such as 3.1."
+    valid "$new" || die "\"$new\" is not a version such as 1.1."
     tag="v$new"
     ! tag_exists "$tag" || die "the tag $tag exists."
     higher "$new" "$last" || die "$new is not higher than the last release ($last)."
@@ -111,10 +111,14 @@ main() {
     fi
 
     # 4. The question.
-    printf '\nLast release: %s\nCurrent VERSION: %s\nNew release: %s\n\nChanges since the last release:\n' \
-        "${last_tag:-none}" "$current" "$new"
-    git --no-pager log --first-parent --format='  %h %s' "${last_tag:+refs/tags/$last_tag..}HEAD"
-    printf '\nAfter the push, all users see the update notice within about one day.\n'
+    printf '\nLast release: %s\nCurrent VERSION: %s\nNew release: %s\n\n' "${last_tag:-none}" "$current" "$new"
+    if [ -z "$last_tag" ]; then
+        printf 'This is the first release. It contains %s commits.\n' "$(git rev-list --count HEAD)"
+    else
+        printf 'Changes since the last release:\n'
+        git --no-pager log --first-parent --format='  %h %s' "refs/tags/$last_tag..HEAD"
+        printf '\nAfter the push, users see the update notice in their next new session, at most about 3 hours later.\n'
+    fi
     (exec 3<>/dev/tty) 2>/dev/null || die "there is no terminal for the question. Nothing is changed."
     exec 3<>/dev/tty
     printf 'Release %s? [N/y] ' "$new" >&3
@@ -139,10 +143,15 @@ main() {
     printf 'Pushed: main and the tag %s.\n' "$tag"
 
     # 6. The GitHub release.
-    set -- gh release create "$tag" --verify-tag --title "$tag" --generate-notes
-    [ -z "$last_tag" ] || set -- "$@" --notes-start-tag "$last_tag"
-    if ! "$@" </dev/null; then
-        printf '\nThe version %s is released and users get the notice, but the GitHub release failed. To complete it, run:\n  %s\n' "$new" "$*" >&2
+    if [ -z "$last_tag" ]; then
+        set -- --notes "First official release."
+    else
+        set -- --generate-notes --notes-start-tag "$last_tag"
+    fi
+    if ! gh release create "$tag" --verify-tag --title "$tag" "$@" </dev/null; then
+        [ -n "$last_tag" ] || set -- "--notes 'First official release.'"
+        printf '\nThe version %s is released and users get the notice, but the GitHub release failed. To complete it, run:\n  %s\n' \
+            "$new" "gh release create $tag --verify-tag --title $tag $*" >&2
         exit 1
     fi
     printf '\nReleased %s: VERSION, the tag %s, and the GitHub release.\n' "$new" "$tag"

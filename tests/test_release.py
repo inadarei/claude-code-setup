@@ -41,8 +41,8 @@ class Release(unittest.TestCase):
         os.mkdir(self.repo + "/scripts")
         shutil.copy(ROOT + "/Makefile", self.repo)
         shutil.copy(ROOT + "/scripts/release.sh", self.repo + "/scripts")
-        self.version("3.0", "v1", "v2")
-        self.version("3.0")
+        self.version("1.0", "v1", "v2", "prototype-1", "prototype-2")  # prototypes, not releases
+        self.version("1.0")
 
     def write(self, name, text, mode=0o644):
         path = os.path.normpath(os.path.join(self.repo, name))
@@ -115,7 +115,8 @@ class Release(unittest.TestCase):
             self.assertEqual(self.git("diff", "--name-only", "HEAD~1", "HEAD"), "VERSION")
         else:
             self.assertEqual(self.git("rev-parse", "HEAD").encode(), self.before.split(b"\n")[0])
-        self.assertEqual(self.gh_calls(), ["release create %s --verify-tag --title %s --generate-notes --notes-start-tag %s" % (tag, tag, last_tag)])
+        notes = "--generate-notes --notes-start-tag " + last_tag if last_tag else "--notes First official release."
+        self.assertEqual(self.gh_calls(), ["release create %s --verify-tag --title %s %s" % (tag, tag, notes)])
 
     def refused(self, why, *args, **options):
         """The release stops, gives the reason, and changes nothing here or on origin."""
@@ -129,43 +130,58 @@ class Release(unittest.TestCase):
 
     def test_first_release_has_no_commit(self):
         self.assertEqual(self.release(), 0, self.out)
-        self.released("3.0", "v2", commit=False)
-        self.assertIn("Last release: v2\nCurrent VERSION: 3.0\nNew release: 3.0\n", self.out)
-        self.assertEqual(self.out.count("Change before"), 1)  # not the commit of v2
+        self.released("1.0", None, commit=False)
+        self.assertIn("Last release: none\nCurrent VERSION: 1.0\nNew release: 1.0\n\nThis is the first release. It contains 2 commits.\n", self.out)
+        self.assertNotIn("Change before", self.out)  # no history
         self.assertLess(self.out.index("STUB LINT"), self.out.index("STUB TESTS"))
-        self.assertLess(self.out.index("STUB TESTS"), self.out.index("Release 3.0? [N/y]"))
+        self.assertLess(self.out.index("STUB TESTS"), self.out.index("Release 1.0? [N/y]"))
 
     def test_next_minor_number(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.assertEqual(self.release(), 0, self.out)
-        self.released("3.1", "v3.0", commit=True)
+        self.released("1.1", "v1.0", commit=True)
 
-    def test_3_9_to_3_10_to_3_11(self):
-        self.version("3.9", "v3.0", "v3.9")
+    def test_1_9_to_1_10_to_1_11(self):
+        self.version("1.9", "v1.0", "v1.9")
         self.assertEqual(self.release(), 0, self.out)
-        self.released("3.10", "v3.9", commit=True)
+        self.released("1.10", "v1.9", commit=True)
         os.unlink(self.gh_log)
         self.assertEqual(self.release(), 0, self.out)
-        self.released("3.11", "v3.10", commit=True)
+        self.released("1.11", "v1.10", commit=True)
 
     def test_given_version(self):
-        self.version("3.0", "v3.0")
-        self.assertEqual(self.release("VERSION=4.0"), 0, self.out)
-        self.released("4.0", "v3.0", commit=True)
+        self.version("1.0", "v1.0")
+        self.assertEqual(self.release("VERSION=2.0"), 0, self.out)
+        self.released("2.0", "v1.0", commit=True)
 
     def test_version_from_the_environment_does_not_count(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.assertEqual(self.release(VERSION="9.0"), 0, self.out)
-        self.released("3.1", "v3.0", commit=True)
+        self.released("1.1", "v1.0", commit=True)
 
     def test_lower_version(self):
-        self.version("3.10", "v3.10")
-        self.refused("3.9 is not higher than the last release (3.10)", "VERSION=3.9")
-        self.refused("the tag v3.10 exists", "VERSION=3.10")
+        self.version("1.10", "v1.10")
+        self.refused("1.9 is not higher than the last release (1.10)", "VERSION=1.9")
+        self.refused("the tag v1.10 exists", "VERSION=1.10")
 
     def test_lower_than_the_version_without_a_release(self):
-        self.refused("2.5 is lower than the current VERSION (3.0)", "VERSION=2.5")
-        self.refused("2.0 is not higher than the last release (2.0)", "VERSION=2.0")
+        self.refused("0.9 is lower than the current VERSION (1.0)", "VERSION=0.9")
+
+    def test_the_old_tags_are_not_releases_and_stay(self):
+        old = {t: self.git("rev-parse", "refs/tags/" + t) for t in ("v1", "v2", "prototype-1", "prototype-2")}
+        for version, last_tag in (("1.0", None), ("1.1", "v1.0"), ("2.0", "v1.1")):
+            self.assertEqual(self.release(*(["VERSION=2.0"] if version == "2.0" else [])), 0, self.out)
+            self.released(version, last_tag, commit=version != "1.0")
+            self.assertEqual("at most about 3 hours later" in self.out, version != "1.0")
+            os.unlink(self.gh_log)
+        for where in (self.repo, self.origin):
+            self.assertEqual({t: self.git("rev-parse", "refs/tags/" + t, cwd=where) for t in old}, old)
+
+    def test_an_old_tag_that_is_only_local_is_not_pushed(self):
+        self.git("push", "-q", "origin", ":refs/tags/v1", ":refs/tags/v2")
+        self.assertEqual(self.release(), 0, self.out)
+        self.released("1.0", None, commit=False)
+        self.assertEqual(self.git("tag", cwd=self.origin).split(), ["prototype-1", "prototype-2", "v1.0"])
 
     def test_bad_version(self):
         for bad in ("", "4", "4.0.0", "v4.0", "4.", ".4", "4.01", "4.x", "-4.0", "4.0 5.0", "x;touch bad"):
@@ -205,11 +221,11 @@ class Release(unittest.TestCase):
         self.assertEqual(state(self.repo), self.before)
 
     def test_the_tag_is_only_on_origin(self):
-        self.git("tag", "v4.0")
-        self.git("push", "-q", "origin", "v4.0")
-        self.git("tag", "-d", "v4.0")
-        self.assertNotEqual(self.release("VERSION=4.0"), 0)
-        self.assertIn("the tag v4.0 exists", self.out)
+        self.git("tag", "v2.0")
+        self.git("push", "-q", "origin", "v2.0")
+        self.git("tag", "-d", "v2.0")
+        self.assertNotEqual(self.release("VERSION=2.0"), 0)
+        self.assertIn("the tag v2.0 exists", self.out)
         self.assertNotIn("[N/y]", self.out)
 
     def test_gh_is_not_logged_in_or_not_there(self):
@@ -223,7 +239,7 @@ class Release(unittest.TestCase):
 
     def test_failed_lint_or_tests(self):
         self.write("tests/installer_test.sh", "exit 1\n")
-        self.version("3.0")
+        self.version("1.0")
         self.refused("make lint or make test failed")
         self.assertNotIn("[N/y]", self.out)
         self.write("../bin/shellcheck", "#!/bin/sh\nexit 1\n", 0o755)
@@ -234,7 +250,7 @@ class Release(unittest.TestCase):
         for answer in ("", "n", "x", "YES"):
             with self.subTest(answer):
                 self.refused("stopped. Nothing is changed", answer=answer)
-                self.assertIn("Release 3.0? [N/y]", self.out)
+                self.assertIn("Release 1.0? [N/y]", self.out)
 
     def test_no_terminal(self):
         self.refused("no terminal", answer=None)
@@ -251,13 +267,13 @@ class Release(unittest.TestCase):
     def test_failed_push_is_undone(self):
         self.reject_push()
         self.refused("the push failed")  # the first release: only a tag
-        self.version_without_hook("3.0", "v3.0")
+        self.version_without_hook("1.0", "v1.0")
         self.refused("the push failed")  # a commit and a tag
         self.assertIn("The local commit and the tag are removed", self.out)
         os.unlink(self.origin + "/hooks/pre-receive")
         os.unlink(self.gh_log)
         self.assertEqual(self.release(), 0, self.out)
-        self.released("3.1", "v3.0", commit=True)
+        self.released("1.1", "v1.0", commit=True)
 
     def version_without_hook(self, *args):
         os.unlink(self.origin + "/hooks/pre-receive")
@@ -265,12 +281,12 @@ class Release(unittest.TestCase):
         self.reject_push()
 
     def test_push_is_atomic(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.write("../origin.git/hooks/update", '#!/bin/sh\n[ "$1" = refs/heads/main ]\n', 0o755)  # origin refuses only the tag
         self.refused("the push failed")
 
     def test_undo_keeps_other_work(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         repo = self.repo
         # During the push, the user changes one file and stages a second file.
         self.write(".git/hooks/pre-push", "#!/bin/sh\necho mine >installer.sh\necho mine >new\ngit add new\nexit 1\n", 0o755)
@@ -279,18 +295,18 @@ class Release(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "M installer.sh\nA  new")
         self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/main"))
         with open(repo + "/VERSION") as f:
-            self.assertEqual(f.read(), "3.0\n")
-        self.assertEqual(self.git("tag", "-l", "v3.1"), "")
+            self.assertEqual(f.read(), "1.0\n")
+        self.assertEqual(self.git("tag", "-l", "v1.1"), "")
 
     def test_undo_keeps_a_later_commit(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.write(".git/hooks/pre-push", "#!/bin/sh\ngit commit -q --allow-empty -m mine\nexit 1\n", 0o755)
         self.assertNotEqual(self.release(), 0)
         self.assertIn("the undo is not complete", self.out)
-        self.assertEqual(self.git("log", "-2", "--format=%s"), "mine\nRelease 3.1")
+        self.assertEqual(self.git("log", "-2", "--format=%s"), "mine\nRelease 1.1")
 
     def test_failed_commit_or_tag_is_undone(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.write(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n", 0o755)
         self.refused("cannot commit")
         os.unlink(self.repo + "/.git/hooks/pre-commit")
@@ -299,29 +315,34 @@ class Release(unittest.TestCase):
         self.refused("cannot make the tag")
 
     def test_interrupted_push_is_undone(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.write(".git/hooks/pre-push", "#!/bin/sh\nkill -TERM $(cat ../pid)\nexit 1\n", 0o755)
         self.write("../bin/git", '#!/bin/sh\n[ "$1" = push ] && echo $PPID >"$HOME/pid"\nexec %s "$@"\n' % shutil.which("git"), 0o755)
         self.refused("The local commit and the tag are removed")
         self.assertNotIn("the push failed", self.out)
 
     def test_a_push_with_a_lost_answer_is_successful(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.write("../bin/git", '#!/bin/sh\n%s "$@" || exit\n[ "$1" != push ]\n' % shutil.which("git"), 0o755)
         self.assertEqual(self.release(), 0, self.out)
-        self.released("3.1", "v3.0", commit=True)
+        self.released("1.1", "v1.0", commit=True)
 
     def test_failed_github_release(self):
-        self.version("3.0", "v3.0")
+        self.version("1.0", "v1.0")
         self.assertNotEqual(self.release(GH_RELEASE="1"), 0)
-        self.released("3.1", "v3.0", commit=True)
-        self.assertIn("the GitHub release failed. To complete it, run:\n  gh release create v3.1 --verify-tag --title v3.1 --generate-notes --notes-start-tag v3.0\n", self.out)
+        self.released("1.1", "v1.0", commit=True)
+        self.assertIn("the GitHub release failed. To complete it, run:\n  gh release create v1.1 --verify-tag --title v1.1 --generate-notes --notes-start-tag v1.0\n", self.out)
+
+    def test_failed_first_github_release(self):
+        self.assertNotEqual(self.release(GH_RELEASE="1"), 0)
+        self.released("1.0", None, commit=False)
+        self.assertIn("To complete it, run:\n  gh release create v1.0 --verify-tag --title v1.0 --notes 'First official release.'\n", self.out)
 
 
 if __name__ == "__main__":
-    tags = lambda: subprocess.run(["git", "tag"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    tags = lambda: subprocess.run(["git", "tag", "-l", "v*.*"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     real = tags()
     result = unittest.main(exit=False).result
     if tags() != real:
-        sys.exit("Error: this repository has a new tag.")  # each release makes a tag
+        sys.exit("Error: this repository has a new release tag.")  # each release makes a tag
     sys.exit(not result.wasSuccessful())

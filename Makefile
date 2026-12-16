@@ -15,5 +15,5 @@ test: ## Run all tests in temporary folders
 	python3 tests/test_release.py
 
 # A VERSION from the environment does not count.
-release: ## Make a release: 3.0 -> 3.1, or VERSION=4.0 to select the number
+release: ## Make a release: 1.0 -> 1.1, or VERSION=2.0 to select the number
 	@sh scripts/release.sh $(if $(filter command,$(origin VERSION)),'$(VERSION)')
