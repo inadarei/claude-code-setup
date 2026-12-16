@@ -155,11 +155,11 @@ class Live(unittest.TestCase):
         self.assertFalse([k for k in env if k.endswith("_KEY")] or os.path.exists(self.codex + "/auth.json"))
         return [shutil.which("codex")] + args, env
 
-    def run_exec(self, calls, role=None, model="gpt-5.5", trust=True):
+    def run_exec(self, calls, role=None, model="gpt-5.5", trust=True, profile=True, cwd=REPO):
         """Give the calls as the model. Return the results of the calls, and the output for the user."""
         self.server.calls[:], self.server.requests[:] = calls, []
-        command, env = self.start(["exec", "-m", model] + (["--dangerously-bypass-hook-trust"] if trust else []) + (["-p", "worker"] if role else []) + ["go"], role)
-        r = subprocess.run(command, cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        command, env = self.start(["exec", "-m", model] + (["--dangerously-bypass-hook-trust"] if trust else []) + (["-p", "worker"] if role and profile else []) + ["go"], role)
+        r = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout.decode())
         results = [json.dumps(i["output"]) for i in self.server.requests[-1]["input"] if i.get("type", "").endswith("_output")]
         self.assertEqual(len(results), len(calls), r.stdout.decode())
@@ -196,6 +196,56 @@ class Live(unittest.TestCase):
         self.assertEqual(self.server.gets.count("/VERSION"), 1)
         self.run_exec([])  # the saved result
         self.assertEqual(self.server.gets.count("/VERSION"), 1)
+
+    def project(self):
+        """Install into the project REPO, and remove it after the test."""
+        r = subprocess.run(["sh", ROOT + "/installer.sh", "--project"], cwd=REPO, env=self.environment(INSTALLER_REPO_RAW="file://" + ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self.assertEqual(r.returncode, 0, r.stdout.decode())
+        self.addCleanup(subprocess.run, "rm -rf .codex .pi .claude AGENTS.md .gitignore", shell=True, cwd=REPO, check=True)
+
+    def without_our_settings(self):
+        """A teammate without the installation in the home folder: only the false model and the trust stay."""
+        with open(self.codex + "/config.toml", encoding="utf-8") as f:
+            text = f.read()
+        write(self.codex + "/config.toml", 'model_provider = "false"\ncheck_for_update_on_startup = false\n' + text[text.index("[analytics]"):])
+        for name in ("hooks", "rules"):
+            shutil.rmtree(self.codex + "/" + name)
+        for name in ("AGENTS.md", "worker.config.toml"):
+            os.unlink(self.codex + "/" + name)
+
+    def test_project_only(self):
+        self.without_our_settings()
+        self.assertIn(SECRET, self.run_exec([self.shell("cat .env")])[0][0])  # before the installation
+        self.project()
+        os.makedirs(REPO + "/a", exist_ok=True)
+        for cwd in (REPO, REPO + "/a"):
+            results, _ = self.run_exec([self.shell("cat %s/.env" % REPO), self.shell("cat %s/a.txt" % REPO)], cwd=cwd)
+            self.assertIn("secret file", results[0])
+            self.assertIn("HELLO", results[1])
+        self.assertIn("inadarei-claude-code-setup: start", json.dumps(self.server.requests))
+        results, _ = self.run_exec([self.shell("git push origin main"), self.shell("cat .env")], "worker", profile=False)
+        self.assertIn("cannot push to main", results[0])
+        self.assertIn("secret file", results[1])
+        # Codex starts with -p worker also without the file worker.config.toml. The limits of the hook operate.
+        results, _ = self.run_exec([self.shell("git push origin main"), self.shell("touch w"), self.shell("git commit --allow-empty -m by-a-worker")], "worker")
+        self.assertIn("cannot push to main", results[0])
+        self.assertTrue(os.path.exists(REPO + "/w"))
+        os.unlink(REPO + "/w")
+        self.assertNotIn("by-a-worker", subprocess.run(["git", "log", "--format=%s"], cwd=REPO, stdout=subprocess.PIPE, check=True).stdout.decode())  # a limit in the documentation
+
+    def test_project_and_home_folder(self):
+        self.project()
+        results, _ = self.run_exec([self.shell("cat .env"), self.shell("cat a.txt"), self.shell("git push origin HEAD:both")])
+        self.assertIn("secret file", results[0])
+        self.assertIn("HELLO", results[1])
+        subprocess.run(["git", "-C", self.origin, "rev-parse", "-q", "--verify", "both"], check=True, stdout=subprocess.DEVNULL)
+        results, _ = self.run_exec([self.shell("git push origin main"), self.shell("touch .claude/by-a-worker")], "worker")
+        self.assertIn("cannot push to main", results[0])
+        self.assertTrue(os.path.exists(REPO + "/.claude/by-a-worker"))
+        # The reason why a project gets no lead profile: it is stronger than -p worker.
+        write(REPO + "/.codex/config.toml", 'default_permissions = "lead"\n')
+        self.run_exec([self.shell("touch .claude/by-a-limited-worker")], "worker")
+        self.assertFalse(os.path.exists(REPO + "/.claude/by-a-limited-worker"))
 
     def test_trust_and_the_notice(self):
         calls = [self.shell("cat .env")]

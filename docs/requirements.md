@@ -190,6 +190,62 @@ The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `per
 
 The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
 
+## Installation into a project
+
+`installer.sh --project` adds the setup to the Git repository of the current folder. The user examines and commits the files. Each person who clones the repository then gets the instructions and the guard.
+
+| File in the project | Contents | What the installer does |
+|---|---|---|
+| `AGENTS.md` | Our instructions in one block. In a new file, also the section "About this project". | Asks, then changes only our block |
+| `CLAUDE.md` or `.claude/CLAUDE.md` | An import of `AGENTS.md` | Only if the file exists and does not load `AGENTS.md`: asks, then adds one line |
+| `.claude/settings.json` | The guard hook and the "never read" rules | Asks, then adds only our entries |
+| `.claude/hooks/guard.py` | The guard | Replaces |
+| `.codex/hooks.json` | The guard hook | Asks, then adds only our entry |
+| `.codex/hooks/guard.py` | The guard | Replaces |
+| `.codex/rules/claude-code-setup.rules` | Our command rules that ask or forbid | Replaces |
+| `.pi/extensions/inadarei-claude-code-setup.ts` | The extension | Replaces |
+| `.pi/claude-code-setup/guard.py` | The guard | Replaces |
+| `.gitignore` | The line `.claude/worktrees/` | Only if Git does not ignore this folder: asks, then adds the line |
+
+The installer asks only if the file exists.
+
+| ID | Requirement |
+|---|---|
+| P1 | The destination is the top folder of the Git repository, also from a subfolder or a linked worktree. If there is no repository, or if the top folder is the home folder, the installer stops and changes nothing. |
+| P2 | The installer changes nothing in the home folder, and it never commits. |
+| P3 | An unknown option stops the installer with a short usage text. |
+| P4 | The installer never changes the text of the project in `AGENTS.md`. If our markers are damaged, it changes nothing in this file and reports it. |
+| P5 | The section "About this project" contains only facts that the installer can find with certainty: the test command from a target `test` in the `Makefile`, or from the script `test` in `package.json`. |
+| P6 | If `CLAUDE.local.md` or a `CLAUDE.md` in a folder above stops Claude Code from reading `AGENTS.md`, the installer shows a warning. The same applies to `AGENTS.override.md` for Codex and Pi. |
+| P7 | If a download fails, if `python3` is missing, or if a destination leads out of the project, the installer changes nothing. |
+| P8 | A backup is in the Git folder, in `claude-code-setup-backups/`. Git cannot commit it. |
+| P9 | If Git ignores one of the new files, the installer shows a warning, because the team does not get this file. |
+| P10 | At the end, the installer lists the files, the steps that each teammate does one time, and the next step: examine the changes and commit them. A second run prints "Everything is up to date." The same command updates the project. |
+| P11 | The installer does not add the agent teams variable or the update check, and it never changes `.claude/settings.local.json`. |
+| P12 | If a user also has the installation in the home folder, there is only one question for each call, and the stricter answer wins. |
+
+### What operates from a project
+
+| Function | Claude Code | Codex | Pi | Antigravity, Grok |
+|---|---|---|---|---|
+| Instructions | Yes | Yes | Yes | Yes |
+| The lead cannot change code | Yes | **No** | Yes | No |
+| The owner approves the start of a worker | Yes | Yes, for a direct command | Yes | No |
+| Limits of a worker | Yes | Yes, but the sandbox is the one of the user (see below) | Yes | No |
+| Agents do not read secrets | Yes | Yes | Yes | No |
+| The user must trust first | The folder | The project and the hook | The project | - |
+| Also from a subfolder | **No**, only the instructions | Yes | **No**, only the instructions | Yes |
+
+### Limits of a project installation
+
+- **Start folder:** Start Claude Code and Pi in the top folder of the repository. In a subfolder, they read the instructions, but not the guard.
+- **Trust:** Without the trust, Codex and Pi do not load the guard. `pi -p` and `codex exec` do not ask for the trust. Claude Code asks in a terminal session, and `claude -p` runs the hooks without a question.
+- **Codex:** There are no sandbox profiles in a project. The lead can thus change code. A worker uses the Codex settings of the user. With the default settings, it can write code, but `git commit` needs an approval, and it fails in `codex exec`. For the full function, the teammate also installs the setup into the home folder.
+- **`python3`:** Each teammate needs it. Without it, Claude Code and Pi block each tool call.
+- **Worktrees:** A worktree or a branch from before the installation does not have the files. In Codex, the missing script then blocks each tool call.
+- **CI and cloud sessions:** A session without `AGENT_ROLE=worker` is a lead, and cannot change code. If a CI job or a cloud session must write code, set the environment variable `AGENT_ROLE=worker` for it. It then has the limits of a worker, for example no push to `main`. In print mode, Pi also needs `--approve` to load the files of the project.
+- **The two installations together:** See ADR-36. The instructions are loaded two times: approximately 1,900 more tokens in each session.
+
 ## Releases
 
 The owner makes a release with `make release`, but only for a change that users must know about. The push of the new `VERSION` starts the notices: users who have the update check see the line in their next new session, at most about 3 hours after the push. GitHub can also send the old file for about 5 minutes.
@@ -231,6 +287,7 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The first official version is 1.0. All earlier states are prototypes. |
 | 2026-12-15 | Claude Code and Pi ask the owner only if a command really runs `sudo` or `brew`, not if the words are text. |
 | 2026-12-15 | The Pi extension has the name `inadarei-claude-code-setup.ts`, because Pi shows this name to the user. |
+| 2026-12-15 | The setup can be installed into one project with `--project`. There is no agent command and no skill for it. |
 | 2026-12-15 | Pi also shows the update notice, with its own saved version. |
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |
 | 2026-12-15 | Codex also protects the secrets and shows the update notice, both with hooks. The line can appear with the first message. |

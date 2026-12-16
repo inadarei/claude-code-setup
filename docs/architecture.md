@@ -219,6 +219,31 @@ Numbers that are missing here are in "Replaced decisions".
   - A script, or a command such as `grep -r`, can still read the files.
 - **Tests:** `make test` starts the real Codex, if it is installed, from `tests/test_codex.py`. The owner permitted this with these limits: a temporary `HOME` and `CODEX_HOME`, a false model on 127.0.0.1, no login, and a dead proxy for all other network access. The tests use `--no-daemon`, so that no Codex server continues after them.
 
+### ADR-36: `--project` installs the setup into one Git repository
+
+- **Date:** 2026-12-15. The facts about Claude Code, Codex, Antigravity, and Grok are from the vendor documentation of this date. The text says which facts are from live sessions.
+- **Context:** A team wants the same instructions and the same guard for each person who clones the repository, without an installation in each home folder.
+- **Decision:** `installer.sh --project` adds the files to the top folder of the Git repository. It never commits and never changes the home folder. Without the option, the installer operates as before.
+- **All downloads first:** If one download fails or is damaged, the project installation changes nothing.
+- **Files that lead out of the project:** If a destination is a symbolic link to a place outside the repository, the installer stops and changes nothing. If not, it could change the home folder.
+- **`AGENTS.md`:** Our text is in one block between the lines `<!-- inadarei-claude-code-setup: start -->` and `<!-- inadarei-claude-code-setup: end -->`. The installer changes only this block. If the markers are not one correct pair, it changes nothing in the file and reports it.
+- **`CLAUDE.md`:** Claude Code reads `AGENTS.md` only if there is no `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md` in the folder or above it. If the project has one of the first two, the installer offers to add an import of `AGENTS.md`. For the other cases, it only shows a warning, because those files do not belong to the team.
+- **Backups:** They are in `claude-code-setup-backups/` in the Git folder (`.git`). Git never commits this folder, so no rule about the state of the file is necessary.
+- **Claude Code:** `.claude/settings.json` gets the guard hook and the `deny` rules. The command uses `${CLAUDE_PROJECT_DIR}`. This is the folder where the session starts. Claude Code reads the project file only from this same folder. Thus a session that starts in a subfolder does not have the guard of the project.
+- **Pi:** The project gets the extension and its own `guard.py` in `.pi/`. Pi reads `.pi/` only in the folder where it starts, and only after the user trusts the project. The installer writes `PROJECT = true` into the extension. Thus the extension knows its `guard.py` without its own location (ADR-34). This copy does not do the update check.
+- **Codex, hook:** `.codex/hooks.json` contains the guard hook. The command finds the script from the top folder of the Git repository, as the vendor documentation recommends. Each user must trust the project and the hook. After an update of `guard.py`, no new trust is necessary.
+- **Codex, command rules:** The project gets only our rules with `prompt` and `forbidden`. A rule with `allow` runs a command outside the sandbox. In the home folder, the profile `lead` limits what the agent can write. In a project without this profile, an agent could write a Git hook of the repository and then start it outside the sandbox with `git commit`.
+- **Codex, no lead profile:** The values of a project have a higher priority than the file of `-p worker`. A project with `default_permissions = "lead"` would thus also limit each worker, and a worker could not write code. Codex also reads `worker.config.toml` only from the home folder. Thus a project cannot give the limits of the lead or the worker profile. We do not build a workaround. Without the installation in the home folder, `codex -p worker` starts with no error and uses the Codex settings of the user. With the default settings, the worker can write in the project and the hook limits it, but the sandbox stops `git commit`, and Codex asks for an approval. `codex exec` cannot ask, so there the commit fails (live session).
+- **Antigravity and Grok:** They read `AGENTS.md` from the project. There is no enforcement.
+- **Two copies of the guard:** A user can also have the installation in the home folder. Then the two guards examine each call, and the stricter answer wins. No copy switches the other one off, because one of them can be older.
+  - *Claude Code:* It combines the answers of all hooks into one decision: "deny" is stronger than "ask", and "ask" is stronger than "allow". There is thus one question. This is from the documentation, not from a live session.
+  - *Codex:* The hook never asks. Two refusals are one refusal (live session).
+  - *Pi:* Each extension would ask. The two copies thus share a list of the calls that the owner approved, and the second copy does not ask again (live session). The second copy also accepts the glob that the first copy adds for `grep`.
+  - A copy in the home folder from version 1.1 or earlier does not know this list. Until it is updated, Pi can ask two times and can refuse a `grep` search in a folder.
+- **Instructions two times:** A user with both installations gets our text two times in each session. It has approximately 7,400 characters, thus approximately 1,900 more tokens (4 characters for each token). We accept this in this version.
+- **No update notice:** The project does not have `update_check.py`. The team updates with the same command.
+- **Alternatives:** One `guard.py` for all tools in the project would be possible. Three copies have no connection between the tools, so a team can delete the folder of a tool that it does not use.
+
 ## Replaced decisions
 
 Do not use these solutions again without a new reason. The full text is in the Git history of `docs/`.

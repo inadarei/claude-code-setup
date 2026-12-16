@@ -385,9 +385,9 @@ def decide_pi(event):
     if tool == "grep" and os.path.isdir(path):  # it also reads hidden files
         if any(os.path.exists(s) and f.startswith(os.path.join(p, "")) for s in SECRET_PATHS for f in (s, os.path.realpath(s)) for p in (path, os.path.realpath(path))):
             return "deny", "This folder contains secret files. Search in a smaller folder"
-        given = data.get("glob")
-        if not given:
-            return "allow", "", {"glob": "!{%s}" % ",".join(SECRET_NAMES)}
+        given, ours = data.get("glob"), "!{%s}" % ",".join(SECRET_NAMES)
+        if given in (None, "", ours):  # ours: a second copy of the guard already added it (ADR-36)
+            return "allow", "", {"glob": ours}
         if given.startswith("!") or any(fnmatch.fnmatch(n, p.split("/")[-1]) for n in SECRET_NAMES for p in braces(given)):
             return "deny", "This glob can match a .env file. Use a smaller glob, or no glob"
 

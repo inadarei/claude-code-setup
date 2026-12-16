@@ -1634,6 +1634,367 @@ run_notty
 check 'warning' out_has 'ignores our AGENTS.md'
 check 'not changed' content_is "$H/.pi/agent/AGENTS.override.md" mine
 
+# project <description>: a new case with an empty Git repository in $P. The name has a space.
+project() {
+    begin "project: $1"
+    P="$WORK/project$case_no/my project"
+    mkdir -p "$P/sub folder"
+    git init -q -b main "$P"
+}
+# in_project <answers or notty> [folder]: run the installer with --project.
+in_project() {
+    back=$(pwd)
+    cd "${2:-$P}" || exit 1
+    case "$1" in
+        notty) run notty "$TEST_SH" "$ROOT/installer.sh" --project ;;
+        *) run tty "$1" "$TEST_SH" "$ROOT/installer.sh" --project ;;
+    esac
+    cd "$back" || exit 1
+}
+BLOCKSTART='<!-- inadarei-claude-code-setup: start -->'
+BLOCKEND='<!-- inadarei-claude-code-setup: end -->'
+BLOCK="$BLOCKSTART
+new agents
+$BLOCKEND"
+PFILES='.claude/hooks/guard.py .claude/settings.json .codex/hooks.json .codex/hooks/guard.py .codex/rules/claude-code-setup.rules .pi/claude-code-setup/guard.py .pi/extensions/inadarei-claude-code-setup.ts'
+project_is_empty() { [ -z "$(git -C "$P" status --porcelain --ignored)" ]; }
+# up_to_date: a second run changes nothing and asks nothing.
+up_to_date() {
+    git -C "$P" add -A -f
+    in_project 'y,y,y,y,y,y'
+    check 'second run: exit 0' status_is 0
+    check 'second run: the line' out_has "$UPTODATE"
+    check 'second run: no question' out_lacks '[N/y]'
+    check 'second run: no change' git -C "$P" diff --quiet
+}
+backups() { [ "$(find "$P/.git" -path '*claude-code-setup-backups/*' -type f | grep -c .)" -eq "$1" ]; }
+project_settings_ok() {
+    "$PYTHON" - "$P" <<'PY'
+import json, os, sys
+claude, codex = (json.load(open(os.path.join(sys.argv[1], f))) for f in (".claude/settings.json", ".codex/hooks.json"))
+entry = {"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
+         "hooks": [{"type": "command", "command": 'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}]}
+assert claude == {"hooks": {"PreToolUse": [entry]}, "permissions": {"deny": json.loads(os.environ["SECRETS"])}}, claude
+assert codex == {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/guard.py" codex', "timeout": 10}]}]}}, codex
+PY
+}
+
+project 'new, from a subfolder'
+mkdir "$H/.claude" "$H/.codex"
+printf 'mine\n' >"$H/.claude/CLAUDE.md"
+in_project notty "$P/sub folder"
+check 'exit 0' status_is 0
+check 'AGENTS.md' content_is "$P/AGENTS.md" "# AGENTS.md
+
+## About this project
+
+Write here what the project does, its structure, and its commands.
+
+$BLOCK"
+for f in $PFILES; do
+    check "$f" [ -s "$P/$f" ]
+    check "$f: listed" out_has "  $f"
+done
+check 'settings' project_settings_ok
+check 'guard.py' content_is "$P/.claude/hooks/guard.py" "$NEWGUARD"
+check 'no allow rule for Codex' [ "$(grep -c '"allow"' "$P/.codex/rules/claude-code-setup.rules")" -eq 0 ]
+check 'prompt and forbidden rules' [ "$(grep -cE '"(prompt|forbidden)"' "$P/.codex/rules/claude-code-setup.rules")" -eq "$(grep -cE '"(prompt|forbidden)"' "$ROOT/codex/claude-code-setup.rules")" ]
+check 'no Codex configuration' missing "$P/.codex/config.toml"
+check 'the extension knows its place' grep -q '^const PROJECT = true;' "$P/.pi/extensions/inadarei-claude-code-setup.ts"
+check '.gitignore' content_is "$P/.gitignore" '.claude/worktrees/'
+check 'no CLAUDE.md' missing "$P/CLAUDE.md"
+check 'no settings.local.json' missing "$P/.claude/settings.local.json"
+check 'nothing in the subfolder' [ -z "$(ls -A "$P/sub folder")" ]
+check 'home folder not changed' [ "$(cd "$H" && find . | sort | tr '\n' ' ')" = '. ./.claude ./.claude/CLAUDE.md ./.codex ' ]
+check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]
+check 'steps for the team' out_has 'Each teammate needs python3'
+check 'sentence for an agent' out_has 'Read this repository and complete the section'
+check 'next step' out_has 'Examine the changes and commit them'
+check 'temporary files removed' tmp_is_clean
+check 'the CLAUDE.md of the user gives no warning' out_lacks 'Warning'
+up_to_date
+
+project 'a linked worktree'
+git -C "$P" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+git -C "$P" worktree add -q -b w "$P/.claude/worktrees/w"
+in_project notty "$P/.claude/worktrees/w"
+check 'exit 0' status_is 0
+check 'files in the worktree' [ -s "$P/.claude/worktrees/w/.claude/settings.json" ]
+check 'not in the main checkout' missing "$P/AGENTS.md"
+
+begin 'project: not in a Git repository'
+P="$WORK/no-git"
+mkdir "$P"
+in_project y
+check 'exit 1' status_is 1
+check 'says why' out_has 'not in a Git repository'
+check 'nothing changed' [ -z "$(ls -A "$P")" ]
+
+begin 'project: the home folder is the repository'
+git init -q "$H"
+mkdir "$H/sub"
+in_project y "$H/sub"
+check 'exit 1' status_is 1
+check 'says why' out_has 'is your home folder'
+check 'nothing changed' [ -z "$(git -C "$H" status --porcelain)" ]
+
+for options in --projects project '--project x' '-h'; do
+    begin "option '$options'"
+    mkdir "$H/.claude"
+    # shellcheck disable=SC2086 # the words are separate arguments
+    run notty "$TEST_SH" "$ROOT/installer.sh" $options
+    check 'exit 2' status_is 2
+    check 'usage' out_has 'Usage: installer.sh'
+    check 'nothing changed' [ -z "$(ls -A "$H/.claude")" ]
+done
+
+project 'script from a pipe'
+cd "$P" || exit 1
+# shellcheck disable=SC2016 # the inner shell expands the variables
+run notty sh -c 'cat "$1" | "$2" -s -- --project' - "$ROOT/installer.sh" "$TEST_SH"
+cd "$ROOT" || exit 1
+check 'exit 0' status_is 0
+check 'settings' project_settings_ok
+
+project 'no python3'
+mkdir "$H/bin"
+for tool in sh "$TEST_SH" git cat chmod cp cmp curl date dirname grep mkdir mktemp rm sed tr; do
+    ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+done
+RUN_PATH="$H/bin"
+in_project y
+check 'exit 1' status_is 1
+check 'says why' out_has 'needs python3'
+check 'nothing changed' project_is_empty
+
+for bad in AGENTS.md hooks/guard.py codex/claude-code-setup.rules pi/inadarei-claude-code-setup.ts; do
+    for text in '' '<html>error</html>'; do
+        [ "$bad$text" != 'AGENTS.md<html>error</html>' ] || continue
+        project "downloaded $bad is '$text': nothing is changed"
+        cp -R "$SRC" "$H/bad"
+        printf '%s' "$text" >"$H/bad/$bad"
+        URL="file://$H/bad"
+        in_project 'y,y'
+        check 'exit 1' status_is 1
+        check 'reported' out_has 'a download failed. Nothing is changed'
+        check 'nothing changed' project_is_empty
+    done
+done
+
+project 'test command from the Makefile'
+printf 'x: y\ntest: x\n\ttrue\n' >"$P/Makefile"
+printf '{"scripts": {"test": "jest"}}\n' >"$P/package.json"
+in_project notty
+# shellcheck disable=SC2016 # the backquotes are part of the Markdown
+check 'make test' grep -Fqx -- '- Run the tests: `make test`' "$P/AGENTS.md"
+for script in jest 'echo \"Error: no test specified\" \&\& exit 1'; do
+    project "test command from package.json: $script"
+    printf 'tests: x\ntest := a\n' >"$P/Makefile"
+    printf '{"scripts": {"test": "%s"}}\n' "$(printf '%s' "$script" | sed 's/\\&/\&/g')" >"$P/package.json"
+    in_project notty
+    # shellcheck disable=SC2016
+    case "$script" in
+        jest) check 'npm test' grep -Fqx -- '- Run the tests: `npm test`' "$P/AGENTS.md" ;;
+        *) check 'no false command' [ "$(grep -c 'Run the tests: ' "$P/AGENTS.md")" -eq 0 ] ;;
+    esac
+done
+
+project 'AGENTS.md of the team: the block is added at the end'
+printf '# Ours\n\ntext' >"$P/AGENTS.md"
+in_project ''
+check 'question' out_has '
+AGENTS.md needs one addition:
+  - our instructions, in one block at the end of the file
+All other text stays. We make a backup first.
+Should I add it [N/y] '
+check 'no: not changed' content_is "$P/AGENTS.md" '# Ours
+
+text'
+check 'no: skipped' out_has 'Skipped'
+check 'no: no backup' backups 0
+in_project notty
+check 'no terminal: not changed' content_is "$P/AGENTS.md" '# Ours
+
+text'
+in_project y
+check 'yes' content_is "$P/AGENTS.md" "# Ours
+
+text
+
+$BLOCK"
+check 'one backup in the Git folder' backups 1
+check 'backup content' some_backup_is "$P/.git/claude-code-setup-backups/AGENTS.md" '# Ours
+
+text'
+check 'the output names the backup' out_has 'AGENTS.md (changed; backup: .git/claude-code-setup-backups/AGENTS.md.backup.'
+check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
+check 'no sentence for an agent' out_lacks 'About this project'
+up_to_date
+
+project 'update: only the block changes'
+printf 'before\n%s\nold text\n%s\nafter\n' "$BLOCKSTART" "$BLOCKEND" >"$P/AGENTS.md"
+in_project y
+check 'question' out_has '  - the new version of our instructions, only between the two marker comments
+All other text stays.'
+check 'only the block' content_is "$P/AGENTS.md" "before
+$BLOCK
+after"
+up_to_date
+
+project 'Windows line ends stay'
+printf 'a\r\nb\r\n' >"$P/AGENTS.md"
+in_project y
+check 'all lines have CRLF' [ "$(grep -c '' "$P/AGENTS.md")" -eq "$(grep -c "$(printf '\r')" "$P/AGENTS.md")" ]
+up_to_date
+
+for damage in "$BLOCKSTART" "$BLOCKEND" "$BLOCK
+$BLOCK" "$BLOCKEND
+$BLOCKSTART" "x $BLOCKSTART
+$BLOCKEND"; do
+    project 'damaged markers'
+    printf 'text\n%s\n' "$damage" >"$P/AGENTS.md"
+    in_project 'y,y'
+    check 'exit 1' status_is 1
+    check 'not changed' content_is "$P/AGENTS.md" "text
+$damage"
+    check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
+    check 'the other files are there' project_settings_ok
+done
+
+project 'CLAUDE.md without an import'
+# shellcheck disable=SC2016
+printf 'See `@AGENTS.md`.\n```\n@AGENTS.md\n```\n' >"$P/CLAUDE.md"
+cp "$P/CLAUDE.md" "$H/old.md"
+in_project n
+check 'question' out_has 'CLAUDE.md needs one addition:
+  - the line @AGENTS.md: without it, Claude Code does not read AGENTS.md'
+check 'no: not changed' cmp -s "$H/old.md" "$P/CLAUDE.md"
+in_project y
+check 'yes: added' [ "$(tail -n 1 "$P/CLAUDE.md")" = '@AGENTS.md' ]
+check 'yes: the text stays' [ "$(head -n 4 "$P/CLAUDE.md")" = "$(cat "$H/old.md")" ]
+check 'backup' backups 1
+check 'no warning' out_lacks 'Warning'
+up_to_date
+
+project '.claude/CLAUDE.md gets the correct path'
+mkdir "$P/.claude"
+printf 'x\n' >"$P/.claude/CLAUDE.md"
+in_project y
+check 'added' content_is "$P/.claude/CLAUDE.md" 'x
+
+@../AGENTS.md'
+up_to_date
+
+for import in '@AGENTS.md' 'Read @./AGENTS.md now'; do
+    project "CLAUDE.md has the import '$import'"
+    printf '%s\n' "$import" >"$P/CLAUDE.md"
+    in_project y
+    check 'not changed' content_is "$P/CLAUDE.md" "$import"
+    check 'no question' out_lacks '[N/y]'
+done
+
+project 'CLAUDE.md is a link to AGENTS.md, and the other way'
+ln -s AGENTS.md "$P/CLAUDE.md"
+in_project y
+check 'link stays' [ -L "$P/CLAUDE.md" ]
+check 'no question' out_lacks '[N/y]'
+project 'AGENTS.md is a link to CLAUDE.md'
+printf 'x\n' >"$P/CLAUDE.md"
+ln -s CLAUDE.md "$P/AGENTS.md"
+in_project y
+check 'link stays' [ -L "$P/AGENTS.md" ]
+check 'block in the target' content_is "$P/CLAUDE.md" "x
+
+$BLOCK"
+up_to_date
+
+project 'CLAUDE.local.md and a CLAUDE.md above: only a warning'
+printf 'x\n' >"$P/CLAUDE.local.md"
+printf 'x\n' >"$P/../CLAUDE.md"
+in_project y
+check 'exit 0' status_is 0
+check 'warning: local' out_has 'my project/CLAUDE.local.md and thus does not read AGENTS.md'
+check 'warning: above' out_has "project$case_no/CLAUDE.md and thus does not read AGENTS.md"
+check 'local file stays' content_is "$P/CLAUDE.local.md" x
+check 'no CLAUDE.md' missing "$P/CLAUDE.md"
+
+project 'AGENTS.override.md: a warning'
+printf 'x\n' >"$P/AGENTS.override.md"
+in_project notty
+check 'warning' out_has 'Codex and Pi read AGENTS.override.md'
+
+project 'existing settings stay'
+mkdir "$P/.claude" "$P/.codex"
+printf '%s\n' '{"env": {"A": "b"}, "permissions": {"ask": ["Bash(sudo *)"], "deny": ["WebFetch"]}, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "p"}]}]}}' >"$P/.claude/settings.json"
+printf 'mine\n' >"$P/.claude/settings.local.json"
+printf '%s\n' '{"hooks": {"Stop": [], "PreToolUse": [{"hooks": [{"type": "command", "command": "q"}]}]}}' >"$P/.codex/hooks.json"
+in_project 'y,y'
+check 'exit 0' status_is 0
+check 'values' "$PYTHON" -c 'import json, os, sys
+c, x = (json.load(open(sys.argv[1] + f)) for f in ("/.claude/settings.json", "/.codex/hooks.json"))
+assert c["env"] == {"A": "b"} and c["permissions"] == {"ask": ["Bash(sudo *)"], "deny": ["WebFetch"] + json.loads(os.environ["SECRETS"])}
+assert [len(d["hooks"]["PreToolUse"]) for d in (c, x)] == [2, 2] and c["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "p"
+assert x["hooks"]["Stop"] == [] and x["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "q"' "$P"
+check 'settings.local.json stays' content_is "$P/.claude/settings.local.json" mine
+check 'two backups' backups 2
+up_to_date
+
+project 'settings that are not valid'
+mkdir "$P/.claude"
+printf '{"a": ' >"$P/.claude/settings.json"
+in_project y
+check 'exit 1' status_is 1
+check 'not changed' content_is "$P/.claude/settings.json" '{"a": '
+check 'reported' out_has '.claude/settings.json (cannot merge the settings safely'
+
+project 'our files are replaced with no question'
+in_project notty
+for f in .claude/hooks/guard.py .codex/rules/claude-code-setup.rules .pi/extensions/inadarei-claude-code-setup.ts; do
+    printf '# old\n' >"$P/$f"
+done
+in_project notty
+check 'guard.py' content_is "$P/.claude/hooks/guard.py" "$NEWGUARD"
+check 'extension' grep -q '^const PROJECT = true;' "$P/.pi/extensions/inadarei-claude-code-setup.ts"
+check 'no backup' backups 0
+up_to_date
+
+project '.gitignore of the team'
+printf 'node_modules' >"$P/.gitignore"
+in_project n
+check 'question' out_has '  - the line .claude/worktrees/: workers make their worktrees there'
+check 'no: not changed' content_is "$P/.gitignore" node_modules
+in_project y
+check 'yes' content_is "$P/.gitignore" 'node_modules
+.claude/worktrees/'
+up_to_date
+
+project 'the global ignore file of one user does not count'
+mkdir -p "$H/.config/git"
+printf '.claude/worktrees/\n' >"$H/.config/git/ignore"
+in_project notty
+check '.gitignore' content_is "$P/.gitignore" '.claude/worktrees/'
+
+project 'Git ignores our files'
+printf '.claude/\n' >"$P/.gitignore"
+in_project y
+check 'not changed' content_is "$P/.gitignore" '.claude/'
+check 'warning' out_has 'Git ignores these files, so your team does not get them. Examine .gitignore:
+  .claude/hooks/guard.py
+  .claude/settings.json'
+
+for link in .claude AGENTS.md; do
+    project "$link leads out of the project"
+    mkdir "$H/.claude"
+    printf 'mine\n' >"$H/.claude/CLAUDE.md"
+    case "$link" in .claude) ln -s "$H/.claude" "$P/.claude" ;; *) ln -s "$H/.claude/CLAUDE.md" "$P/AGENTS.md" ;; esac
+    in_project 'y,y,y'
+    check 'exit 1' status_is 1
+    check 'says why' out_has 'lead out of the project. Nothing is changed'
+    check 'home folder not changed' [ "$(cd "$H" && find . | sort | tr '\n' ' ')" = '. ./.claude ./.claude/CLAUDE.md ' ]
+    check 'target not changed' content_is "$H/.claude/CLAUDE.md" mine
+    check 'project not changed' [ "$(git -C "$P" status --porcelain)" = "?? $link" ]
+done
+
 begin 'incomplete script runs nothing'
 mkdir "$H/.claude"
 line_count=$(awk 'END { print NR }' "$ROOT/installer.sh")
