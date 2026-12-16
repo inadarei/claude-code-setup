@@ -156,7 +156,7 @@ old, new = (json.load(open(f)) for f in sys.argv[1:])
 new["hooks"]["PreToolUse"].pop()
 if new["hooks"]["SessionStart"].pop() != json.loads(os.environ["UPDATE"]):
     sys.exit(1)
-if new.pop("permissions") != {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
+if new.pop("permissions") != {"deny": json.loads(os.environ["SECRETS"])} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
     sys.exit(1)
 for name in ("PreToolUse", "SessionStart"):
     if name not in old.get("hooks", {}) and not new["hooks"][name]:
@@ -400,7 +400,6 @@ check 'summary' out_has '
 ~/.claude/settings.json needs a few additions:
   - the guard hook
   - the update check
-  - "ask first" rules for sudo and brew
   - "never read" rules for secrets
   - the agent teams setting
 The file also gets two-space indents: only the layout changes, not the values.
@@ -443,7 +442,7 @@ printf '%s\n' '{"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"]
 run_tty y
 check 'values' "$PYTHON" -c 'import json, os, sys
 d = json.load(open(sys.argv[1])); del d["hooks"]
-sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"], "deny": json.loads(os.environ["SECRETS"])}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
+sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"], "deny": json.loads(os.environ["SECRETS"])}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
 
 for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}' '{"hooks": {"SessionStart": {}}}'; do
     begin "guard hook: settings.json '$bad' is not changed"
@@ -626,7 +625,7 @@ settings_with() {
     "$PYTHON" - "$H/.claude/settings.json" "$1" <<'PY'
 import json, os, sys
 entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"'}]}
-d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ["UPDATE"])]}, "permissions": {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])},
+d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ["UPDATE"])]}, "permissions": {"deny": json.loads(os.environ["SECRETS"])},
      "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}
 exec(sys.argv[2])
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
@@ -656,9 +655,6 @@ Should I add it [N/y] "
 }
 one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook'
 one_missing 'del d["hooks"]["SessionStart"]' 'the update check'
-one_missing 'd["permissions"]["ask"].remove("Bash(sudo *)")' '"ask first" rule for sudo'
-one_missing 'd["permissions"]["ask"].remove("Bash(brew *)")' '"ask first" rule for brew'
-one_missing 'del d["permissions"]["ask"]' '"ask first" rules for sudo and brew'
 one_missing 'del d["env"]' 'the agent teams setting'
 
 one_missing 'del d["permissions"]["deny"]' '"never read" rules for secrets'
@@ -676,7 +672,7 @@ begin 'secrets: a new settings.json gets all rules'
 mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
-check 'rules' permissions_are '{"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": S}'
+check 'rules' permissions_are '{"deny": S}'
 run_notty
 check 'second run: up to date' out_has "$UPTODATE"
 
@@ -684,9 +680,83 @@ begin 'secrets: rules of the user stay, also the same rule in allow and ask'
 settings_with 'd["permissions"] = {"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"], "allow": ["Read(~/.ssh/**)"], "ask": ["Bash(sudo *)", "Bash(brew *)", "Read(~/.netrc)"]}'
 run_tty y
 check 'exit 0' status_is 0
-check 'rules' permissions_are '{"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"] + [r for r in S if ".aws" not in r], "allow": ["Read(~/.ssh/**)"], "ask": ["Bash(sudo *)", "Bash(brew *)", "Read(~/.netrc)"]}'
+check 'rules' permissions_are '{"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"] + [r for r in S if ".aws" not in r], "allow": ["Read(~/.ssh/**)"], "ask": ["Read(~/.netrc)"]}'
 run_tty y
 check 'second run: up to date' out_has "$UPTODATE"
+
+# one_removal <ask list> <ask list after> <end of the summary line>
+one_removal() {
+    begin "old ask rules: $1"
+    settings_with "d['permissions']['ask'] = $1"
+    run_tty ''
+    check 'exit 0' status_is 0
+    check 'summary' out_has "
+~/.claude/settings.json needs one change:
+  - remove the \"ask first\" $3
+All other settings stay. We make a backup first.
+Should I make this change [N/y] "
+    check 'no diff' no_diff
+    check 'default No: same file' cmp -s "$H/old.json" "$H/.claude/settings.json"
+    check 'default No: no backup' backup_count "$H/.claude/settings.json" 0
+    run_tty y
+    check 'yes: rules' permissions_are "{'deny': S, 'ask': $2}"
+    check 'yes: backup' some_backup_is "$H/.claude/settings.json" "$(cat "$H/old.json")"
+    cp "$H/.claude/settings.json" "$H/new.json"
+    run_tty y
+    check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+    check 'second run: same file' cmp -s "$H/new.json" "$H/.claude/settings.json"
+}
+one_removal '["Bash(sudo *)", "Bash(brew *)"]' '[]' 'rules for sudo and brew: the guard hook now asks, but only if a command really runs them, not for text'
+one_removal '["Bash(brew *)"]' '[]' 'rule for brew: the guard hook now asks, but only if a command really runs it, not for text'
+one_removal '["Bash(brew install *)", "Bash(sudo *)", "Bash(sudo:*)", "Bash(rm *)", "Bash(sudo)"]' '["Bash(brew install *)", "Bash(sudo:*)", "Bash(rm *)", "Bash(sudo)"]' \
+    'rule for sudo: the guard hook now asks, but only if a command really runs it, not for text'
+
+begin 'old ask rules: additions and a removal'
+settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]; d["permissions"]["allow"] = ["Bash(brew *)"]; d["hooks"] = {}; del d["env"]'
+run_tty y
+check 'exit 0' status_is 0
+check 'summary' out_has '
+~/.claude/settings.json needs a few changes:
+  - add the guard hook
+  - add the update check
+  - add the agent teams setting
+  - remove the "ask first" rules for sudo and brew: the guard hook now asks, but only if a command really runs them, not for text
+All other settings stay. We make a backup first.
+Should I make these changes [N/y] '
+check 'hook' hook_ok "$H/.claude/settings.json"
+check 'rules' permissions_are '{"deny": S, "ask": [], "allow": ["Bash(brew *)"]}'
+run_tty y
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'old ask rules: a different layout'
+settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)"]'
+"$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d))' "$H/.claude/settings.json"
+run_tty ''
+check 'layout line' out_has 'not for text
+The file also gets two-space indents: only the layout changes, not the values.
+All other settings stay.'
+
+for bad in '' 'def broken('; do
+    begin "old ask rules: they stay with an old guard.py (download: '$bad')"
+    settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]'
+    mkdir -p "$H/.claude/hooks"
+    printf '# old guard\n' >"$H/.claude/hooks/guard.py"
+    cp -R "$SRC" "$H/bad"
+    printf '%s' "$bad" >"$H/bad/hooks/guard.py"
+    URL="file://$H/bad"
+    run_tty 'y,y,y'
+    check 'exit 1' status_is 1
+    check 'old script' content_is "$H/.claude/hooks/guard.py" '# old guard'
+    check 'same settings' cmp -s "$H/old.json" "$H/.claude/settings.json"
+    check 'no question' out_lacks '[N/y]'
+done
+
+begin 'old ask rules: they stay without a terminal'
+settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]'
+run_notty
+check 'exit 0' status_is 0
+check 'same settings' cmp -s "$H/old.json" "$H/.claude/settings.json"
+check 'reported' out_has 'Skipped'
 
 begin 'secrets: a rule that the user removes stays away after the answer no'
 settings_with 'd["permissions"]["deny"].remove("Read(~/.npmrc)")'

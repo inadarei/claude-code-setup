@@ -169,8 +169,9 @@ timeout = 10
 """
 
 
-def claude(text, update):
-    """Return the new text and the names of the missing entries. update: the script of the update check is installed."""
+def claude(text, update, asks):
+    """Return the new text, the names of the missing entries, and the removed rules.
+    update: the script of the update check is installed. asks: the new guard.py is installed."""
     data = json.loads(text) if text is not None else {}
     missing = []
     entries = data.get("hooks", {}).get("PreToolUse", [])
@@ -189,22 +190,21 @@ def claude(text, update):
     ask = permissions.get("ask", [])
     if not isinstance(ask, list):
         raise ValueError("permissions.ask is not a list")
-    names = [n for n in ("sudo", "brew") if not any("Bash(%s *)" % n in permissions.get(k, []) for k in ("ask", "allow", "deny"))]
-    if names:
-        data.setdefault("permissions", {})["ask"] = ask + ["Bash(%s *)" % n for n in names]
-        missing.append('"ask first" rule%s for %s' % ("s" if names[1:] else "", " and ".join(names)))
+    names = [n for n in ("sudo", "brew") if asks and "Bash(%s *)" % n in ask]
+    if names:  # rules of earlier versions (ADR-33)
+        permissions["ask"] = [r for r in ask if r not in ["Bash(%s *)" % n for n in names]]
     deny = permissions.get("deny", [])
     if not isinstance(deny, list):
         raise ValueError("permissions.deny is not a list")
     paths = [p for p in SECRETS if "Read(%s)" % p not in deny]
     if paths:
         data.setdefault("permissions", {})["deny"] = deny + ["Read(%s)" % p for p in paths]
-        names = ["secrets"] if paths == SECRETS else [p.replace("//**/", "").replace("/**", "") for p in paths]
-        missing.append('"never read" rule%s for %s' % ("s" if paths[1:] else "", ", ".join(names)))
+        files = ["secrets"] if paths == SECRETS else [p.replace("//**/", "").replace("/**", "") for p in paths]
+        missing.append('"never read" rule%s for %s' % ("s" if paths[1:] else "", ", ".join(files)))
     if TEAMS not in data.setdefault("env", {}):
         data["env"][TEAMS] = "1"
         missing.append("the agent teams setting")
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing, names
 
 
 def statements(text):
@@ -364,19 +364,33 @@ def codex_changes(old, new):
     return lines
 
 
-def summary(kind, path, old, lines):
-    """The text before the answer. The shell adds [N/y]."""
-    home, one = os.path.expanduser("~"), len(lines) == 1
+def summary(kind, path, old, lines, removed):
+    """The text before the answer. The shell adds [N/y]. removed: the names in the removed "ask first" rules."""
+    home = os.path.expanduser("~")
     path = "~" + path[len(home):] if path.startswith(home + "/") else path
-    if kind == "claude":
+    if removed:
+        lines = ["add " + x for x in lines]
+        lines.append('remove the "ask first" rule%s for %s: the guard hook now asks, but only if a command really runs %s, not for text' % (
+            "s" if removed[1:] else "", " and ".join(removed), "them" if removed[1:] else "it"))
+    one = len(lines) == 1
+    if kind == "claude" and not removed:
         need, stay = "one addition" if one else "a few additions", "All your existing settings stay."
         question = "Should I add it" if one else "Should I add them"
-        if json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
-            stay = "The file also gets two-space indents: only the layout changes, not the values.\n" + stay
     else:
         need, stay = "one change" if one else "a few changes", "All other settings stay."
         question = "Should I make this change" if one else "Should I make these changes"
+    if kind == "claude" and json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
+        stay = "The file also gets two-space indents: only the layout changes, not the values.\n" + stay
     return "\n%s needs %s:\n%s%s We make a backup first.\n%s" % (path, need, "".join("  - %s\n" % x for x in lines), stay, question)
+
+
+def is_new(guard):
+    """True if the installed script is the downloaded one, which is adjacent to this program. An old guard.py can stay after a failure."""
+    try:
+        with open(guard, "rb") as a, open(os.path.join(os.path.dirname(sys.argv[0]), "guard.py"), "rb") as b:
+            return a.read() == b.read()
+    except FileNotFoundError:
+        return False
 
 
 def merge(action, kind, name, guard):
@@ -386,18 +400,19 @@ def merge(action, kind, name, guard):
             old = f.read()
     except FileNotFoundError:
         old = None
+    removed = []
     if kind == "claude":
-        new, lines = claude(old, os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")))
+        new, lines, removed = claude(old, os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")), is_new(guard))
     else:
         new = codex(old, guard)
         lines = codex_changes(old or "", new)
-    if not lines:
+    if not lines and not removed:
         return 0
     if kind == "codex":
         codex_accepts(new)
     if action == "check":
         if old is not None:
-            print(summary(kind, name, old, lines))
+            print(summary(kind, name, old, lines, removed))
         return 10
     save(path, new.encode("utf-8"), mode_of(path))
     return 0
@@ -496,7 +511,7 @@ merge_settings() {
         add_failed "$2 (cannot write; file not changed)"
         return 1
     fi
-    add_installed "$2 (our settings added$note)"
+    add_installed "$2 (settings changed$note)"
 }
 
 # save_version: the update check compares this version with the newest one (ADR-31).

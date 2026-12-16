@@ -31,6 +31,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | Changes by the lead | `guard.py` refuses | Sandbox profile `lead`. A write outside it needs an approval. |
 | Start of a worker | `guard.py` asks | Command rule with `prompt` |
 | Limits of a worker | `guard.py` refuses | `guard.py` refuses, and the sandbox profile `worker` limits the writes |
+| `sudo` and `brew` | `guard.py` asks (ADR-33) | No rule. The sandbox limits the command. |
 | Secrets | `permissions.deny` rules | None (ADR-30) |
 | Failure of the hook | The tool call is blocked (`onFailure: "block"`) | The tool call continues |
 
@@ -70,7 +71,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Decision:** One script, `hooks/guard.py`, examines the edit tools, the shell commands, and the start of agents.
 - **Role:** A worker has `AGENT_ROLE=worker`, or it is a built-in sub-agent. Each other session is a lead. If the mark is missing, the session thus has more limits, not fewer.
 - **Lead:** The hook refuses a code change. It asks before the start of a worker, and for a command that it cannot read.
-- **Worker:** The hook never asks, because a worker must not wait for the owner.
+- **Worker:** The hook does not ask, because a worker must not wait for the owner. The only exception is ADR-33.
 - **File names:** The hook refuses `AGENTS.md` and `CLAUDE.md` in each letter case and through a link, but not in `docs/` or the temporary folders.
 - **Limits:** There is no sandbox. The hook finds the usual shell commands that change files, but not all of them. If the hook prints nothing or text that is not JSON, Claude Code continues.
 
@@ -94,7 +95,7 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Context:** We first used `~/.claude/settings.local.json`. A test with Claude Code 2.1.347 shows that Claude Code reads that file only in a session that starts in the home folder. In a project folder, the hook is then off, and there is no message. The owner confirmed this.
-- **Decision:** The installer adds our entries to `settings.json`. It never replaces the file, and it does not change or remove an entry of the user. It adds the hook entry only if `guard.py` is installed and is valid Python, because an entry without the script blocks the tools.
+- **Decision:** The installer adds our entries to `settings.json`. It never replaces the file, and it does not change or remove an entry of the user. The two `ask` rules of ADR-33 are the only entries that it removes. It adds the hook entry only if `guard.py` is installed and is valid Python, because an entry without the script blocks the tools.
 - **Limit:** The installer writes the JSON with an indent of two spaces. If the file has a different format, the layout changes, but not the values.
 
 ### ADR-28: The owner of a file decides how the installer writes it
@@ -109,7 +110,7 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Context:** A raw diff before the question looks like an error.
-- **Decision:** List the changes in plain words. The list comes from the real change. For `settings.json`, it names the missing entries. For `config.toml`, it names each added, changed, moved, or removed setting, with the old and the new value if they are short.
+- **Decision:** List the changes in plain words. The list comes from the real change. For `settings.json`, it names the missing entries, and the removed rules with the reason. For `config.toml`, it names each added, changed, moved, or removed setting, with the old and the new value if they are short.
 - **Result:** If we add an entry to the installer, we must also write its text.
 
 ### ADR-30: `deny` rules protect secrets in Claude Code, but not in Codex
@@ -157,6 +158,20 @@ Numbers that are missing here are in "Replaced decisions".
 - **After the push:** There is no undo, because users can already have the new version.
 - **Tests:** They copy the script to temporary repositories with a local `origin` and a false `gh`. The script always uses the repository that contains it, so the tests cannot make a release of this repository.
 
+### ADR-33: The guard hook asks for `sudo` and `brew`
+
+- **Date:** 2026-12-15
+- **Context:** The rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask` also opened a prompt when the words were only text in a command, for example in a heredoc. The owner saw false prompts, also from workers.
+- **Decision:** `guard.py` already splits a command into its simple commands. It answers "ask" if one of them is `sudo` or `brew`. This applies to the lead and the workers. The installer does not add the two rules any more.
+- **Starters:** The hook also looks behind `env`, `time`, `xargs`, and similar commands, and in `sh -c`, `eval`, `$(...)`, and `find -exec`.
+- **After `sudo`:** The hook examines the inner command with all other checks. The options of `sudo` with a value, such as `-u root`, are thus known. A refusal is stronger than the question.
+- **Not readable:** If the hook cannot read the command, it asks if the command contains one of the words. For a push or a merge by a worker, the refusal stays.
+- **Rule of the user in `allow`:** The vendor documentation says that a hook can force a prompt. It does not clearly describe an `allow` rule together with the answer "ask". Thus the hook reads `permissions.allow` in `~/.claude/settings.json`. If it contains exactly `Bash(brew *)` or `Bash(brew:*)`, the hook does not ask for `brew`. The same applies to `sudo`. A wider rule, such as `Bash`, has no effect on the question.
+- **Rule of the user in `deny` or `ask`:** Claude Code applies these rules after each answer of the hook. A `deny` rule thus always blocks the command.
+- **Removal:** The installer removes exactly the two rules from `permissions.ask`, and only if the installed `guard.py` is equal to the downloaded one. An old `guard.py` does not ask, so the rules must stay with it. The entry of the hook is written in the same operation.
+- **Codex:** No change. Codex hooks cannot ask, and our command rules do not name `sudo` or `brew`. The commands run in the sandbox. A lead can request an approval to run them outside it, and a worker cannot.
+- **Limits:** An unusual form of a command can pass without a question. Examples are a script file, a command for a different computer or a container, and a `$(...)` that contains a second `$(...)` in double quotes. If the hook is off, there is no question from us.
+
 ## Replaced decisions
 
 Do not use these solutions again without a new reason. The full text is in the Git history of `docs/`.
@@ -167,6 +182,6 @@ Do not use these solutions again without a new reason. The full text is in the G
 | ADR-2, ADR-26 | Put the settings in `~/.claude/settings.local.json` | Claude Code does not read it in project folders. See ADR-27. |
 | ADR-4 | Replace files and never merge | Settings files are now merged. See ADR-28. |
 | ADR-9 to ADR-13, ADR-16 to ADR-20 | A `delegate` command, a policy script, sandboxes, and plugins | Too large. ADR-22 replaces this design. The branch `v3` contains it, but only on the computer of the owner. |
-| ADR-14 | Remove all global `ask` rules | Only the rules for `rm` and `git push` are removed. The rules for `sudo` and `brew` stay. |
+| ADR-14 | Remove all global `ask` rules | The rules for `rm` and `git push` are removed. ADR-33 also replaces the rules for `sudo` and `brew`. |
 | ADR-15, ADR-23, ADR-24 | Put the settings and the hook in `settings.json` | Correct, and now part of ADR-27. |
 | ADR-21 | Change the main configuration of Codex | Correct, and now part of ADR-25. |
