@@ -26,6 +26,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | The owner approves the start of a worker | Yes | Yes | No | No |
 | Limits of a worker | Yes | Yes, after the owner trusts the hook | No | No |
 | Agents do not read secrets | Yes | **No** (see ADR-30) | No | No |
+| Notice about a new version | Yes | No (see ADR-31) | No | No |
 
 ## Lead
 
@@ -83,6 +84,26 @@ The limits:
 - Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
 - Codex does not have this protection.
 
+## Update check
+
+When a Claude Code session starts, the user sees one line if a newer version of this setup exists:
+
+```
+inadarei's Claude Code Setup 3.1 is available (you have 3.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
+```
+
+| ID | Requirement |
+|---|---|
+| U1 | The line appears in each new or resumed session until the user installs the update. After the update, it does not appear again. |
+| U2 | There is no more than one request in 24 hours. After a failed request, the next one is possible after one hour. The sessions between two requests use the saved result. |
+| U3 | The check never installs an update. |
+| U4 | The check never blocks a session. It waits for the network for a maximum of 2 seconds. An error gives no output. If an earlier check found a newer version, its line still appears. |
+| U5 | **Privacy:** The request is a plain GET of the file `VERSION` on GitHub, with a generic `User-Agent`. It contains no data about the user, the project, or the installed version. As with each request, GitHub sees the IP address. |
+| U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. |
+| U7 | A worker (`AGENT_ROLE=worker`) does no check. |
+
+The file `VERSION` contains the version of the setup, for example `3.0`. We raise it only for a change that users must know about, not for each merge.
+
 ## Installer
 
 ### Destinations
@@ -93,6 +114,8 @@ The installer writes only for a tool whose configuration folder exists.
 |---|---|---|
 | Claude Code | `~/.claude/CLAUDE.md` | Asks, then replaces |
 | Claude Code | `~/.claude/hooks/guard.py` | Replaces |
+| Claude Code | `~/.claude/hooks/update_check.py` | Replaces |
+| Claude Code | `~/.claude/claude-code-setup/version` | Replaces |
 | Claude Code | `~/.claude/settings.json` | Asks, then adds only our entries |
 | Codex | `~/.codex/AGENTS.md` | Asks, then replaces |
 | Codex | `~/.codex/worker.config.toml` | Asks, then replaces |
@@ -103,10 +126,10 @@ The installer writes only for a tool whose configuration folder exists.
 | Grok | `~/.grok/AGENTS.md` | Asks, then replaces |
 
 - **Asks:** The default answer is "no". After "yes", the installer makes a backup first. It asks only if the file exists and is different.
-- **Replaces:** These files contain only our code. There is no question and no backup.
+- **Replaces:** These files contain only our code or data. There is no question and no backup.
 - If `$CODEX_HOME` is set, it replaces `~/.codex`.
 
-The entries for `~/.claude/settings.json` are: the hook, the `ask` rules for `sudo` and `brew`, the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+The entries for `~/.claude/settings.json` are: the guard hook, the daily update check (a `SessionStart` hook), the `ask` rules for `sudo` and `brew`, the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
 ### Requirements
 
@@ -125,8 +148,24 @@ The entries for `~/.claude/settings.json` are: the hook, the `ask` rules for `su
 | I11 | The installer tells the user about each manual step, for example to trust the hook in Codex. |
 | I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
 | I13 | The user can remove the setup. The README gives the steps. |
+| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for Claude Code failed. If not, the earlier saved version stays. |
 
-The hook needs `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command.
+The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command.
+
+## Releases
+
+The owner makes a release with `make release`, but only for a change that users must know about. The push of the new `VERSION` starts the notices: all users who have the update check see the line within about one day.
+
+| ID | Requirement |
+|---|---|
+| R1 | `make release` raises the second number, for example 3.0 to 3.1 or 3.9 to 3.10. `make release VERSION=4.0` selects the number. An environment variable `VERSION` has no effect. |
+| R2 | If the current `VERSION` has no tag, the default is to release it as it is. The first release is thus 3.0. |
+| R3 | The new version must be higher than the last release. |
+| R4 | A release starts only from a clean `main` that is equal to `origin/main`, with `gh` logged in. `make lint` and `make test` must pass. |
+| R5 | The command shows the versions and the changes, and asks. The default answer is "no". Without a terminal, it stops. |
+| R6 | A release is a commit that changes only `VERSION`, an annotated tag such as `v3.1`, and a GitHub release with generated notes. |
+| R7 | Before the push, each failure leaves the repository as it was. If the push fails, the command removes its own commit and tag, and no other work. It never forces a push. |
+| R8 | If only the GitHub release fails, the command prints the command that completes it. |
 
 ## Out of scope
 
@@ -149,3 +188,5 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The installer adds entries to `~/.claude/settings.json` and never replaces the file. |
 | 2026-12-15 | The installer replaces our own files with no question. It asks for files of the user. |
 | 2026-12-15 | Agents do not read secrets by accident. This is on by default. |
+| 2026-12-15 | The setup tells the user about a new version, but the user installs it. This is on by default and has an off switch. |
+| 2026-12-15 | The owner makes releases with one command, `make release`. |
