@@ -476,13 +476,23 @@ def is_secret(path, cwd):
     return False
 
 
-def aims_at_secret(pattern):
-    """True if a glob of a search selects .env files. A glob for all files, or one that only removes files, does not."""
-    lasts = [p.split("/")[-1].lower() for p in braces(pattern)]
-    return pattern[:1] != "!" and any(p.strip("*") and fnmatch.fnmatch(n, p) for p in lasts for n in SECRET_NAMES)
+def aims_at_secret(pattern, starts):
+    """True if a glob of a search selects .env files, or a path of SECRET_PATHS below a start. A glob for all files, or one that only removes files, does not."""
+    def selects(glob, secret):
+        parts, names = glob.split("/"), secret.split("/")
+        return len(parts) >= len(names) and all(p.strip("*") and fnmatch.fnmatch(n, p) for p, n in zip(parts, names))
+
+    home, secrets = os.path.expanduser("~"), set()
+    for start in {f(s).rstrip("/").lower() + "/" for s in starts for f in (os.path.normpath, os.path.realpath)}:
+        for name in (os.path.relpath(s, home).lower() for s in SECRET_PATHS):
+            for path in (home.lower() + "/" + name, os.path.realpath(home).lower() + "/" + name):
+                if path.startswith(start):
+                    secrets |= {name, path[len(start):]}
+    globs = [] if pattern[:1] == "!" else [p.lower() for p in braces(pattern)]
+    return any(selects(g.split("/")[-1], n) for g in globs for n in SECRET_NAMES) or any(selects(re.sub(r"^/?(\*+/)*", "", g), s) for g in globs for s in secrets)
 
 
-def search_paths(name, args, piped):
+def search_paths(name, args, piped, cwd):
     """Return the files and folders that a search reads, or None if one of its globs selects secret files."""
     given, paths = options(args, "ABCEMTdefgjmrt" if name == "rg" else "ABCDdefm", SEARCH_VALUES)
     def values(*names):
@@ -490,20 +500,22 @@ def search_paths(name, args, piped):
 
     if "--files" in given:  # it shows only names
         return []
-    if any(aims_at_secret(g) for g in values("--glob", "--iglob", "--include") + (values("-g") if name == "rg" else [])):
-        return None
     files = values("-f", "--file")
     if not files + values("-e", "--regexp"):
         paths = paths[1:]
     recursive = not piped if name == "rg" else {"-r", "-R", "--recursive", "--dereference-recursive"} & set(given) or "recurse" in values("-d", "--directories")
-    return files + (paths or ["."] * bool(recursive))
+    paths = paths or ["."] * bool(recursive)
+    starts = [os.path.join(cwd, os.path.expanduser(p)) for p in paths]
+    if any(aims_at_secret(g, starts) for g in values("--glob", "--iglob", "--include") + (values("-g") if name == "rg" else [])):
+        return None
+    return files + paths
 
 
 def reads_secret(command, cwd):
     for name, args, extra, cwd in steps(command, cwd):
         paths = [a.split("=")[-1] for a in args if a[:1] != HEREDOC]
         if name in SEARCHES:
-            paths = search_paths(name, args, "|" in extra or any(a[:1] == HEREDOC for a in args))
+            paths = search_paths(name, args, "|" in extra or any(a[:1] == HEREDOC for a in args), cwd)
             if paths is None:
                 return True
         elif name in PATTERN_READERS:
@@ -545,8 +557,8 @@ def decide_pi(event):
     if tool == "grep" and os.path.isdir(path):  # it also reads hidden files
         if not data.get("glob"):
             return "allow", "", {"glob": "!{%s}" % ",".join(SECRET_NAMES)}
-        if aims_at_secret(data["glob"]):
-            return "deny", "This glob can match a .env file. Use a smaller glob, or no glob"
+        if aims_at_secret(data["glob"], [path]):
+            return "deny", "This glob can match a secret file. Use a smaller glob, or no glob"
 
 
 def command_in(text):

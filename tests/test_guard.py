@@ -24,7 +24,7 @@ def run(tool, data, role=None, args=(), **extra):
 
 
 def send(event, role=None, args=(), **more):
-    env = dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, HOME=HOME, **more)
+    env = dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, **dict({"HOME": HOME}, **more))
     if role:
         env["AGENT_ROLE"] = role
     r = subprocess.run([sys.executable, GUARD, *args], input=event, stdout=subprocess.PIPE, env=env, check=True)
@@ -252,6 +252,35 @@ class Guard(unittest.TestCase):
                 for c in ("rg KEY", "grep -r KEY"):
                     with self.subTest(c + " in ~/.ssh/sub", role=role, args=args):
                         self.assertEqual(run(tool, {"command": c}, role, args, cwd=HOME + "/.ssh/sub"), "deny")
+
+    def test_glob_for_a_secret_folder(self):
+        link = BASE + "/link"  # a home folder behind a symbolic link
+        os.symlink(HOME, link)
+        self.addCleanup(os.unlink, link)
+        os.makedirs(HOME + "/.config", exist_ok=True)
+        aimed = [".ssh/**", "**/.ssh/**", ".ssh/id_*", ".s*/**", ".SSH/**", "{.ssh,src}/**", ".aws/*", ".config/gcloud/**", ".config/gh/*", "Library/Keychains/**", ".docker/config.json", ".netrc", "**/.npmrc"]
+        usual = ["*", "**", "**/*", "*.py", "*.{ts,tsx}", "src/**", "**/*.json", "!.ssh/**", "code/**"]
+        project = usual + [".github/**", ".config/**", ".docker/**", ".npmrc", ".claude/**"]
+        cases = [("deny", g, s) for g in aimed for s in ("~", "/", BASE, link, os.path.realpath(HOME))] + [("deny", g, "~/.config") for g in ("gcloud/**", "gh/*")]
+        cases += [(None, g, s) for g in usual for s in ("~", "/")] + [(None, g, REPO) for g in project] + [(None, g, "~") for g in (".config/**", ".docker/*", "config.json", "id_*")]
+        for role in (None, "worker"):
+            for args in ([], ["codex"], ["pi"]):
+                def check(want, glob, text, tool="bash" if args == ["pi"] else "Bash", data=None, **more):
+                    with self.subTest(text, glob=glob, role=role, args=args, more=more):
+                        self.assertEqual(run(tool, data or {"command": text}, role, args, **more), want or ("allow" if args == ["pi"] else None))
+                for want, glob, start in cases:
+                    check(want, glob, "rg --hidden -g '%s' KEY %s" % (glob, start))
+                    if start == "~":
+                        check(want, glob, "cd ~ && rg KEY --glob='%s'" % glob)
+                    if args == ["pi"]:
+                        check(want, glob, "grep in " + start, "grep", {"pattern": "KEY", "path": start, "glob": glob})
+                check("deny", ".ssh/**", "rg --iglob '.ssh/**' KEY ~")
+                check("deny", ".netrc", "grep -r --include=.netrc KEY ~")
+                check(None, ".npmrc", "grep -r --include=.npmrc KEY .")
+                check(None, ".npmrc", "cat a | grep --include=.npmrc KEY")
+                with self.subTest("HOME is a link", role=role, args=args):
+                    event = {"tool_name": "bash" if args == ["pi"] else "Bash", "tool_input": {"command": "rg -g '.ssh/**' KEY"}, "cwd": os.path.realpath(HOME)}
+                    self.assertEqual(send(json.dumps(event).encode(), role, args, HOME=link), "deny")
 
     def test_lead_harmless_forms(self):
         self.shell(None, ["rm --help", "cp --version", "mkdir --help 2>&1 | head", "git rm --help", "git stash --help", "git clean -n", "git clean -nd", "git clean -fdn", "git clean --dry-run", "git apply --check a.patch", "git apply --stat a.patch", "git apply --numstat a.patch", "git apply --summary -p1 a.patch"])

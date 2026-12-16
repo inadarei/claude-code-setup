@@ -267,7 +267,15 @@ Numbers that are missing here are in "Replaced decisions".
 - **Home folder:** A search of `~` does not start in a secret folder, so it is permitted. The earlier check in Pi for folders that contain a secret folder is removed.
 - **Search without a path:** `rg KEY` and `grep -r KEY` search the current folder, so the guard examines this folder. `rg` after a pipe reads the pipe and not the folder. `split` thus marks each command that gets its input from a pipe.
 - **Glob in a search:** `aims_at_secret` examines the glob of the Pi tool, `-g`, `--glob`, and `--iglob` of `rg`, and `--include` of `grep`. A glob with `!` at the start only removes files, and `*`, `**`, and `**/*` are usual searches: all are permitted. A different glob that can match `.env`, `.env.local`, or `.env.production` is refused, for example `.e*` and `*.{env,ts}`. The letter case has no effect.
-- **Limits:** A permitted search can show lines of a secret file. The guard does not examine a glob for a secret folder (`rg -g '.ssh/**' KEY ~`) or other search commands, such as `git grep`.
+- **Glob for a secret folder:** A glob is also refused if it aims at a secret path of the home folder, and the search starts above this path. Example: `rg -g '.ssh/**' KEY ~`.
+  - *Comparison:* The guard removes `*/` and `**/` from the start of the glob. Then it compares the glob with the secret path, part by part. The secret path is relative to the home folder or to the start of the search. Thus `gh/*` is refused in `~/.config`. Each part of the secret path must agree with a part of the glob, and a part with only `*` does not count.
+  - *Project:* A project does not contain a secret path of the home folder. Thus `.npmrc`, `.docker/**`, and `.config/**` are permitted there.
+  - *Symbolic links:* The guard uses the given and the real path of the home folder and of the start.
+- **Limits:**
+  - A permitted search can show lines of a secret file. The guard does not examine other search commands, such as `git grep`.
+  - A glob that selects more than the secret path is permitted, as a search of `~` is: `.config/**`, `.docker/*`, and `Library/**` from `~`.
+  - A glob that has only the last parts of a longer secret path is permitted from `~`: `config.json`, `**/*.json`, and `**/gh/**`. Such globs are usual in searches of code.
+  - A glob for file names in a secret folder is permitted: `id_*` from `~`.
 
 ## Replaced decisions
 
