@@ -126,4 +126,15 @@ To remove the Codex part:
 1. In `~/.codex/config.toml`, delete the `hooks.PreToolUse` entry with `guard.py`, `default_permissions = "lead"`, and all `permissions.lead` tables. To get your old sandbox settings, copy them from the backup `config.toml.backup.<date>`.
 2. Delete `~/.codex/worker.config.toml`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/hooks/guard.py`.
 
+## For maintainers: make a release
+
+Make a release only for a change that users must know about. After it, all users see the update notice within about one day.
+
+```sh
+make release               # 3.0 -> 3.1
+make release VERSION=4.0   # select the number
+```
+
+Run it on `main`, with no local changes and with `gh` logged in. It runs the tests, shows the changes, and asks before it changes anything. If the push fails, it removes its commit and tag, and you can run it again.
+
 The files of version 1 are available at the [`v1` tag](https://github.com/inadarei/claude-code-setup/tree/v1).

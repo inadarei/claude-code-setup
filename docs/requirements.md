@@ -152,6 +152,21 @@ The entries for `~/.claude/settings.json` are: the guard hook, the daily update 
 
 The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command.
 
+## Releases
+
+The owner makes a release with `make release`, but only for a change that users must know about. The push of the new `VERSION` starts the notices: all users who have the update check see the line within about one day.
+
+| ID | Requirement |
+|---|---|
+| R1 | `make release` raises the second number, for example 3.0 to 3.1 or 3.9 to 3.10. `make release VERSION=4.0` selects the number. An environment variable `VERSION` has no effect. |
+| R2 | If the current `VERSION` has no tag, the default is to release it as it is. The first release is thus 3.0. |
+| R3 | The new version must be higher than the last release. |
+| R4 | A release starts only from a clean `main` that is equal to `origin/main`, with `gh` logged in. `make lint` and `make test` must pass. |
+| R5 | The command shows the versions and the changes, and asks. The default answer is "no". Without a terminal, it stops. |
+| R6 | A release is a commit that changes only `VERSION`, an annotated tag such as `v3.1`, and a GitHub release with generated notes. |
+| R7 | Before the push, each failure leaves the repository as it was. If the push fails, the command removes its own commit and tag, and no other work. It never forces a push. |
+| R8 | If only the GitHub release fails, the command prints the command that completes it. |
+
 ## Out of scope
 
 - Use in CI.
@@ -174,3 +189,4 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The installer replaces our own files with no question. It asks for files of the user. |
 | 2026-12-15 | Agents do not read secrets by accident. This is on by default. |
 | 2026-12-15 | The setup tells the user about a new version, but the user installs it. This is on by default and has an off switch. |
+| 2026-12-15 | The owner makes releases with one command, `make release`. |

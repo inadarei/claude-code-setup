@@ -10,10 +10,11 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
 | `hooks/update_check.py` | The update check. It runs when a Claude Code session starts. |
 | `VERSION` | The version of the setup. |
+| `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
 | `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. |
-| `tests/` | The tests of the installer and the hooks. `make test` runs them. |
+| `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them. |
 
 ## Sequence
 
@@ -138,6 +139,21 @@ Numbers that are missing here are in "Replaced decisions".
 - **Test location:** The script also uses `INSTALLER_REPO_RAW` (ADR-8).
 - **Limit:** If `python3` does not find the TLS certificates of the system, each request fails and there is no line.
 - **Codex:** Not included. Codex 0.177.3 has a `SessionStart` hook and shows its `systemMessage` as a warning (from the documentation and the source code, not from a live session). The owner of the computer must trust each new hook with `/hooks`.
+
+### ADR-32: `make release` makes a release
+
+- **Date:** 2026-12-15
+- **Context:** A release has a new `VERSION`, a commit, a tag, a push, and a GitHub release. If one of them is forgotten or incorrect, all users get an incorrect notice or no notice.
+- **Decision:** `scripts/release.sh` does all steps in one sequence: checks, `make lint` and `make test`, the question, the commit and the tag, the push, and the GitHub release. The requirements are in [`requirements.md`](requirements.md#releases).
+- **Version from the command line:** The Makefile gives `VERSION` to the script only if its origin is the `make` command line.
+- **Last release:** The highest tag with the format `v<number>` or `v<number>.<number>`. The old tags `v1` and `v2` count as 1.0 and 2.0. The fetch gets the tags of `origin`, so the check of the local tags includes them.
+- **Question:** The script reads the answer from `/dev/tty`. A tool call of an agent usually has no terminal, and then the script stops.
+- **Second check:** After the answer, the script examines the repository again, because the tests and the question take time.
+- **Push:** `git push --atomic` sends `main` and the tag together, or nothing.
+- **Undo:** If a step from the commit to the push fails or is interrupted, the script deletes the new tag, moves `main` back, and restores `VERSION`. It does this only if its own commit is the last one. It does not use `git reset --hard`.
+- **Lost answer:** If the push reports an error, the script first asks `origin` for the tag. If it is there, the push was successful.
+- **After the push:** There is no undo, because users can already have the new version.
+- **Tests:** They copy the script to temporary repositories with a local `origin` and a false `gh`. The script always uses the repository that contains it, so the tests cannot make a release of this repository.
 
 ## Replaced decisions
 
