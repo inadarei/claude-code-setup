@@ -4,12 +4,15 @@ import json, os, subprocess, sys, tempfile, unittest
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "guard.py")
 BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
 REPO = os.path.join(BASE, "repo")
+HOME = os.path.join(BASE, "home")  # the hook reads the allow rules of the user
+WORKERS = ({"role": "worker"}, {"agent_id": "a1", "agent_type": "general-purpose"})
 
 
 def setUpModule():
     subprocess.run(["git", "init", "-q", "-b", "main", REPO], check=True)
     os.makedirs(REPO + "/docs")
     os.symlink("../src", REPO + "/docs/link")
+    os.makedirs(HOME + "/.claude")
 
 
 def tearDownModule():
@@ -17,7 +20,7 @@ def tearDownModule():
 
 
 def run(tool, data, role=None, args=(), **extra):
-    env = {k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}
+    env = dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, HOME=HOME)
     if role:
         env["AGENT_ROLE"] = role
     event = dict({"tool_name": tool, "tool_input": data, "cwd": REPO}, **extra)
@@ -127,6 +130,57 @@ class Guard(unittest.TestCase):
             self.shell("deny", stop, **extra)
             self.assertIsNone(run("Edit", {"file_path": REPO + "/src/a.py"}, **extra))
             self.assertEqual(run("Agent", {"subagent_type": "general-purpose"}, **extra), "deny")
+
+    def test_sudo_and_brew_ask(self):
+        real = ["sudo ls", "brew install jq", "brew", "/opt/homebrew/bin/brew list", "/usr/bin/sudo -n true", "\\sudo ls", "'brew' list", "B=brew; $B list",
+                "env A=1 brew list", "time brew update", "timeout 60 brew update", "nohup nice -n 5 brew update &", "echo jq | xargs brew install", "echo jq | xargs -I {} brew info {}", "command sudo ls", "exec brew list",
+                "cd docs && brew list", "ls; sudo ls", "ls || brew list", "echo x | sudo tee /tmp/a", "if true; then brew list; fi", "for p in a b; do brew info $p; done", "(brew list)", "{ brew list; }", "ls\nbrew list", "! brew list", "ls & brew list",
+                "echo $(brew --prefix)", "echo \"$(brew --prefix)/bin\"", "P=$(brew --prefix) ls", "P=`brew --prefix`; ls", "echo \"`brew --prefix`\"", "diff <(brew list) /tmp/a",
+                "sh -c 'brew list'", "bash -lc \"ls && sudo ls\"", "sh -c brew", "eval brew list", "eval 'sudo ls'", "bash <<'E'\nbrew list\nE", "zsh -c 'sh -c \"brew list\"'",
+                "find /tmp -name a -exec sudo ls {} \\;", "find /tmp -execdir brew info {} +", "fd a /tmp -x brew info", "find /tmp -exec ls {} \\; -exec sh -c 'brew info $1' _ {} \\;",
+                "arch -arm64 brew install jq", "caffeinate -i brew upgrade", "watch -n 5 'brew list'", "sudo -u root ls", "sudo -k", "sudo A=1 ls", "sudo brew list", "hc run --bg --name x brew list"]
+        for extra in ({},) + WORKERS:
+            self.shell("ask", real, **extra)
+
+    def test_sudo_and_brew_as_text_do_not_ask(self):
+        text = ["echo 'sudo rm x; brew list'", "echo run sudo or brew", "echo \"use: sudo ls && brew list\"", "git commit -m 'Ask before sudo and brew'", "git commit -m \"Fix it; brew install x (sudo ls)\"", "git log --grep 'sudo *'",
+                "git commit -F - <<'E'\nsudo ls\nbrew list\nE", "git commit -m \"$(cat <<'E'\nUse sudo ls; $(brew list)\n\nIt's `brew x`\nE\n)\"", "cat > /tmp/a.sh <<'E'\n#!/bin/sh\nsudo ls && brew list\nE", "python3 - <<'E'\nprint('sudo ls')\nE",
+                "rg 'sudo|brew' docs", "rg -n brew", "rg \"Bash\\(sudo \\*\\)\" .", "cat brew", "ls docs/sudo docs/brew.md", "ls /opt/homebrew/bin", "git switch -c sudo-brew-guard", "ls # sudo ls", "command -v brew", "which brew sudo", "brew.sh x",
+                "A='sudo ls'; echo \"$A\"", "for p in sudo brew; do echo $p; done", "find . -name brew", "find /tmp -name sudo -exec ls {} \\;", "gh pr create --body 'run: brew list'", "hc send w1 'sudo ls'", "echo \"\\$(brew list)\"", "[ -x /opt/homebrew/bin/brew ] && ls"]
+        for extra in ({},) + WORKERS:
+            self.shell(None, text, **extra)
+
+    def test_a_refusal_is_stronger_than_the_question_for_sudo(self):
+        self.shell("deny", ["sudo rm src/a.py", "sudo -k rm src/a.py", "sudo -s rm src/a.py", "sudo -g wheel rm src/a.py", "sudo -u root -- rm src/a.py", "/usr/bin/sudo rm src/a.py", "brew list && rm src/a.py", "rm src/a.py; sudo ls", "sudo gh pr merge 1", "sudo claude -p x", "echo x | sudo tee src/a.py"])
+        for extra in WORKERS:
+            self.shell("deny", ["sudo git push origin main", "sudo -k git push origin main", "brew list; git push -f origin x", "sudo gh pr merge 1", "sudo claude -p x", "sudo 'not closed && git push origin main"], **extra)
+            self.shell(None, ["rm src/a.py", "echo 'not closed"], **extra)
+        self.shell("ask", ["sudo rm docs/a.md", "sudo codex exec x"])
+
+    def test_sudo_and_brew_in_a_command_that_the_hook_cannot_read(self):
+        for extra in ({},) + WORKERS:
+            self.shell("ask", ["brew install 'not closed", "echo 'not closed; sudo ls"], **extra)
+        with_path = {"cwd": REPO + "/sudo brew", "description": "sudo and brew"}
+        self.shell(None, ["echo 'not closed", "ls homebrew sudo-x 'not closed"], "worker", **with_path)
+
+    def test_an_allow_rule_of_the_user(self):
+        path = HOME + "/.claude/settings.json"
+        self.addCleanup(os.unlink, path)
+        for rule, brew in (("Bash(brew *)", None), ("Bash(brew:*)", None), ("Bash(brew list *)", "ask"), ("Bash", "ask")):
+            with open(path, "w") as f:
+                json.dump({"permissions": {"allow": [rule]}}, f)
+            for extra in ({},) + WORKERS:
+                self.shell(brew, ["brew install jq", "brew 'not closed"] if extra else ["brew install jq"], **extra)
+                self.shell("ask", ["sudo ls", "sudo brew list"], **extra)
+        for bad in ("", "[]", '{"permissions": {"allow": 1}}'):
+            with open(path, "w") as f:
+                f.write(bad)
+            self.shell("ask", ["brew list"])
+
+    def test_codex_gets_no_question_for_sudo_and_brew(self):
+        for role in (None, "worker"):
+            self.shell(None, ["sudo ls", "brew list", "sudo rm src/a.py", "sudo 'not closed", "find . -exec brew x \\;"], role, args=["codex"])
+        self.shell("deny", ["sudo git push origin main"], "worker", args=["codex"])
 
     def test_read_only_sub_agent_has_the_limits_of_the_lead(self):
         self.shell("deny", ["rm src/a.py"], agent_id="a1", agent_type="Explore")

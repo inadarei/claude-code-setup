@@ -26,6 +26,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | The owner approves the start of a worker | Yes | Yes | Yes | No | No |
 | Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | No | No |
 | Agents do not read secrets | Yes | **No** (see ADR-30) | Yes | No | No |
+| The owner approves `sudo` and `brew` | Yes | No rule of ours (see ADR-33) | Yes | No | No |
 | Notice about a new version | Yes | No (see ADR-31) | Yes | No | No |
 
 ## Lead
@@ -45,12 +46,27 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 
 | ID | Requirement |
 |---|---|
-| W1 | A worker does not ask the owner for permission for its usual work. The `ask` rules for `sudo` and `brew` are an exception in Claude Code. |
+| W1 | A worker does not ask the owner for permission for its usual work. The commands `sudo` and `brew` are the only exception, and only in Claude Code and Pi (see below). |
 | W2 | A worker cannot push to `main` or `master`, force a push, delete a remote branch, merge a PR, or start an agent. |
 | W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code or Pi. |
 | W4 | A worker uses the same tool as its lead. |
 | W5 | Only the owner merges a PR. |
 | W6 | All requirements apply with and without Herdr. With Herdr, the owner can see, attach to, and steer the worker. |
+
+## Commands that need an approval: `sudo` and `brew`
+
+These requirements apply in Claude Code and Pi to the lead and to the workers.
+
+| ID | Requirement |
+|---|---|
+| A1 | The owner must approve each command that really runs `sudo` or `brew`. This includes a full path, compound commands, `$(...)`, `sh -c`, `find -exec`, and starters such as `env`, `time`, and `xargs`. |
+| A2 | There is no question if the words are only text, for example in a heredoc, in quotes, in a commit message, in a search pattern, or in a file name. |
+| A3 | The command after `sudo` gets all other checks. A refusal is stronger than the question. |
+| A4 | If the hook cannot read a command that contains one of the two words, it asks. |
+| A5 | If the user has `Bash(sudo *)` or `Bash(brew *)` in `permissions.allow` in `~/.claude/settings.json`, the hook does not ask for that command. This applies also in Pi. Without this file, the hook always asks. |
+| A6 | In print mode and JSON mode, Pi cannot ask. It then blocks the command. |
+
+The limit: an unusual form of a command can pass without a question. Examples are a script file that contains `sudo`, and a command for a different computer (`ssh host 'sudo ...'`).
 
 ## Secret files that agents cannot read
 
@@ -109,7 +125,7 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 | U3 | The check never installs an update. |
 | U4 | The check never blocks a session. In Pi, it runs in the background and does not delay the start. It waits for the network for a maximum of 2 seconds. An error gives no output. If an earlier check found a newer version, its line still appears. |
 | U5 | **Privacy:** The request is a plain GET of the file `VERSION` on GitHub, with a generic `User-Agent`. It contains no data about the user, the project, or the installed version. As with each request, GitHub sees the IP address. |
-| U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. |
+| U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. In Pi, the same applies to `pi --offline` and `PI_OFFLINE=1`. |
 | U7 | A worker (`AGENT_ROLE=worker`) does no check. Pi also does no check in print mode and JSON mode, because it cannot show the line. |
 | U8 | Claude Code and Pi each have their own installed version, saved result, and request limit. Each one operates without the other. |
 
@@ -145,14 +161,16 @@ The installer writes only for a tool whose configuration folder exists.
 - **Replaces:** These files contain only our code or data. There is no question and no backup.
 - If `$CODEX_HOME` is set, it replaces `~/.codex`. If `$PI_CODING_AGENT_DIR` is set, it replaces `~/.pi/agent`.
 
-The entries for `~/.claude/settings.json` are: the guard hook, the update check (a `SessionStart` hook), the `ask` rules for `sudo` and `brew`, the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+The entries for `~/.claude/settings.json` are: the guard hook, the update check (a `SessionStart` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+
+The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, because the guard hook now does this function (ADR-33). It does this only if the new `guard.py` is installed and the hook has its entry.
 
 ### Requirements
 
 | ID | Requirement |
 |---|---|
 | I1 | The user can start the installer with `curl -fsSL <url> \| sh`. |
-| I2 | The installer keeps all other settings and hooks of the user. In Codex, it replaces old sandbox and approval settings, and it names each one before the question. |
+| I2 | The installer keeps all other settings and hooks of the user. In Claude Code, it removes only the two `ask` rules above. In Codex, it replaces old sandbox and approval settings, and it names each one before the question. |
 | I3 | Before the question about a settings file, the installer shows a short list of the changes in plain words, not a diff. |
 | I4 | If the installer cannot ask, it skips an existing file that needs a question. |
 | I5 | A failed or damaged download does not change an installed file. If the download of the installer itself stops before the end, the installer does nothing. |
@@ -201,11 +219,12 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-14 | There is no `ask` rule for `rm` or `git push`, because such a rule also stops workers. |
 | 2026-12-15 | `AGENTS.md` has the sections "Engineering standards" and "Honest reports". The [Trail of Bits configuration](https://github.com/trailofbits/claude-code-config) gave the idea. It has no license, so we did not copy the text, but "Honest reports" is a close paraphrase of one of its paragraphs. |
 | 2026-12-15 | The lead can write Markdown files and `tmp/`, but not `AGENTS.md` or `CLAUDE.md`. Git ignores `tmp/` in this repository. |
-| 2026-12-15 | The installer adds entries to `~/.claude/settings.json` and never replaces the file. |
+| 2026-12-15 | The installer adds entries to `~/.claude/settings.json` and never replaces the file. It removes only entries that earlier versions added. |
 | 2026-12-15 | The installer replaces our own files with no question. It asks for files of the user. |
 | 2026-12-15 | Agents do not read secrets by accident. This is on by default. |
 | 2026-12-15 | The setup tells the user about a new version, but the user installs it. This is on by default and has an off switch. |
 | 2026-12-15 | The owner makes releases with one command, `make release`. |
 | 2026-12-15 | The first official version is 1.0. All earlier states are prototypes. |
+| 2026-12-15 | Claude Code and Pi ask the owner only if a command really runs `sudo` or `brew`, not if the words are text. |
 | 2026-12-15 | Pi also shows the update notice, with its own saved version. |
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |

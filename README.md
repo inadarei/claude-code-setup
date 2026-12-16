@@ -6,7 +6,7 @@ curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/ins
 
 # What This Is
 
-A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) for experienced software engineers. 
+A powerful and safe Claude Code setup (with partial support for Antigravity/Codex/Pi.dev, etc. as well) for experienced software engineers. 
 
 <img width="1792" height="1008" alt="image" src="https://github.com/user-attachments/assets/9157522a-a585-4cee-b8e2-eb4297e5b605" />
 
@@ -20,8 +20,8 @@ A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) f
 1. **Separation of duties** The planner and the doer are separate. The main session stays focused on thinking and planning, and workers stay narrowly scoped to one task. That means less drift and fewer surprise edits.
 1. **Token costs optimized**: Cheaper where it can be. Each worker gets a suggested model: Opus for hard work, Sonnet for routine
 1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
-1. **Multi-model**. CLAUDE Code is the focus, but AGENTS.md and other coding harnesses are also reasonably supported
-1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of this setup.
+1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of 
+1. **Multi-harness**. CLAUDE Code is the focus, but AGENTS.md is generic and multiple coding harnesses have partial support for various features. More to come
 
 
 ## Files Affected
@@ -34,7 +34,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
 | Claude Code | `hooks/update_check.py` | `~/.claude/hooks/update_check.py` |
 | Claude Code | `VERSION` | `~/.claude/claude-code-setup/version` |
-| Claude Code | The hook entries, `ask` rules for `sudo` and `brew`, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. All other settings stay. |
+| Claude Code | The hook entries, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. The installer also removes two old `ask` rules (see "The guard hook"). All other settings stay. |
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`) |
 | Codex | `codex/worker.config.toml` | `~/.codex/worker.config.toml` |
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
@@ -51,7 +51,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 If a file exists, the installer does this:
 
 - **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
-- **`settings.json` and `config.toml`:** It shows a short list of what it adds or changes, and asks first. In `settings.json`, it only adds entries. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
+- **`settings.json` and `config.toml`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
 The default answer is "no". If you answer "y", the installer makes a backup first.
@@ -65,6 +65,9 @@ The hook keeps the lead agent (your usual session) away from the code:
 - It refuses a code change and the merge of a PR by the lead. Workers do the changes. The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. It can change files in `docs/`, `tmp/`, and the temporary folders.
 - It asks you before a worker starts.
 - A worker cannot push to `main`, force a push, merge a PR, or start an agent.
+- It asks you before the lead or a worker runs `sudo` or `brew`. It does not ask if the words are only text, for example in a commit message or a search. An unusual form of a command can pass without a question.
+
+Earlier versions used the rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask` for this. They also opened a prompt for text, so the installer removes them. If you have the rule `Bash(brew *)` or `Bash(sudo *)` in `permissions.allow` in `~/.claude/settings.json`, the hook does not ask for that command.
 
 The hook prevents mistakes. It is not a security boundary. It needs `python3` and Claude Code 2.1.295 or later. Without `python3`, the installer does not install it. Open Claude Code sessions can get the hook immediately.
 
@@ -73,7 +76,7 @@ To remove the hook:
 1. In `~/.claude/settings.json`, delete the `PreToolUse` entry whose command contains `guard.py`.
 2. Delete `~/.claude/hooks/guard.py`.
 
-Obey this sequence. An entry without the script blocks the tools.
+Obey this sequence. An entry without the script blocks the tools. After the removal, this setup does not ask before `sudo` and `brew` any more. To get a prompt, add your own `ask` rules.
 
 ## Secrets
 
@@ -98,7 +101,7 @@ When a Claude Code or Pi session starts, you see one line if a newer version of 
 
 The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 3 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
 
-To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Pi, set it in your shell profile.
+To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Pi, set it in your shell profile. `pi --offline` and `PI_OFFLINE=1` also turn the check off.
 
 To remove it from Claude Code:
 
@@ -135,14 +138,15 @@ To remove the Codex part:
 
 ## Pi
 
-[Pi](https://pi.dev) gets the same limits as Claude Code: for the lead, for the workers, and for the secrets. Pi has no permission system, so our extension sends each tool call to `guard.py`. It needs `python3`. If the guard cannot answer, the extension blocks the call and tells you why.
+[Pi](https://pi.dev) gets the same limits as Claude Code: for the lead, for the workers, for `sudo` and `brew`, and for the secrets. Pi has no permission system, so our extension sends each tool call to `guard.py`. It needs `python3`. If the guard cannot answer, the extension blocks the call and tells you why.
 
 After the installation, start Pi again, or enter `/reload`.
 
 The limits:
 
 - With `pi --no-extensions`, there are no limits.
-- In print mode (`pi -p`), Pi cannot ask you. The extension then blocks each call that needs a question.
+- In print mode (`pi -p`), Pi cannot ask you. The extension then blocks each call that needs a question, for example `sudo` and `brew`.
+- The rules `Bash(brew *)` and `Bash(sudo *)` in `permissions.allow` in `~/.claude/settings.json` also stop the question in Pi. If you have only Pi, the question always appears.
 - The guard does not examine the tools of MCP servers and of other extensions, or the commands that you enter with `!`.
 - If `~/.pi/agent/AGENTS.override.md` exists, Pi reads it and ignores our `AGENTS.md`. If you have a `CLAUDE.md` in this folder, Pi ignores it after the installation.
 

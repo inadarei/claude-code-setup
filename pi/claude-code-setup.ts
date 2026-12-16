@@ -30,7 +30,7 @@ function askGuard(event: object): Promise<any> {
 export default function (pi: ExtensionAPI) {
 	// Not async: the start of Pi does not wait. A failed check gives no output.
 	pi.on("session_start", (event, ctx) => {
-		if (!ctx.hasUI || !["startup", "resume"].includes(event.reason)) return;
+		if (!ctx.hasUI || process.env.PI_OFFLINE === "1" || !["startup", "resume"].includes(event.reason)) return;
 		execFile("python3", [join(FOLDER, "update_check.py"), FOLDER], { timeout: 10_000, killSignal: "SIGKILL" }, (_error, stdout) => {
 			try {
 				ctx.ui.notify(JSON.parse(stdout).systemMessage, "info");

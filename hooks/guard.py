@@ -2,12 +2,17 @@
 """PreToolUse hook for Claude Code, and for Codex with the argument "codex". It is a guard against drift, not a security boundary.
 
 Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts.
-Worker (AGENT_ROLE=worker, or a built-in sub-agent): never asks. Cannot push to main, merge, or start agents.
+Worker (AGENT_ROLE=worker, or a built-in sub-agent): cannot push to main, merge, or start agents.
+Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets no other question.
 Codex: only the limits of a worker. A Codex lead gets no answer: the sandbox and the command rules ask.
 Pi (argument "pi"): the same limits as Claude Code, and the secret files. Each call gets an answer (ADR-34).
 """
 import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
 
+CODEX, PI = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"]
+ASK_FIRST = {"sudo", "brew"}
+SUDO_VALUES = {"-u", "-g", "-p", "-h", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user", "--group"}
+STARTERS = {"arch", "caffeinate", "setsid", "stdbuf", "watch"}  # only for ASK_FIRST
 AGENTS = {"claude", "codex", "agy", "gemini", "grok", "pi"}
 NOT_A_START = {"--version", "-v", "-h", "mcp", "plugin", "features", "config", "doctor", "update", "models", "agents"}
 PI_NOT_A_START = {"--version", "-v", "-h", "--list-models", "install", "remove", "uninstall", "update", "list", "config", "mcp"}
@@ -89,9 +94,13 @@ def split(command):
             elif words[0] == "command" and words[1:2] in (["-v"], ["-V"]):
                 return
             elif os.path.basename(words[0]) in WRAPPERS:
+                values = {"-u", "-s", "-k", "-I"}
+                if os.path.basename(words[0]) == "sudo" and not CODEX:
+                    values = SUDO_VALUES
+                    result.append(("sudo", words[1:], []))
                 words = words[1:]
                 while words and re.match(r"-|\d+[smhd]?$", words[0]):
-                    words = words[2 if words[0] in {"-u", "-s", "-k", "-I"} else 1:]
+                    words = words[2 if words[0] in values else 1:]
             else:
                 break
         if not words:
@@ -143,6 +152,39 @@ def split(command):
             name, variables[name] = t.split("=", 1)[0], t.split("=", 1)[1]
         current.append(t)
     return result
+
+
+def runs(command):
+    """Return the names in ASK_FIRST that the command really runs."""
+    found = set()
+    for name, args, _ in split(command):
+        inner = []
+        if name in ASK_FIRST:
+            found.add(name)
+        elif name == "eval":
+            inner = args
+        elif name in {"sh", "bash", "zsh", "dash"}:
+            inner = [b for a, b in zip(args, args[1:]) if re.match(r"-\w*c$", a)][:1]
+        elif name in STARTERS:
+            while args and re.match(r"-|\d", args[0]):
+                args = args[1:]
+            inner = args[:1] if len(args) == 1 else [shlex.join(args)]
+        elif name in {"find", "fd"}:
+            starts = [i + 1 for i, a in enumerate(args) if a in {"-exec", "-execdir", "-ok", "-okdir", "-x", "-X", "--exec", "--exec-batch"}]
+            inner = [shlex.join(args[i:args.index(";", i) if ";" in args[i:] else None]) for i in starts]
+        if inner:
+            found |= runs(" ".join(inner) if name == "eval" else "\n".join(inner))
+    return found
+
+
+def user_allows():
+    """Return the names in ASK_FIRST with an allow rule of the user. An answer "ask" would be stronger than this rule."""
+    try:
+        with open(os.path.expanduser("~/.claude/settings.json"), encoding="utf-8") as f:
+            rules = json.load(f)["permissions"]["allow"]
+        return {n for n in ASK_FIRST if "Bash(%s *)" % n in rules or "Bash(%s:*)" % n in rules}
+    except Exception:  # no file, or no such rules
+        return set()
 
 
 def steps(command, cwd):
@@ -252,7 +294,13 @@ def decide(event):
     tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
     worker = os.environ.get("AGENT_ROLE") == "worker" or (event.get("agent_id") and event.get("agent_type") not in READ_ONLY_AGENTS)
     if tool == "Bash":
-        return (worker_shell if worker else lead_shell)(data["command"], cwd)
+        answer = (worker_shell if worker else lead_shell)(data["command"], cwd)
+        if answer and answer[0] == "deny":
+            return answer
+        names = runs(data["command"]) - user_allows()
+        if names:
+            return "ask", " | ".join(["This command runs " + " and ".join(sorted(names))] + ([answer[1]] if answer else []))
+        return answer
     if tool in {"Agent", "Task", "Workflow"}:
         kind = data.get("subagent_type") or tool
         if kind in READ_ONLY_AGENTS:
@@ -334,21 +382,31 @@ def decide_pi(event):
             return "deny", "This glob can match a .env file. Use a smaller glob, or no glob"
 
 
+def names_in(text):
+    """Return the names in ASK_FIRST that are in a command that the hook cannot read."""
+    try:
+        text = json.loads(text)["tool_input"]["command"]  # not the folder or the description
+    except (ValueError, KeyError, TypeError):
+        pass
+    return set(re.findall(r"(?<![\w-])(sudo|brew)(?![\w-])", text)) - user_allows()
+
+
 if __name__ == "__main__":
-    codex, pi = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"]
-    if codex and os.environ.get("AGENT_ROLE") != "worker":
+    if CODEX and os.environ.get("AGENT_ROLE") != "worker":
         sys.exit()
     text = sys.stdin.read()
     try:
-        answer = (decide_codex if codex else decide_pi if pi else decide)(json.loads(text))
+        answer = (decide_codex if CODEX else decide_pi if PI else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
         if os.environ.get("AGENT_ROLE") != "worker" and '"agent_id"' not in text:
             answer = "ask", "The guard hook cannot check this: %s" % e
         elif re.search(r"git\b.*\bpush|pr merge", text):
             answer = "deny", "The guard hook cannot read this. Run the push as a separate, simple command"
+        elif not CODEX and names_in(text):
+            answer = "ask", "The guard hook cannot read this command. It contains " + " and ".join(sorted(names_in(text)))
         else:
             answer = None
-    if pi and not answer:
+    if PI and not answer:
         answer = "allow", ""
     if answer:
         output = {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}

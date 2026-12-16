@@ -66,6 +66,20 @@ class Guard(unittest.TestCase):
             self.check("allow", tool, ["docs/a.py", "GUIDE.md", "@GUIDE.md", REPO + "/tmp/a"], [None])
         self.check("ask", "bash", ["pi x", "pi -p x", "env AGENT_ROLE=worker pi --model m x", "hc run --bg --name w pi x", "codex exec x", "echo 'not closed"], [None])
 
+    def test_sudo_and_brew(self):
+        self.check("ask", "bash", ["sudo ls", "brew install x", "ls && /opt/x/bin/brew list", "env A=1 sudo -u root ls", "sh -c 'brew list'", "echo $(brew list)", "brew 'not closed"])
+        self.check("allow", "bash", ["echo 'sudo ls'", "git commit -m 'Use brew and sudo'", "rg sudo src", "cat <<'E'\nsudo ls\nbrew list\nE", "cat src/brew"])
+        self.check("deny", "bash", ["sudo cat .env", "sudo pi x && cat .env"])
+        self.check("deny", "bash", ["sudo rm src/a.py"], [None])
+        self.check("deny", "bash", ["sudo git push origin main", "sudo pi x"], ["worker"])
+        settings = HOME + "/.claude/settings.json"  # a user who also has Claude Code
+        write(settings, json.dumps({"permissions": {"allow": ["Bash(brew *)"]}}))
+        try:
+            self.check("allow", "bash", ["brew list"])
+            self.check("ask", "bash", ["sudo ls"])
+        finally:
+            shutil.rmtree(HOME + "/.claude")
+
     def test_worker(self):
         self.check("allow", "bash", ["rm src/a.py", "git push origin HEAD:x"], ["worker"])
         self.check("allow", "edit", ["src/a.py"], ["worker"])
@@ -189,7 +203,7 @@ class Extension(unittest.TestCase):
         agent = BASE + "/session-agent"
         write(agent + "/claude-code-setup/update_check.py", script)
         job = json.dumps({"reason": reason, "hasUI": ui, "stale": stale})
-        r = subprocess.run([shutil.which("node"), BASE + "/session.mjs", AGENT + "/extensions/claude-code-setup.ts", job], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment(**dict({"PI_CODING_AGENT_DIR": agent}, **env)), timeout=30)
+        r = subprocess.run([shutil.which("node"), BASE + "/session.mjs", AGENT + "/extensions/claude-code-setup.ts", job], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment(**dict({"PI_CODING_AGENT_DIR": agent, "PI_OFFLINE": "0"}, **env)), timeout=30)
         self.assertEqual((r.returncode, r.stderr), (0, b""))
         return r.stdout.decode()
 
@@ -200,6 +214,7 @@ class Extension(unittest.TestCase):
         for reason in ("reload", "new", "fork"):
             self.assertEqual(self.session(script, reason), "")
         self.assertEqual(self.session(script, ui=False), "")
+        self.assertEqual(self.session(script, PI_OFFLINE="1"), "")
         self.assertEqual(self.session(script, stale=True), "")  # the session is replaced before the answer
 
     def test_a_failed_update_check_gives_no_output(self):
@@ -273,7 +288,7 @@ class RealPi(unittest.TestCase):
         """Run the calls. answer: the reply to each question, or None for the print mode. Return the results and the questions."""
         self.server.calls, self.server.results = calls, []
         command = ["pi", "--provider", "false", "--model", "m", "--no-session", *options]
-        env = environment(role, PI_OFFLINE="1")
+        env = environment(role, PI_OFFLINE="1", PATH=BASE + "/stand-ins:" + os.environ["PATH"])
         questions = []
         if answer is None:
             subprocess.run(command + ["-p", "go"], cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=60)
@@ -296,7 +311,7 @@ class RealPi(unittest.TestCase):
         self.assertEqual(len(self.server.results), len(calls))
         return self.server.results, questions
 
-    def update(self, commands=(), installed="1.0", latest=None, want=0, role=None, offline=False, slow=False, **more):
+    def update(self, commands=(), wait_first=False, installed="1.0", latest=None, want=0, role=None, offline=False, slow=False, options=(), **more):
         """Start Pi with a saved version and answer one prompt. Return the events, after `want` notices and a quiet time."""
         agent = BASE + "/update-agent"
         shutil.rmtree(agent, ignore_errors=True)
@@ -310,9 +325,9 @@ class RealPi(unittest.TestCase):
             self.server.go.set()
         self.server.calls, self.server.results = [("bash", {"command": "echo ok-shell"})], []
         raw = "http://127.0.0.1:%d" % (1 if offline else self.server.server_port)
-        env = environment(role, PI_OFFLINE="1", PI_CODING_AGENT_DIR=agent, INSTALLER_REPO_RAW=raw, no_proxy="*", **more)
+        env = environment(role, **dict({"PI_OFFLINE": "0", "PI_CODING_AGENT_DIR": agent, "INSTALLER_REPO_RAW": raw, "no_proxy": "*"}, **more))  # 0: no requests of Pi itself, but not the offline mode
         env = {k: v for k, v in env.items() if k != "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK" or k in more}
-        p = subprocess.Popen(["pi", "--provider", "false", "--model", "m", "--mode", "rpc"], cwd=REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(["pi", "--provider", "false", "--model", "m", "--mode", "rpc", *options], cwd=REPO, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         events = []
         reader = threading.Thread(target=lambda: [events.append(json.loads(line)) for line in p.stdout], daemon=True)
         reader.start()
@@ -325,6 +340,8 @@ class RealPi(unittest.TestCase):
 
         try:
             for number, command in enumerate(list(commands) or [{"type": "prompt", "message": "go"}]):
+                if wait_first and command == {"type": "new_session"}:
+                    until(lambda: self.notices(events))  # a replaced session gets no line
                 command = command(events) if callable(command) else command
                 p.stdin.write(json.dumps(dict(command, id="c%d" % number)).encode() + b"\n")
                 p.stdin.flush()
@@ -375,6 +392,11 @@ class RealPi(unittest.TestCase):
         self.update(latest="1.1", role="worker")
         self.assertEqual(self.server.version_requests, [])
 
+    def test_update_pi_offline(self):
+        for more in ({"PI_OFFLINE": "1"}, {"PI_OFFLINE": "true"}, {"options": ["--offline"]}):
+            self.update(latest="1.1", **more)
+            self.assertEqual(self.server.version_requests, [])
+
     def test_update_print_mode(self):
         path = AGENT + "/claude-code-setup/"
         shutil.copy(os.path.join(ROOT, "hooks", "update_check.py"), path)
@@ -382,7 +404,7 @@ class RealPi(unittest.TestCase):
         write(path + "update-check.json", json.dumps({"next": time.time() + 3600, "latest": "1.1"}))
         self.server.calls = []
         try:
-            r = subprocess.run(["pi", "--provider", "false", "--model", "m", "--no-session", "-p", "go"], cwd=REPO, env=environment(PI_OFFLINE="1", INSTALLER_REPO_RAW="http://127.0.0.1:1"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            r = subprocess.run(["pi", "--provider", "false", "--model", "m", "--no-session", "-p", "go"], cwd=REPO, env=environment(PI_OFFLINE="0", INSTALLER_REPO_RAW="http://127.0.0.1:1"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         finally:
             for name in ("update_check.py", "version", "update-check.json"):
                 os.unlink(path + name)
@@ -396,8 +418,8 @@ class RealPi(unittest.TestCase):
     def test_update_resumed_and_replaced_session(self):
         resume = lambda events: {"type": "switch_session", "sessionPath": [e for e in events if e.get("command") == "get_state"][0]["data"]["sessionFile"]}
         commands = [{"type": "prompt", "message": "go"}, {"type": "get_state"}, {"type": "new_session"}]
-        self.update(commands, want=1)  # no second line for a new session
-        self.update(commands + [resume], want=2)
+        self.update(commands, wait_first=True, want=1)  # no second line for a new session
+        self.update(commands + [resume], wait_first=True, want=2)
         self.update([{"type": "new_session"}], latest="1.1", slow=True)  # replaced before the answer: no line and no error
 
     def test_lead(self):
@@ -429,6 +451,34 @@ class RealPi(unittest.TestCase):
         self.assertIn("The owner said no", r[0])
         r, _ = self.pi(call)
         self.assertIn("Pi cannot ask the owner", r[0])
+
+    def test_sudo_and_brew(self):
+        ran = BASE + "/ran"
+        for name in ("sudo", "brew"):  # harmless programs that are first on the PATH
+            write(BASE + "/stand-ins/" + name, '#!/bin/sh\necho "stand-in %s $*" | tee -a "%s"\n' % (name, ran))
+            os.chmod(BASE + "/stand-ins/" + name, 0o755)
+        runs = [("bash", {"command": "sudo false-command"}), ("bash", {"command": "echo a && brew false-command"})]
+        text = [("bash", {"command": "echo 'sudo x' && echo 'brew x'"}), ("bash", {"command": "cat <<'E'\nsudo x\nbrew x\nE"})]
+        try:
+            for role in (None, "worker"):
+                with self.subTest(role=role):
+                    r, questions = self.pi(runs + text, role, answer=True)
+                    self.assertEqual(questions, ["This command runs sudo", "This command runs brew"])
+                    with open(ran) as f:
+                        self.assertEqual(f.read(), "stand-in sudo false-command\nstand-in brew false-command\n")
+                    os.unlink(ran)
+                    self.assertIn("sudo x\nbrew x", r[2])
+                    self.assertIn("sudo x\nbrew x", r[3])
+                    r, questions = self.pi(runs, role, answer=False)
+                    self.assertEqual(len(questions), 2)
+                    self.assertIn("The owner said no", r[0])
+                    r, _ = self.pi(runs + text, role)  # print mode
+                    for blocked in r[:2]:
+                        self.assertIn("Pi cannot ask the owner", blocked)
+                    self.assertIn("sudo x\nbrew x", r[2])
+                    self.assertFalse(os.path.exists(ran))
+        finally:
+            shutil.rmtree(BASE + "/stand-ins")
 
     def test_secrets(self):
         for role in (None, "worker"):

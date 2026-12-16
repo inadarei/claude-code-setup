@@ -1,10 +1,6 @@
 {
   "permissions": {
-    "defaultMode" : "bypassPermissions",
-    "ask": [
-      "Bash(sudo *)",
-      "Bash(brew *)"
-    ]
+    "defaultMode" : "bypassPermissions"
   },
   "env": {
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
