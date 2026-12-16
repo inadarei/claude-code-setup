@@ -81,7 +81,7 @@ The limits:
 - Your app can still read `.env`. Tools such as `git`, `ssh`, and `gh` can still use their own files.
 - An agent also cannot change these files with its Edit and Write tools. Make your `.env` file yourself.
 - A `deny` rule always wins. If you have the same rule in `allow` or `ask`, it has no effect.
-- Codex does not have these rules. There, they stop `git push` and `hc`. See ADR-30 in [`docs/architecture-v3.md`](docs/architecture-v3.md).
+- Codex does not have these rules. There, they stop `git push` and `hc`. See ADR-30 in [`docs/architecture.md`](docs/architecture.md).
 
 To remove one rule, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
 

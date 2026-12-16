@@ -1,41 +1,151 @@
 # Requirements
 
+This document says what the setup does today. The reasons and the technical details are in [`architecture.md`](architecture.md).
+
 ## Purpose
 
-This repository supplies one set of agent instructions and one Claude Code settings file. An installer copies them to the computer of the user.
+Agents can ignore text. This setup thus has two parts:
 
-## Installer requirements
+- `AGENTS.md` contains the guidance that a program cannot check.
+- A hook, permission rules, and sandbox settings enforce the rules that a program can check.
+
+The setup prevents mistakes by an agent. It is not a security boundary against a malicious agent.
+
+## Terms
+
+- **Owner:** the human who uses the setup.
+- **Lead:** the agent session that talks with the owner. It discusses, does research, and plans.
+- **Worker:** an agent that does one approved task. It is a separate process with `AGENT_ROLE=worker`, or a built-in sub-agent of Claude Code.
+
+## What each tool enforces
+
+| Function | Claude Code | Codex | Antigravity | Grok |
+|---|---|---|---|---|
+| Instructions (`AGENTS.md`) | Yes | Yes | Yes | Yes |
+| The lead cannot change code | Yes, refused | Yes, but the owner can approve a change | No | No |
+| The owner approves the start of a worker | Yes | Yes | No | No |
+| Limits of a worker | Yes | Yes, after the owner trusts the hook | No | No |
+| Agents do not read secrets | Yes | **No** (see ADR-30) | No | No |
+
+## Lead
 
 | ID | Requirement |
 |---|---|
-| R1 | The user can start the installer with `curl -fsSL <url> \| sh`. |
-| R2 | The installer installs `AGENTS.md` for each supported tool that has a configuration folder. |
-| R3 | The installer installs `.claude/settings.local.json` to `~/.claude/settings.local.json` if `~/.claude` exists. |
-| R4 | The installer does not create the main configuration folder of a tool. |
-| R5 | If a destination file exists, the installer asks `Should I overwrite [N/y]`. The default answer is "no". |
-| R6 | If the answer is "no", the installer skips the file and continues. |
-| R7 | If the answer is "yes", the installer makes a backup with a timestamp before it overwrites the file. |
-| R8 | If the installer cannot ask the question, it skips the existing file. |
-| R9 | A failed download does not change an existing file. |
-| R10 | At the end, the installer shows which files it installed, skipped, or failed to install. |
-| R11 | If an operation fails, the installer continues with the other files. At the end, it exits with a nonzero status. |
-| R12 | If the installer cannot make a backup, it does not overwrite the file. A backup never replaces an earlier backup. |
-| R13 | If a destination is a symbolic link, the installer writes to the target of the link and keeps the link. |
-| R14 | If the installer finds no tool folder, it tells the user. |
-| R15 | After the installer installs the settings file, it tells the user that the file enables `bypassPermissions`. |
-| R16 | If the download of the installer stops before the end, the installer does nothing. |
+| L1 | Each session is a lead, unless it is started as a worker. |
+| L2 | The lead can change all files in `docs/`, `tmp/`, and the temporary folders, and the file `README.md`. |
+| L3 | In Claude Code, the lead can also create and edit each Markdown file (`*.md`) in a Git repository, but not `AGENTS.md` or `CLAUDE.md`. It cannot delete or move a Markdown file outside `docs/` and the temporary folders. In Codex, such a file needs an approval. |
+| L4 | The lead cannot change other files. Claude Code refuses the change, and the reason tells the lead to use a worker. Codex asks the owner. This applies to the edit tools and to shell commands. |
+| L5 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. The secret files below are an exception. |
+| L6 | The owner must approve the start of each worker. The prompt shows the name and the model. |
+| L7 | The lead can commit and push without a prompt, also to `main`. Documentation goes directly to `main`, with no branch and no PR. |
+| L8 | The lead cannot merge a PR. It also cannot run or type commands in another Herdr terminal (`hc exec`, `hc keys`, `hc put`). |
 
-## Destinations
+## Worker
 
-| Tool | Condition | Destination of `AGENTS.md` |
+| ID | Requirement |
+|---|---|
+| W1 | A worker does not ask the owner for permission for its usual work. The `ask` rules for `sudo` and `brew` are an exception in Claude Code. |
+| W2 | A worker cannot push to `main` or `master`, force a push, delete a remote branch, merge a PR, or start an agent. |
+| W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code. |
+| W4 | A worker uses the same tool as its lead. |
+| W5 | Only the owner merges a PR. |
+| W6 | All requirements apply with and without Herdr. With Herdr, the owner can see, attach to, and steer the worker. |
+
+## Secret files that agents cannot read
+
+In Claude Code, the lead and the workers cannot read these files. The installer adds one `deny` rule for each line to `~/.claude/settings.json`.
+
+| Location | Blocked | Contents |
 |---|---|---|
-| Claude Code | `~/.claude` exists | `~/.claude/CLAUDE.md` |
-| Codex | `$CODEX_HOME` exists (default: `~/.codex`) | `AGENTS.md` in that folder |
-| Antigravity | `~/.gemini` exists | `~/.gemini/config/AGENTS.md` |
-| Grok | `~/.grok` exists | `~/.grok/AGENTS.md` |
+| Home folder | `~/.ssh/` | SSH keys |
+| Home folder | `~/.gnupg/` | GPG keys |
+| Home folder | `~/.aws/` | AWS credentials |
+| Home folder | `~/.azure/` | Azure credentials |
+| Home folder | `~/.config/gcloud/` | Google Cloud credentials |
+| Home folder | `~/.kube/` | Kubernetes credentials |
+| Home folder | `~/.config/gh/` | GitHub command-line login |
+| Home folder | `~/.docker/config.json` | Docker registry logins |
+| Home folder | `~/.git-credentials` | Git passwords |
+| Home folder | `~/.netrc` | Logins for network tools |
+| Home folder | `~/.npmrc` | npm tokens |
+| Home folder | `~/.pypirc` | PyPI tokens |
+| Home folder | `~/Library/Keychains/` | macOS Keychain |
+| Each folder, at each depth | `.env` | Project secrets |
+| Each folder, at each depth | `.env.local` | Project secrets |
+| Each folder, at each depth | `.env.production` | Project secrets |
 
-## Decisions
+`.env.example` stays readable.
 
-- **D1 (2026-12-14):** Version 2 contains only `AGENTS.md` and `.claude/settings.local.json`. The commands, hooks, and scripts of version 1 are removed. The `v1` tag keeps them.
-- **D2 (2026-12-14):** The installer installs the instructions for all tools that it finds, not only for the first tool.
-- **D3 (2026-12-14):** Use in CI is out of scope.
+The limits:
+
+- The rules apply to the file tools, and to shell commands that Claude Code recognizes, such as `cat`. A script, or a command such as `grep -r`, can still read the files.
+- The rules also block the Edit and Write tools. The owner must make a `.env` file.
+- Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
+- Codex does not have this protection.
+
+## Installer
+
+### Destinations
+
+The installer writes only for a tool whose configuration folder exists.
+
+| Tool | Destination | What the installer does |
+|---|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` | Asks, then replaces |
+| Claude Code | `~/.claude/hooks/guard.py` | Replaces |
+| Claude Code | `~/.claude/settings.json` | Asks, then adds only our entries |
+| Codex | `~/.codex/AGENTS.md` | Asks, then replaces |
+| Codex | `~/.codex/worker.config.toml` | Asks, then replaces |
+| Codex | `~/.codex/hooks/guard.py` | Replaces |
+| Codex | `~/.codex/rules/claude-code-setup.rules` | Replaces |
+| Codex | `~/.codex/config.toml` | Asks, then changes only the necessary settings |
+| Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then replaces |
+| Grok | `~/.grok/AGENTS.md` | Asks, then replaces |
+
+- **Asks:** The default answer is "no". After "yes", the installer makes a backup first. It asks only if the file exists and is different.
+- **Replaces:** These files contain only our code. There is no question and no backup.
+- If `$CODEX_HOME` is set, it replaces `~/.codex`.
+
+The entries for `~/.claude/settings.json` are: the hook, the `ask` rules for `sudo` and `brew`, the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+
+### Requirements
+
+| ID | Requirement |
+|---|---|
+| I1 | The user can start the installer with `curl -fsSL <url> \| sh`. |
+| I2 | The installer keeps all other settings and hooks of the user. In Codex, it replaces old sandbox and approval settings, and it names each one before the question. |
+| I3 | Before the question about a settings file, the installer shows a short list of the changes in plain words, not a diff. |
+| I4 | If the installer cannot ask, it skips an existing file that needs a question. |
+| I5 | A failed or damaged download does not change an installed file. If the download of the installer itself stops before the end, the installer does nothing. |
+| I6 | If the installer cannot make a backup, it does not change the file. A backup never replaces an earlier backup. |
+| I7 | If a destination is a symbolic link, the installer writes to its target and keeps the link. |
+| I8 | If one operation fails, the installer continues with the other files. At the end, it exits with a nonzero status. |
+| I9 | At the end, the installer lists the installed, skipped, and failed files. If there is nothing to do, it prints "Everything is up to date." |
+| I10 | The installer does not make the main configuration folder of a tool. If it finds no tool, it tells the user. |
+| I11 | The installer tells the user about each manual step, for example to trust the hook in Codex. |
+| I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
+| I13 | The user can remove the setup. The README gives the steps. |
+
+The hook needs `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command.
+
+## Out of scope
+
+- Use in CI.
+- Enforcement in Antigravity and Grok.
+
+## Product decisions
+
+These decisions are in force. Technical decisions are in [`architecture.md`](architecture.md).
+
+| Date | Decision |
+|---|---|
+| 2026-12-14 | The installer installs the instructions for all tools that it finds, not only for the first one. |
+| 2026-12-14 | The lead never writes code. In Claude Code, the hook refuses and does not ask. |
+| 2026-12-14 | The approval uses the native prompt of each tool. In Claude Code, "Yes" is the selected answer when the prompt opens. The owner accepts this. |
+| 2026-12-14 | Each usual session is a lead. The owner does not need a special command. |
+| 2026-12-14 | There is no `ask` rule for `rm` or `git push`, because such a rule also stops workers. |
+| 2026-12-15 | `AGENTS.md` has the sections "Engineering standards" and "Honest reports". The [Trail of Bits configuration](https://github.com/trailofbits/claude-code-config) gave the idea. It has no license, so we did not copy the text, but "Honest reports" is a close paraphrase of one of its paragraphs. |
+| 2026-12-15 | The lead can write Markdown files and `tmp/`, but not `AGENTS.md` or `CLAUDE.md`. Git ignores `tmp/` in this repository. |
+| 2026-12-15 | The installer adds entries to `~/.claude/settings.json` and never replaces the file. |
+| 2026-12-15 | The installer replaces our own files with no question. It asks for files of the user. |
+| 2026-12-15 | Agents do not read secrets by accident. This is on by default. |
