@@ -101,11 +101,12 @@ Searches:
 - A recursive search (`rg`, `grep -r`, or the tool `grep` of Pi) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it.
 - A search of a project is permitted, also if the project contains a `.env` file.
 - A search is refused if it names a `.env` file, or has a glob for such files, for example `rg -g '.env*'`. A glob for all files (`*`, `**/*`) and a glob that only excludes files (`!dist`) are permitted.
+- A search that starts above a secret folder or file of the home folder is refused if its glob aims at it, for example `rg -g '.ssh/**' KEY ~`. The same glob is permitted in a project, because the project does not contain this folder.
 
 The limits:
 
 - The rules apply to the file tools, and to usual shell commands, such as `cat`. A script can still read the files.
-- A permitted search can show lines of a secret file: `grep -r KEY .` shows lines of `.env`, and `grep -r KEY ~` shows lines of files in `~/.ssh`. In Pi, the tool `grep` excludes the `.env` files only if the model gives no glob.
+- A permitted search can show lines of a secret file: `grep -r KEY .` shows lines of `.env`, and `grep -r KEY ~` shows lines of files in `~/.ssh`. In Pi, the tool `grep` excludes the `.env` files only if the model gives no glob. A glob that does not clearly aim at a secret folder is permitted, for example `.config/**` or `id_*` from `~` (ADR-38).
 - The rules also block the tools that edit and write files. The owner must make a `.env` file.
 - Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
 - In Codex, the protection operates only after the owner trusts the hook. `codex exec` gives no message if the hook is not trusted. Text that an agent types into an open shell is not examined.
