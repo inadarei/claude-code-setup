@@ -1,5 +1,7 @@
 # Installation
 
+To install on your entire system (e.g. laptop) in your $HOME:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 ```
