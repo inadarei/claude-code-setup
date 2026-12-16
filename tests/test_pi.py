@@ -7,7 +7,7 @@ import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
-EXTENSION = os.path.join(ROOT, "pi", "claude-code-setup.ts")
+EXTENSION = os.path.join(ROOT, "pi", "inadarei-claude-code-setup.ts")
 BASE = os.path.realpath(tempfile.mkdtemp(prefix=".pi-test-", dir=TESTS))  # not in /tmp: temporary files are free
 HOME, REPO, AGENT = (os.path.join(BASE, n) for n in ("home", "repo", "home/.pi/agent"))
 SECRET = "FALSE-SECRET"
@@ -168,7 +168,7 @@ class Extension(unittest.TestCase):
     def call(self, tool="bash", data=None, role=None, ui=True, answer=True, agent=AGENT, **env):
         write(BASE + "/driver.mjs", DRIVER)
         job = {"event": {"toolName": tool, "input": data or {"command": "pi x"}}, "ui": ui, "answer": answer}
-        r = subprocess.run([shutil.which("node"), BASE + "/driver.mjs", agent + "/extensions/claude-code-setup.ts", json.dumps(job), REPO], stdout=subprocess.PIPE, env=environment(role, **dict({"PI_CODING_AGENT_DIR": agent}, **env)), check=True, timeout=30)
+        r = subprocess.run([shutil.which("node"), BASE + "/driver.mjs", agent + "/extensions/inadarei-claude-code-setup.ts", json.dumps(job), REPO], stdout=subprocess.PIPE, env=environment(role, **dict({"PI_CODING_AGENT_DIR": agent}, **env)), check=True, timeout=30)
         return json.loads(r.stdout)
 
     def blocked(self, out, why):
@@ -203,7 +203,7 @@ class Extension(unittest.TestCase):
         agent = BASE + "/session-agent"
         write(agent + "/claude-code-setup/update_check.py", script)
         job = json.dumps({"reason": reason, "hasUI": ui, "stale": stale})
-        r = subprocess.run([shutil.which("node"), BASE + "/session.mjs", AGENT + "/extensions/claude-code-setup.ts", job], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment(**dict({"PI_CODING_AGENT_DIR": agent, "PI_OFFLINE": "0"}, **env)), timeout=30)
+        r = subprocess.run([shutil.which("node"), BASE + "/session.mjs", AGENT + "/extensions/inadarei-claude-code-setup.ts", job], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment(**dict({"PI_CODING_AGENT_DIR": agent, "PI_OFFLINE": "0"}, **env)), timeout=30)
         self.assertEqual((r.returncode, r.stderr), (0, b""))
         return r.stdout.decode()
 
@@ -284,11 +284,11 @@ class RealPi(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def pi(self, calls, role=None, answer=None, options=()):
+    def pi(self, calls, role=None, answer=None, options=(), **more):
         """Run the calls. answer: the reply to each question, or None for the print mode. Return the results and the questions."""
         self.server.calls, self.server.results = calls, []
         command = ["pi", "--provider", "false", "--model", "m", "--no-session", *options]
-        env = environment(role, PI_OFFLINE="1", PATH=BASE + "/stand-ins:" + os.environ["PATH"])
+        env = environment(role, PI_OFFLINE="1", PATH=BASE + "/stand-ins:" + os.environ["PATH"], **more)
         questions = []
         if answer is None:
             subprocess.run(command + ["-p", "go"], cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=60)
@@ -518,8 +518,33 @@ class RealPi(unittest.TestCase):
         self.assertIn("ok-shell", r[0])
         self.assertIn("The lead cannot change files", r[1])
 
+    def test_upgrade_from_the_old_name(self):
+        agent, log = BASE + "/upgrade-agent", BASE + "/guard-calls"
+        old, new = (agent + "/extensions/" + name for name in ("claude-code-setup.ts", "inadarei-claude-code-setup.ts"))
+        write(agent + "/models.json", open(AGENT + "/models.json").read())
+        write(old, open(EXTENSION).read())
+        env = environment(PI_CODING_AGENT_DIR=agent, INSTALLER_REPO_RAW="file://" + ROOT)
+        r = subprocess.run(["sh", ROOT + "/installer.sh"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(os.listdir(agent + "/extensions"), ["inadarei-claude-code-setup.ts"])
+        guard_py = agent + "/claude-code-setup/guard.py"
+        text = open(guard_py).read()
+        write(guard_py, text.replace('if __name__ == "__main__":\n', 'if __name__ == "__main__":\n    open(%r, "a").write("call\\n")\n' % log, 1))
+
+        def guard_calls():
+            write(log, "")
+            r, _ = self.pi([("bash", {"command": "echo ok-shell"}), ("bash", {"command": "rm src/a.py"})], PI_CODING_AGENT_DIR=agent)
+            self.assertIn("ok-shell", r[0])
+            self.assertIn("The lead cannot change files", r[1])
+            with open(log) as f:
+                return f.read().count("call")
+
+        self.assertEqual(guard_calls(), 2)  # one for each tool call
+        shutil.copy(new, old)  # with both names, there is a second call for the permitted command
+        self.assertEqual(guard_calls(), 3)
+
     def test_link_to_the_extension(self):
-        path, target = AGENT + "/extensions/claude-code-setup.ts", HOME + "/dotfiles/extension.ts"
+        path, target = AGENT + "/extensions/inadarei-claude-code-setup.ts", HOME + "/dotfiles/extension.ts"
         shutil.move(path, target)
         os.symlink(target, path)
         try:

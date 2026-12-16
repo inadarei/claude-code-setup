@@ -156,7 +156,7 @@ The installer writes only for a tool whose configuration folder exists.
 | Pi | `~/.pi/agent/claude-code-setup/guard.py` | Replaces |
 | Pi | `~/.pi/agent/claude-code-setup/update_check.py` | Replaces |
 | Pi | `~/.pi/agent/claude-code-setup/version` | Replaces |
-| Pi | `~/.pi/agent/extensions/claude-code-setup.ts` | Replaces |
+| Pi | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` | Replaces |
 | Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then replaces |
 | Grok | `~/.grok/AGENTS.md` | Asks, then replaces |
 
@@ -186,6 +186,7 @@ The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `per
 | I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
 | I13 | The user can remove the setup. The README gives the steps. |
 | I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, and Pi. |
+| I15 | The first name of the Pi extension was `claude-code-setup.ts`. The installer removes this old file only if it is ours and the new file is installed correctly. If the old file is a symbolic link, the installer removes only the link. It names the removed file at the end. |
 
 The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
 
@@ -229,6 +230,7 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The owner makes releases with one command, `make release`. |
 | 2026-12-15 | The first official version is 1.0. All earlier states are prototypes. |
 | 2026-12-15 | Claude Code and Pi ask the owner only if a command really runs `sudo` or `brew`, not if the words are text. |
+| 2026-12-15 | The Pi extension has the name `inadarei-claude-code-setup.ts`, because Pi shows this name to the user. |
 | 2026-12-15 | Pi also shows the update notice, with its own saved version. |
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |
 | 2026-12-15 | Codex also protects the secrets and shows the update notice, both with hooks. The line can appear with the first message. |

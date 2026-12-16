@@ -25,7 +25,7 @@ exit 0
 STUB
 chmod +x "$WORK/stub/codex"
 PATH="$WORK/stub:$PATH"
-cp "$ROOT/pi/claude-code-setup.ts" "$SRC/pi/"
+cp "$ROOT/pi/inadarei-claude-code-setup.ts" "$SRC/pi/"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
 printf '# new check\n' >"$SRC/hooks/update_check.py"
 printf '1.1\n' >"$SRC/VERSION"
@@ -1381,7 +1381,7 @@ check 'AGENTS.md' content_is "$H/.codex/AGENTS.md" "$NEW"
 check 'no config.toml' missing "$H/.codex/config.toml"
 check 'says why' out_has 'need python3 and the codex command'
 
-PIEXT=extensions/claude-code-setup.ts
+PIEXT=extensions/inadarei-claude-code-setup.ts
 PIGUARD=claude-code-setup/guard.py
 
 begin 'Pi: fresh install'
@@ -1390,7 +1390,7 @@ run_notty
 check 'exit 0' status_is 0
 check 'AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$NEW"
 check 'guard.py' content_is "$H/.pi/agent/$PIGUARD" "$NEWGUARD"
-check 'extension' cmp -s "$ROOT/pi/claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
+check 'extension' cmp -s "$ROOT/pi/inadarei-claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
 check 'no hooks folder: Pi warns about it' missing "$H/.pi/agent/hooks"
 check 'no .claude' missing "$H/.claude"
 check 'manual step' out_has 'enter /reload'
@@ -1434,7 +1434,7 @@ check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
 check 'Pi: the old version stays' content_is "$H/$PIVERSION" 1.0
 check 'Pi: the saved result stays' content_is "$H/$PICACHE" saved
 
-for part in AGENTS.md hooks/guard.py hooks/update_check.py pi/claude-code-setup.ts VERSION; do
+for part in AGENTS.md hooks/guard.py hooks/update_check.py pi/inadarei-claude-code-setup.ts VERSION; do
     begin "Pi: $part is not downloaded, so the version does not change"
     mkdir -p "$H/.pi/agent/claude-code-setup"
     printf '1.0\n' >"$H/$PIVERSION"
@@ -1445,6 +1445,113 @@ for part in AGENTS.md hooks/guard.py hooks/update_check.py pi/claude-code-setup.
     check 'exit 1' status_is 1
     check 'the old version stays' content_is "$H/$PIVERSION" 1.0
 done
+
+PIOLD=extensions/claude-code-setup.ts
+# pi_old: an installation with the first name of the extension.
+pi_old() {
+    mkdir -p "$H/.pi/agent/extensions" "$H/.pi/agent/claude-code-setup"
+    printf '%s\n%s\n' '// Part of claude-code-setup. Sends each tool call of Pi to guard.py and obeys the answer.' '// old' >"$H/.pi/agent/$PIOLD"
+    printf '# old\n' >"$H/.pi/agent/$PIGUARD"
+    cp "$H/.pi/agent/$PIOLD" "$H/old.ts"
+}
+old_stays() { cmp -s "$H/old.ts" "$H/.pi/agent/$PIOLD"; }
+
+begin 'Pi: the new name replaces the old one'
+pi_old
+run_notty
+check 'exit 0' status_is 0
+check 'new file' cmp -s "$ROOT/pi/inadarei-claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
+check 'old file removed' missing "$H/.pi/agent/$PIOLD"
+check 'one extension' [ "$(ls -A "$H/.pi/agent/extensions")" = inadarei-claude-code-setup.ts ]
+check 'says so' out_has "Removed:
+  $H/.pi/agent/$PIOLD (the old name of our Pi extension; the new name is inadarei-claude-code-setup.ts)"
+check 'manual step' out_has 'start pi again, or enter /reload'
+run_notty
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'Pi: the new file is already there, and the old one too'
+mkdir -p "$H/.pi/agent"
+run_notty
+pi_old
+cp "$SRC/hooks/guard.py" "$H/.pi/agent/$PIGUARD"
+run_notty
+check 'old file removed' missing "$H/.pi/agent/$PIOLD"
+check 'new file stays' [ -f "$H/.pi/agent/$PIEXT" ]
+check 'manual step' out_has 'start pi again, or enter /reload'
+check 'not up to date' out_lacks "$UPTODATE"
+
+for mine in 'mine' '// my copy. // Part of claude-code-setup.' ''; do
+    begin "Pi: a file of the user with the old name stays: '$mine'"
+    pi_old
+    printf '%s' "$mine" >"$H/.pi/agent/$PIOLD"
+    cp "$H/.pi/agent/$PIOLD" "$H/old.ts"
+    run_notty
+    check 'exit 0' status_is 0
+    check 'new file' [ -f "$H/.pi/agent/$PIEXT" ]
+    check 'the file stays' old_stays
+    check 'nothing removed' out_lacks 'Removed'
+    run_notty
+    check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+done
+
+begin 'Pi: the old name is a link to our file: only the link is removed'
+pi_old
+mkdir "$H/dotfiles"
+mv "$H/.pi/agent/$PIOLD" "$H/dotfiles/ext.ts"
+ln -s "$H/dotfiles/ext.ts" "$H/.pi/agent/$PIOLD"
+run_notty
+check 'exit 0' status_is 0
+check 'link removed' missing "$H/.pi/agent/$PIOLD"
+check 'target stays' cmp -s "$H/old.ts" "$H/dotfiles/ext.ts"
+check 'says so' out_has 'only the link is removed, its target stays'
+
+begin 'Pi: the new name is a link to the old file: nothing is removed'
+pi_old
+ln -s claude-code-setup.ts "$H/.pi/agent/$PIEXT"
+run_notty
+check 'exit 0' status_is 0
+check 'the extension is there' cmp -s "$ROOT/pi/inadarei-claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
+check 'nothing removed' out_lacks 'Removed'
+run_notty
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
+    for text in '' '<html>error</html>'; do
+        begin "Pi: failed upgrade, downloaded $bad is '$text': the old extension stays"
+        pi_old
+        [ "$bad" != hooks/guard.py ] || rm "$H/.pi/agent/$PIGUARD"
+        cp -R "$SRC" "$H/bad"
+        printf '%s' "$text" >"$H/bad/$bad"
+        URL="file://$H/bad"
+        run_notty
+        check 'exit 1' status_is 1
+        check 'old file stays' old_stays
+        check 'no new file' missing "$H/.pi/agent/$PIEXT"
+        check 'nothing removed' out_lacks 'Removed'
+    done
+done
+
+begin 'Pi: the new file cannot be written: the old extension stays'
+pi_old
+mkdir "$H/.pi/agent/$PIEXT"
+run_notty
+check 'exit 1' status_is 1
+check 'old file stays' old_stays
+
+begin 'Pi: the old file cannot be removed'
+pi_old
+mkdir "$H/bin"
+printf '#!/bin/sh\ncase "$*" in *extensions/claude-code-setup.ts) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v rm)" >"$H/bin/rm"
+chmod +x "$H/bin/rm"
+RUN_PATH="$H/bin:$RUN_PATH"
+run_notty
+check 'exit 1' status_is 1
+check 'reported' out_has 'cannot remove the old Pi extension'
+check 'the version is not saved' missing "$H/$PIVERSION"
+RUN_PATH="$WORK/stub:$REAL_PATH"
+run_notty
+check 'next run: removed' missing "$H/.pi/agent/$PIOLD"
+check 'next run: exit 0' status_is 0
 
 begin 'Pi: no agent folder'
 mkdir "$H/.pi"
@@ -1476,7 +1583,7 @@ run_tty n
 check 'question' out_has "$H/.pi/agent/AGENTS.md exists. Should I overwrite [N/y]"
 check 'no: AGENTS.md stays' content_is "$H/.pi/agent/AGENTS.md" mine
 check 'guard.py replaced' content_is "$H/.pi/agent/$PIGUARD" "$NEWGUARD"
-check 'extension replaced' cmp -s "$ROOT/pi/claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
+check 'extension replaced' cmp -s "$ROOT/pi/inadarei-claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
 check 'no backup of guard.py' backup_count "$H/.pi/agent/$PIGUARD" 0
 check 'no backup of the extension' backup_count "$H/.pi/agent/$PIEXT" 0
 run_tty y
@@ -1485,7 +1592,7 @@ check 'yes: backup' some_backup_is "$H/.pi/agent/AGENTS.md" mine
 check 'other extension stays' content_is "$H/.pi/agent/extensions/mine.ts" mine
 check 'settings stay' content_is "$H/.pi/agent/settings.json" '{"theme": "mine"}'
 
-for bad in hooks/guard.py pi/claude-code-setup.ts; do
+for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
     for text in '' '<html>error</html>'; do
         begin "Pi: downloaded $bad is '$text'"
         mkdir -p "$H/.pi/agent"

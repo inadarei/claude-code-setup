@@ -13,7 +13,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
-| `pi/claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. It also starts the update check. |
+| `pi/inadarei-claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. It also starts the update check. |
 | `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. |
 | `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them. |
 
@@ -104,7 +104,7 @@ Numbers that are missing here are in "Replaced decisions".
 ### ADR-28: The owner of a file decides how the installer writes it
 
 - **Date:** 2026-12-15
-- **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, `claude-code-setup.ts`, and the saved version): replace with no question and no backup. Changes by the user are lost.
+- **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version): replace with no question and no backup. Changes by the user are lost.
 - **Files of the user** (`CLAUDE.md`, `AGENTS.md`, and `worker.config.toml`): ask, make a backup, and replace.
 - **Settings** (`settings.json` and `config.toml`): show a summary, ask, make a backup, and merge.
 - **Safe write:** For our files and the settings, write a temporary file in the same folder, then rename it. The file is thus never partly written. A hook script that is not valid Python is a failed download.
@@ -181,9 +181,12 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15. Checked with Pi 1.10.0.
 - **Context:** Pi has no sandbox, no approval for each tool call, and no built-in sub-agents. An extension can block a tool call and can ask the user.
-- **Decision:** `pi/claude-code-setup.ts` contains no rules. For each event `tool_call`, it starts `guard.py pi` and obeys the answer "allow", "ask", or "deny". `guard.py` changes the names of the Pi tools and uses the same functions as for Claude Code.
+- **Decision:** `pi/inadarei-claude-code-setup.ts` contains no rules. For each event `tool_call`, it starts `guard.py pi` and obeys the answer "allow", "ask", or "deny". `guard.py` changes the names of the Pi tools and uses the same functions as for Claude Code.
 - **Each call gets an answer:** With the argument `pi`, `guard.py` prints "allow" and not an empty text. Thus the extension can find a guard that does not operate. If `python3` or `guard.py` is missing, fails, prints different text, or needs more than 10 seconds, the extension blocks the call and gives the reason.
 - **Damaged extension:** Pi does not start, and shows the error.
+- **Name:** Pi shows the file name of an extension to the user. The first name, `claude-code-setup.ts`, was too general. Since 2026-12-15, the name is `inadarei-claude-code-setup.ts`. The user does not see the folder `claude-code-setup/`, so it keeps its name.
+- **Upgrade from the first name:** If the two files are there, Pi loads two extensions, and each tool call starts the guard two times. The installer thus removes the old file, but only after `guard.py` is good and the new file is equal to the download. After a failure, the old file stays, so Pi always has a guard. The old file is ours if its first line starts with `// Part of claude-code-setup.` All published versions have this line. A different file with the old name belongs to the user and stays.
+- **Old name is a symbolic link:** If the target is our file, the installer removes only the link. The target can be in a dotfiles folder of the user, and it stays. If the two names lead to the same file, the installer removes nothing, because Pi loads such a file only one time and the new name can need the old one.
 - **Question:** The extension uses `ctx.ui.confirm`. "Yes" is the selected answer when the question opens, as in Claude Code. If `ctx.hasUI` is false (print mode and JSON mode), it blocks the call. A worker gets a question only for `sudo` and `brew` (ADR-33). A worker that runs with `pi -p` thus cannot run these commands.
 - **Tools:** `bash`, `read`, `edit`, `write`, `grep`, `find`, and `ls` are examined. The calls from a `codemode` script and the MCP tools also reach `tool_call`. The guard permits a tool that it does not know, because the hook in Claude Code also does not examine such tools.
 - **Secrets:** Pi has no `deny` rules, so `guard.py` contains the list `SECRETS`. The installer needs the same list for Claude Code. A test compares the two lists. The guard compares the path, and the path after all links, without the letter case. It changes a path in the same way as Pi: Pi removes an `@` at the start. The guard refuses a `file://` path.
