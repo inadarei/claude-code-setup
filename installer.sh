@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs AGENTS.md, the hooks, and the Claude Code and Codex settings for
+# Installs AGENTS.md, the hooks, and the Claude Code, Codex, and Pi settings for
 # the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 #
@@ -594,6 +594,30 @@ install_codex_settings() {
     check_default_rules
 }
 
+# The extension is last: without a good guard.py, it blocks all tools.
+install_pi_extension() {
+    if ! have_python; then
+        complete=no
+        printf '\nThe Pi extension is not installed: it needs python3. Pi gets only AGENTS.md.\n'
+        return 0
+    fi
+    extension="$pi_dir/extensions/claude-code-setup.ts"
+    fetch_hook guard.py
+    fetch pi/claude-code-setup.ts "$tmp_dir/claude-code-setup.ts"
+    # An error page is a failed download. Pi does not start with a damaged extension.
+    if ! grep -q 'pi\.on("tool_call"' "$tmp_dir/claude-code-setup.ts" 2>/dev/null; then
+        rm -f "$tmp_dir/claude-code-setup.ts"
+    fi
+    if ! install_hook "$pi_dir/claude-code-setup/guard.py"; then
+        add_failed "$extension (not installed: guard.py is missing or damaged)"
+    elif [ ! -d "$pi_dir/extensions" ] && ! mkdir "$pi_dir/extensions"; then
+        add_failed "$extension (cannot make the folder)"
+    elif ! cmp -s "$tmp_dir/claude-code-setup.ts" "$extension" &&
+        replace_file "$tmp_dir/claude-code-setup.ts" "$extension"; then
+        pi_added=yes
+    fi
+}
+
 main() {
     if [ -z "${HOME:-}" ]; then
         warn "Error: HOME is not set."
@@ -605,18 +629,22 @@ main() {
     codex_dir="${CODEX_HOME:-$HOME/.codex}"
     gemini_dir="$HOME/.gemini"
     grok_dir="$HOME/.grok"
+    pi_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+    # shellcheck disable=SC2088 # Pi also accepts a literal ~ in this variable
+    case "$pi_dir" in "~/"*) pi_dir="$HOME/${pi_dir#??}" ;; esac
     installed=""
     skipped=""
     failed=""
     complete=yes # no: a part is not installed, because a command is missing
     hook_added=no
     codex_added=no
+    pi_added=no
 
     if [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
-        [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ]; then
+        [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ] && [ ! -d "$pi_dir" ]; then
         printf 'No tool folder found. Nothing to install.\n'
-        printf 'Looked for:\n  %s\n  %s\n  %s\n  %s\n' \
-            "$claude_dir" "$codex_dir" "$gemini_dir" "$grok_dir"
+        printf 'Looked for:\n  %s\n  %s\n  %s\n  %s\n  %s\n' \
+            "$claude_dir" "$codex_dir" "$gemini_dir" "$grok_dir" "$pi_dir"
         exit 0
     fi
 
@@ -659,6 +687,11 @@ main() {
         install_file "$agents" "$grok_dir/AGENTS.md"
     fi
 
+    if [ -d "$pi_dir" ]; then
+        install_file "$agents" "$pi_dir/AGENTS.md"
+        install_pi_extension
+    fi
+
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
@@ -677,6 +710,12 @@ main() {
     if [ "$codex_added" = yes ]; then
         printf '\nManual step for Codex: start codex, enter /hooks, and trust the guard.py hook. Until then, a worker does not have the limits of the hook.\n'
         printf 'Start Codex again to use the new settings. The README tells you how to remove them.\n'
+    fi
+    if [ "$pi_added" = yes ]; then
+        printf '\nManual step for Pi: start pi again, or enter /reload in each open session. The README tells you how to remove the extension.\n'
+    fi
+    if [ -e "$pi_dir/AGENTS.override.md" ]; then
+        printf '\nWarning: Pi reads %s and ignores our AGENTS.md. The installer does not change that file.\n' "$pi_dir/AGENTS.override.md"
     fi
     [ -z "$failed" ] || exit 1
     exit 0

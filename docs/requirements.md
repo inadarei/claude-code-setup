@@ -19,14 +19,14 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 
 ## What each tool enforces
 
-| Function | Claude Code | Codex | Antigravity | Grok |
-|---|---|---|---|---|
-| Instructions (`AGENTS.md`) | Yes | Yes | Yes | Yes |
-| The lead cannot change code | Yes, refused | Yes, but the owner can approve a change | No | No |
-| The owner approves the start of a worker | Yes | Yes | No | No |
-| Limits of a worker | Yes | Yes, after the owner trusts the hook | No | No |
-| Agents do not read secrets | Yes | **No** (see ADR-30) | No | No |
-| Notice about a new version | Yes | No (see ADR-31) | No | No |
+| Function | Claude Code | Codex | Pi | Antigravity | Grok |
+|---|---|---|---|---|---|
+| Instructions (`AGENTS.md`) | Yes | Yes | Yes | Yes | Yes |
+| The lead cannot change code | Yes, refused | Yes, but the owner can approve a change | Yes, refused | No | No |
+| The owner approves the start of a worker | Yes | Yes | Yes | No | No |
+| Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | No | No |
+| Agents do not read secrets | Yes | **No** (see ADR-30) | Yes | No | No |
+| Notice about a new version | Yes | No (see ADR-31) | No | No | No |
 
 ## Lead
 
@@ -34,8 +34,8 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 |---|---|
 | L1 | Each session is a lead, unless it is started as a worker. |
 | L2 | The lead can change all files in `docs/`, `tmp/`, and the temporary folders, and the file `README.md`. |
-| L3 | In Claude Code, the lead can also create and edit each Markdown file (`*.md`) in a Git repository, but not `AGENTS.md` or `CLAUDE.md`. It cannot delete or move a Markdown file outside `docs/` and the temporary folders. In Codex, such a file needs an approval. |
-| L4 | The lead cannot change other files. Claude Code refuses the change, and the reason tells the lead to use a worker. Codex asks the owner. This applies to the edit tools and to shell commands. |
+| L3 | In Claude Code and Pi, the lead can also create and edit each Markdown file (`*.md`) in a Git repository, but not `AGENTS.md` or `CLAUDE.md`. It cannot delete or move a Markdown file outside `docs/` and the temporary folders. In Codex, such a file needs an approval. |
+| L4 | The lead cannot change other files. Claude Code and Pi refuse the change, and the reason tells the lead to use a worker. Codex asks the owner. This applies to the edit tools and to shell commands. |
 | L5 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. The secret files below are an exception. |
 | L6 | The owner must approve the start of each worker. The prompt shows the name and the model. |
 | L7 | The lead can commit and push without a prompt, also to `main`. Documentation goes directly to `main`, with no branch and no PR. |
@@ -47,14 +47,14 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 |---|---|
 | W1 | A worker does not ask the owner for permission for its usual work. The `ask` rules for `sudo` and `brew` are an exception in Claude Code. |
 | W2 | A worker cannot push to `main` or `master`, force a push, delete a remote branch, merge a PR, or start an agent. |
-| W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code. |
+| W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code or Pi. |
 | W4 | A worker uses the same tool as its lead. |
 | W5 | Only the owner merges a PR. |
 | W6 | All requirements apply with and without Herdr. With Herdr, the owner can see, attach to, and steer the worker. |
 
 ## Secret files that agents cannot read
 
-In Claude Code, the lead and the workers cannot read these files. The installer adds one `deny` rule for each line to `~/.claude/settings.json`.
+In Claude Code and Pi, the lead and the workers cannot read these files. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. For Pi, `guard.py` contains the same list.
 
 | Location | Blocked | Contents |
 |---|---|---|
@@ -79,10 +79,20 @@ In Claude Code, the lead and the workers cannot read these files. The installer 
 
 The limits:
 
-- The rules apply to the file tools, and to shell commands that Claude Code recognizes, such as `cat`. A script, or a command such as `grep -r`, can still read the files.
-- The rules also block the Edit and Write tools. The owner must make a `.env` file.
+- The rules apply to the file tools, and to usual shell commands, such as `cat`. A script, or a command such as `grep -r`, can still read the files.
+- The rules also block the tools that edit and write files. The owner must make a `.env` file.
 - Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
 - Codex does not have this protection.
+- In Pi, the owner can still give a file to the model with `@<file>` or a `!` command.
+
+## Limits in Pi
+
+- The limits operate only if Pi loads our extension. With `--no-extensions`, or if the owner disables the extension, there are no limits.
+- If the extension cannot ask the owner (print mode and JSON mode), it blocks each call that needs a question.
+- The guard does not examine tools of other extensions and of MCP servers. Claude Code has the same limit. The built-in tools that a `codemode` script calls are examined.
+- Commands that the owner enters with `!` are not examined.
+- A different extension can change a tool call after our check.
+- The guard refuses the `powershell` tool, because it cannot read such commands.
 
 ## Update check
 
@@ -122,12 +132,15 @@ The installer writes only for a tool whose configuration folder exists.
 | Codex | `~/.codex/hooks/guard.py` | Replaces |
 | Codex | `~/.codex/rules/claude-code-setup.rules` | Replaces |
 | Codex | `~/.codex/config.toml` | Asks, then changes only the necessary settings |
+| Pi | `~/.pi/agent/AGENTS.md` | Asks, then replaces |
+| Pi | `~/.pi/agent/claude-code-setup/guard.py` | Replaces |
+| Pi | `~/.pi/agent/extensions/claude-code-setup.ts` | Replaces |
 | Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then replaces |
 | Grok | `~/.grok/AGENTS.md` | Asks, then replaces |
 
 - **Asks:** The default answer is "no". After "yes", the installer makes a backup first. It asks only if the file exists and is different.
 - **Replaces:** These files contain only our code or data. There is no question and no backup.
-- If `$CODEX_HOME` is set, it replaces `~/.codex`.
+- If `$CODEX_HOME` is set, it replaces `~/.codex`. If `$PI_CODING_AGENT_DIR` is set, it replaces `~/.pi/agent`.
 
 The entries for `~/.claude/settings.json` are: the guard hook, the update check (a `SessionStart` hook), the `ask` rules for `sudo` and `brew`, the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
@@ -150,7 +163,7 @@ The entries for `~/.claude/settings.json` are: the guard hook, the update check 
 | I13 | The user can remove the setup. The README gives the steps. |
 | I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for Claude Code failed. If not, the earlier saved version stays. |
 
-The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command.
+The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
 
 ## Releases
 
@@ -191,3 +204,4 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The setup tells the user about a new version, but the user installs it. This is on by default and has an off switch. |
 | 2026-12-15 | The owner makes releases with one command, `make release`. |
 | 2026-12-15 | The first official version is 1.0. All earlier states are prototypes. |
+| 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |

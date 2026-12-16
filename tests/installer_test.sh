@@ -14,7 +14,7 @@ case_no=0
 
 # Sources with known content, served through a file:// URL.
 SRC="$WORK/src"
-mkdir -p "$SRC/hooks" "$SRC/codex" "$WORK/tmp" "$WORK/stub"
+mkdir -p "$SRC/hooks" "$SRC/codex" "$SRC/pi" "$WORK/tmp" "$WORK/stub"
 cp "$ROOT/codex/worker.config.toml" "$ROOT/codex/claude-code-setup.rules" "$SRC/codex/"
 # A codex command that accepts each file. One case uses the real command.
 REAL_PATH="$PATH"
@@ -25,6 +25,7 @@ exit 0
 STUB
 chmod +x "$WORK/stub/codex"
 PATH="$WORK/stub:$PATH"
+cp "$ROOT/pi/claude-code-setup.ts" "$SRC/pi/"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
 printf '# new check\n' >"$SRC/hooks/update_check.py"
 printf '1.1\n' >"$SRC/VERSION"
@@ -70,6 +71,7 @@ begin() {
     mkdir "$H"
     URL="file://$SRC"
     CODEX="$H/.codex"
+    PIDIR=""
     RUN_PATH="$PATH"
 }
 
@@ -87,7 +89,7 @@ check() { # <description> <command...>
 
 # run <run.py arguments>: sets OUT and STATUS.
 run() {
-    OUT=$(env HOME="$H" CODEX_HOME="$CODEX" INSTALLER_REPO_RAW="$URL" \
+    OUT=$(env HOME="$H" CODEX_HOME="$CODEX" PI_CODING_AGENT_DIR="$PIDIR" INSTALLER_REPO_RAW="$URL" \
         TMPDIR="$WORK/tmp" PATH="$RUN_PATH" PYTHONDONTWRITEBYTECODE=1 \
         "$PYTHON" "$WORK/run.py" "$@" 2>&1)
     STATUS=$?
@@ -1154,7 +1156,7 @@ else
         PATH="$REAL_PATH" CODEX_HOME="$H/.codex" codex execpolicy check --rules "$H/.codex/rules/default.rules" \
             --rules "$H/.codex/rules/claude-code-setup.rules" "$@" 2>/dev/null | grep -q "],\"decision\":\"$want\""
     }
-    for c in 'hc run --bg x' 'codex x' 'claude -p x' 'agy x' 'env AGENT_ROLE=worker codex exec -p worker -m x'; do
+    for c in 'hc run --bg x' 'codex x' 'claude -p x' 'agy x' 'pi x' 'env AGENT_ROLE=worker codex exec -p worker -m x'; do
         # shellcheck disable=SC2086 # the words are separate arguments
         check "prompt: $c" decision prompt $c
     done
@@ -1199,6 +1201,103 @@ check 'exit 0' status_is 0
 check 'AGENTS.md' content_is "$H/.codex/AGENTS.md" "$NEW"
 check 'no config.toml' missing "$H/.codex/config.toml"
 check 'says why' out_has 'need python3 and the codex command'
+
+PIEXT=extensions/claude-code-setup.ts
+PIGUARD=claude-code-setup/guard.py
+
+begin 'Pi: fresh install'
+mkdir -p "$H/.pi/agent"
+run_notty
+check 'exit 0' status_is 0
+check 'AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$NEW"
+check 'guard.py' content_is "$H/.pi/agent/$PIGUARD" "$NEWGUARD"
+check 'extension' cmp -s "$ROOT/pi/claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
+check 'no hooks folder: Pi warns about it' missing "$H/.pi/agent/hooks"
+check 'no .claude' missing "$H/.claude"
+check 'manual step' out_has 'enter /reload'
+run_notty
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'Pi: no agent folder'
+mkdir "$H/.pi"
+run_notty
+check 'tells the user' out_has 'No tool folder found'
+check 'names the folder' out_has "$H/.pi/agent"
+check 'writes nothing' [ -z "$(ls -A "$H/.pi")" ]
+
+# shellcheck disable=SC2088 # Pi also accepts a literal ~
+for where in "custom pi" "~/custom pi"; do
+    begin "Pi: PI_CODING_AGENT_DIR is '$where'"
+    mkdir -p "$H/custom pi" "$H/.pi/agent"
+    case "$where" in "~"*) PIDIR="$where" ;; *) PIDIR="$H/$where" ;; esac
+    run_notty
+    check 'exit 0' status_is 0
+    check 'extension' [ -f "$H/custom pi/$PIEXT" ]
+    check 'guard.py' [ -f "$H/custom pi/$PIGUARD" ]
+    check 'not in the default folder' [ -z "$(ls -A "$H/.pi/agent")" ]
+done
+
+begin 'Pi: the file of the user gets a question, our files do not'
+mkdir -p "$H/.pi/agent/extensions" "$H/.pi/agent/claude-code-setup"
+printf 'mine\n' >"$H/.pi/agent/AGENTS.md"
+printf 'mine\n' >"$H/.pi/agent/extensions/mine.ts"
+printf '{"theme": "mine"}\n' >"$H/.pi/agent/settings.json"
+printf '# old\n' >"$H/.pi/agent/$PIGUARD"
+printf '// old\n' >"$H/.pi/agent/$PIEXT"
+run_tty n
+check 'question' out_has "$H/.pi/agent/AGENTS.md exists. Should I overwrite [N/y]"
+check 'no: AGENTS.md stays' content_is "$H/.pi/agent/AGENTS.md" mine
+check 'guard.py replaced' content_is "$H/.pi/agent/$PIGUARD" "$NEWGUARD"
+check 'extension replaced' cmp -s "$ROOT/pi/claude-code-setup.ts" "$H/.pi/agent/$PIEXT"
+check 'no backup of guard.py' backup_count "$H/.pi/agent/$PIGUARD" 0
+check 'no backup of the extension' backup_count "$H/.pi/agent/$PIEXT" 0
+run_tty y
+check 'yes: AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$NEW"
+check 'yes: backup' some_backup_is "$H/.pi/agent/AGENTS.md" mine
+check 'other extension stays' content_is "$H/.pi/agent/extensions/mine.ts" mine
+check 'settings stay' content_is "$H/.pi/agent/settings.json" '{"theme": "mine"}'
+
+for bad in hooks/guard.py pi/claude-code-setup.ts; do
+    for text in '' '<html>error</html>'; do
+        begin "Pi: downloaded $bad is '$text'"
+        mkdir -p "$H/.pi/agent"
+        cp -R "$SRC" "$H/bad"
+        printf '%s' "$text" >"$H/bad/$bad"
+        URL="file://$H/bad"
+        run_notty
+        check 'exit 1' status_is 1
+        check 'no extension' missing "$H/.pi/agent/$PIEXT"
+        check 'reported' out_has "$H/.pi/agent/$PIEXT ("
+        printf '# old\n' >"$WORK/old"
+        mkdir -p "$H/.pi/agent/extensions" "$H/.pi/agent/claude-code-setup"
+        cp "$WORK/old" "$H/.pi/agent/$PIGUARD"
+        cp "$WORK/old" "$H/.pi/agent/$PIEXT"
+        run_notty
+        check 'update: exit 1' status_is 1
+        case "$bad" in *guard.py) f="$PIGUARD" ;; *) f="$PIEXT" ;; esac
+        check 'update: the installed file stays' content_is "$H/.pi/agent/$f" '# old'
+    done
+done
+
+begin 'Pi: no python3'
+mkdir -p "$H/.pi/agent" "$H/bin"
+for tool in sh "$TEST_SH" cat chmod cp cmp curl date mkdir mktemp rm; do
+    ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+done
+RUN_PATH="$H/bin"
+run_notty
+check 'exit 0' status_is 0
+check 'AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$NEW"
+check 'no extension' missing "$H/.pi/agent/extensions"
+check 'says why' out_has 'The Pi extension is not installed'
+check 'not up to date' out_lacks "$UPTODATE"
+
+begin 'Pi: AGENTS.override.md hides our file'
+mkdir -p "$H/.pi/agent"
+printf 'mine\n' >"$H/.pi/agent/AGENTS.override.md"
+run_notty
+check 'warning' out_has 'ignores our AGENTS.md'
+check 'not changed' content_is "$H/.pi/agent/AGENTS.override.md" mine
 
 begin 'incomplete script runs nothing'
 mkdir "$H/.claude"

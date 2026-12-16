@@ -4,11 +4,13 @@
 Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts.
 Worker (AGENT_ROLE=worker, or a built-in sub-agent): never asks. Cannot push to main, merge, or start agents.
 Codex: only the limits of a worker. A Codex lead gets no answer: the sandbox and the command rules ask.
+Pi (argument "pi"): the same limits as Claude Code, and the secret files. Each call gets an answer (ADR-34).
 """
-import json, os, re, shlex, shutil, subprocess, sys
+import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
 
-AGENTS = {"claude", "codex", "agy", "gemini", "grok"}
+AGENTS = {"claude", "codex", "agy", "gemini", "grok", "pi"}
 NOT_A_START = {"--version", "-v", "-h", "mcp", "plugin", "features", "config", "doctor", "update", "models", "agents"}
+PI_NOT_A_START = {"--version", "-v", "-h", "--list-models", "install", "remove", "uninstall", "update", "list", "config", "mcp"}
 READ_ONLY_AGENTS = {"Explore", "Plan", "web-fetch", "claude-code-guide"}
 FREE = [os.path.realpath(os.path.expanduser(p)) for p in ("/tmp", "/dev", os.environ.get("TMPDIR") or "/tmp", "~/.claude/projects", "~/.claude/plans")]
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install", "patch", "unlink"}
@@ -18,6 +20,15 @@ SANDBOX_VALUES = {"-c", "--config", "--enable", "--disable", "-P", "--permission
 SANDBOX_FLAGS = {"--log-denials", "--include-managed-config"}
 HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
+# Only for Pi. Claude Code gets the same list from installer.sh, and a test compares the two.
+SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
+SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]
+SECRET_NAMES = [s[5:] for s in SECRETS if s.startswith("//**/")]
+SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in SECRETS if s.startswith("~/")]
+READERS = {"<", "cat", "head", "tail", "less", "more", "bat", "tac", "nl", "od", "xxd", "hexdump", "strings", "base64", "cut", "sort", "uniq", "paste", "diff", "cmp", "dd"}
+PATTERN_READERS = {"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq", "perl"}  # the first argument is not a file
+COPIERS = {"cp", "mv", "ln", "scp", "rsync", "install"}  # the last argument is not read
 SPECIAL = "();<>|&\n$`'\"\\# "
 MASK = {ord(c): 0xE000 + ord(c) for c in SPECIAL}  # quoted characters have no function in the shell
 UNMASK = {v: k for k, v in MASK.items()}
@@ -124,6 +135,8 @@ def split(command):
         if redirect:
             if ">" in redirect and not redirect.endswith("&"):
                 result.append((">", [t], []))
+            elif redirect == "<":
+                result.append(("<", [t], []))
             redirect = None
             continue
         if re.match(r"\w+=", t) and current in ([], ["export"]):
@@ -160,6 +173,8 @@ def plain(args):
 def starts_agent(name, args):
     if name == "codex" and args[:1] == ["sandbox"]:  # a --help of the inner command does not count
         return args[1:] not in (["--help"], ["-h"])
+    if name == "pi":
+        return "--help" not in args and not PI_NOT_A_START & set(args[:1])
     return name == "hc template" or (name in AGENTS and "--help" not in args and not NOT_A_START & set(args[:1]) and args[:2] != ["execpolicy", "check"])
 
 
@@ -261,13 +276,71 @@ def decide_codex(event):
         return "deny", "A worker cannot start an agent"
 
 
+def is_secret(path, cwd):
+    path = os.path.join(cwd, os.path.expanduser(path))
+    for p in {os.path.normpath(path).lower(), os.path.realpath(path).lower()}:  # macOS ignores the letter case
+        if os.path.basename(p) in SECRET_NAMES or any((p + "/").startswith(f.lower() + "/") for s in SECRET_PATHS for f in (s, os.path.realpath(s))):
+            return True
+    return False
+
+
+def reads_secret(command, cwd):
+    for name, args, _, cwd in steps(command, cwd):
+        paths = [a.split("=")[-1] for a in args if a[:1] != HEREDOC]
+        if name in PATTERN_READERS:
+            paths = plain(args)[1:]
+        elif name in COPIERS:
+            paths = plain(args)[:-1]
+        elif name not in READERS:
+            continue
+        for p in paths:
+            if any(is_secret(f, cwd) for f in [p] + glob.glob(os.path.join(cwd, os.path.expanduser(p)))):
+                return True
+    return False
+
+
+def braces(pattern):
+    """Return the patterns without braces: a.{b,c} is a.b and a.c."""
+    m = re.search(r"\{([^{}]*)\}", pattern)
+    return [p for part in m[1].split(",") for p in braces(pattern[:m.start()] + part + pattern[m.end():])] if m else [pattern]
+
+
+def decide_pi(event):
+    tool, data, cwd = event["tool_name"], event["tool_input"], event["cwd"]
+    secret = "deny", "An agent cannot read or change this secret file. Ask the owner"
+    if tool == "powershell":
+        return "deny", "The guard cannot read PowerShell commands"
+    if tool == "bash":
+        return secret if reads_secret(data["command"], cwd) else decide(dict(event, tool_name="Bash"))
+    if tool not in {"read", "edit", "write", "grep", "find", "ls"}:
+        return None
+    # Pi changes a path in the same way before it uses it.
+    path = re.sub("[\u00A0\u2000-\u200A\u202F\u205F\u3000]", " ", data.get("path") or ".")
+    path = path[1:] if path.startswith("@") else path
+    if path.startswith("file://"):
+        return "deny", "Use a usual path, not a file:// URL"
+    path = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    if is_secret(path, cwd):
+        return secret
+    if tool in {"edit", "write"}:
+        return decide({"tool_name": "Edit", "tool_input": {"file_path": path}, "cwd": cwd})
+    if tool == "grep" and os.path.isdir(path):  # it also reads hidden files
+        if any(os.path.exists(s) and f.startswith(os.path.join(p, "")) for s in SECRET_PATHS for f in (s, os.path.realpath(s)) for p in (path, os.path.realpath(path))):
+            return "deny", "This folder contains secret files. Search in a smaller folder"
+        given = data.get("glob")
+        if not given:
+            return "allow", "", {"glob": "!{%s}" % ",".join(SECRET_NAMES)}
+        if given.startswith("!") or any(fnmatch.fnmatch(n, p.split("/")[-1]) for n in SECRET_NAMES for p in braces(given)):
+            return "deny", "This glob can match a .env file. Use a smaller glob, or no glob"
+
+
 if __name__ == "__main__":
-    codex = sys.argv[1:] == ["codex"]
+    codex, pi = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"]
     if codex and os.environ.get("AGENT_ROLE") != "worker":
         sys.exit()
     text = sys.stdin.read()
     try:
-        answer = (decide_codex if codex else decide)(json.loads(text))
+        answer = (decide_codex if codex else decide_pi if pi else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
         if os.environ.get("AGENT_ROLE") != "worker" and '"agent_id"' not in text:
             answer = "ask", "The guard hook cannot check this: %s" % e
@@ -275,5 +348,10 @@ if __name__ == "__main__":
             answer = "deny", "The guard hook cannot read this. Run the push as a separate, simple command"
         else:
             answer = None
+    if pi and not answer:
+        answer = "allow", ""
     if answer:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}}))
+        output = {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}
+        if answer[2:]:
+            output["updatedInput"] = answer[2]
+        print(json.dumps({"hookSpecificOutput": output}))

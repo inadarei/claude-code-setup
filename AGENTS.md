@@ -60,7 +60,7 @@ In step 6, a worker makes all changes that are not documentation. Commit documen
 ### Model choice for workers
 
 Evaluate each task and recommend a model:
-- **High-reasoning tier (`pro` in AGY / `opus` in Claude / `astra` in Codex)** — design, architecture, tricky or safety-critical logic, rewrites/ports, debugging, security and adversarial reviews, and other critical work.
+- **High-reasoning tier (`pro` in AGY / `opus` in Claude / `astra` in Codex / a similar model from `pi --list-models` in Pi)** — design, architecture, tricky or safety-critical logic, rewrites/ports, debugging, security and adversarial reviews, and other critical work.
 - **Standard coding tier (`flash` in AGY / `sonnet` in Claude / `Sol` in Codex)** — well-specified standard coding.
 
 Write the worker name, the recommended model, and a one-line reason in the plan. I approve them with the plan. A hook then opens a prompt before the worker starts.
@@ -79,13 +79,21 @@ In Codex, use this command (`-p worker` loads the worker settings). Request esca
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-daemon -p worker -m <model> "You are a worker. <exact task and files>. Report with hc send <terminal id> when done or stuck."
 ```
 
+In Pi, use the same command as Claude Code, with `pi --model <model>` and not `claude --model <model> --permission-mode auto`.
+
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
 
 ```sh
 env AGENT_ROLE=worker codex exec -p worker -m <model> -C <repo> -o /tmp/<short-name>.md "You are a worker. <exact task and files>."
 ```
 
-- Never cross-launch another agent runtime: Claude Code starts `claude`, Codex starts `codex`, Antigravity starts `agy`. The flags in each example are only for that runtime.
+Pi has no sub-agents. Start a separate process and read the result file:
+
+```sh
+cd <repo> && env AGENT_ROLE=worker pi -p --model <model> "You are a worker. <exact task and files>." > /tmp/<short-name>.md
+```
+
+- Never cross-launch another agent runtime: Claude Code starts `claude`, Codex starts `codex`, Pi starts `pi`, Antigravity starts `agy`. The flags in each example are only for that runtime.
 - Check `hc templates` first and use a fitting template for your own runtime if one exists.
 - Always use `--bg`, a clear `--name`, and an exact narrow scope.
 - Wait with `hc wait --children all` (one wait per tool call; never sleep or poll in a loop).

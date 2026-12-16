@@ -40,12 +40,15 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
 | Codex | `hooks/guard.py` | `~/.codex/hooks/guard.py` |
 | Codex | The lead profile and the hook entry | Added to `~/.codex/config.toml`. All other settings stay. |
+| Pi | `AGENTS.md` | `~/.pi/agent/AGENTS.md` (or `$PI_CODING_AGENT_DIR/AGENTS.md`) |
+| Pi | `hooks/guard.py` | `~/.pi/agent/claude-code-setup/guard.py` |
+| Pi | `pi/claude-code-setup.ts` | `~/.pi/agent/extensions/claude-code-setup.ts` |
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
 | Grok | `AGENTS.md` | `~/.grok/AGENTS.md` |
 
 If a file exists, the installer does this:
 
-- **`guard.py`, `update_check.py`, `claude-code-setup.rules`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
+- **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
 - **`settings.json` and `config.toml`:** It shows a short list of what it adds or changes, and asks first. In `settings.json`, it only adds entries. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
@@ -72,7 +75,7 @@ Obey this sequence. An entry without the script blocks the tools.
 
 ## Secrets
 
-In Claude Code, the lead and the workers cannot read these files with the file tools, or with usual commands such as `cat`:
+In Claude Code and Pi, the lead and the workers cannot read these files with the file tools, or with usual commands such as `cat`:
 
 - **In your home folder:** `.ssh`, `.gnupg`, `.aws`, `.azure`, `.config/gcloud`, `.config/gh`, `.kube`, `Library/Keychains`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and `.docker/config.json`.
 - **In each project:** `.env`, `.env.local`, and `.env.production`. An agent can read `.env.example`.
@@ -85,7 +88,7 @@ The limits:
 - A `deny` rule always wins. If you have the same rule in `allow` or `ask`, it has no effect.
 - Codex does not have these rules. There, they stop `git push` and `hc`. See ADR-30 in [`docs/architecture.md`](docs/architecture.md).
 
-To remove one rule, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
+To remove one rule in Claude Code, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
 
 ## Update check
 
@@ -125,6 +128,28 @@ To remove the Codex part:
 
 1. In `~/.codex/config.toml`, delete the `hooks.PreToolUse` entry with `guard.py`, `default_permissions = "lead"`, and all `permissions.lead` tables. To get your old sandbox settings, copy them from the backup `config.toml.backup.<date>`.
 2. Delete `~/.codex/worker.config.toml`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/hooks/guard.py`.
+
+## Pi
+
+[Pi](https://pi.dev) gets the same limits as Claude Code: for the lead, for the workers, and for the secrets. Pi has no permission system, so our extension sends each tool call to `guard.py`. It needs `python3`. If the guard cannot answer, the extension blocks the call and tells you why.
+
+After the installation, start Pi again, or enter `/reload`.
+
+The limits:
+
+- With `pi --no-extensions`, there are no limits.
+- In print mode (`pi -p`), Pi cannot ask you. The extension then blocks each call that needs a question.
+- The guard does not examine the tools of MCP servers and of other extensions, or the commands that you enter with `!`.
+- If `~/.pi/agent/AGENTS.override.md` exists, Pi reads it and ignores our `AGENTS.md`. If you have a `CLAUDE.md` in this folder, Pi ignores it after the installation.
+- There is no update notice in Pi.
+
+To remove the Pi part:
+
+1. Delete `~/.pi/agent/extensions/claude-code-setup.ts`.
+2. Delete the folder `~/.pi/agent/claude-code-setup`.
+3. Delete `~/.pi/agent/AGENTS.md`, or copy your backup `AGENTS.md.backup.<date>` to it.
+
+Obey this sequence. The extension without `guard.py` blocks all tools.
 
 ## For maintainers: make a release
 

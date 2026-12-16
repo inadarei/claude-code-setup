@@ -13,18 +13,21 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
+| `pi/claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. |
 | `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. |
 | `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them. |
 
 ## Sequence
 
 1. The owner and the lead agree on a plan.
-2. The lead starts a worker. With Herdr, it uses `hc run`. Without Herdr, it uses a built-in sub-agent in Claude Code, or `codex exec` in Codex.
+2. The lead starts a worker. With Herdr, it uses `hc run`. Without Herdr, it uses a built-in sub-agent in Claude Code, `codex exec` in Codex, or `pi -p` in Pi.
 3. The tool asks the owner.
 4. The worker does the work in its own worktree, runs the tests, opens a PR, and reports.
 5. The lead reviews the PR. The owner merges it.
 
 ## Enforcement
+
+In Pi, `guard.py` does all of these functions, and a failure blocks the tool call (ADR-34).
 
 | Function | Claude Code | Codex |
 |---|---|---|
@@ -100,7 +103,7 @@ Numbers that are missing here are in "Replaced decisions".
 ### ADR-28: The owner of a file decides how the installer writes it
 
 - **Date:** 2026-12-15
-- **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, and the saved version): replace with no question and no backup. Changes by the user are lost.
+- **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, `claude-code-setup.ts`, and the saved version): replace with no question and no backup. Changes by the user are lost.
 - **Files of the user** (`CLAUDE.md`, `AGENTS.md`, and `worker.config.toml`): ask, make a backup, and replace.
 - **Settings** (`settings.json` and `config.toml`): show a summary, ask, make a backup, and merge.
 - **Safe write:** For our files and the settings, write a temporary file in the same folder, then rename it. The file is thus never partly written. A hook script that is not valid Python is a failed download.
@@ -156,6 +159,22 @@ Numbers that are missing here are in "Replaced decisions".
 - **Lost answer:** If the push reports an error, the script first asks `origin` for the tag. If it is there, the push was successful.
 - **After the push:** There is no undo, because users can already have the new version.
 - **Tests:** They copy the script to temporary repositories with a local `origin` and a false `gh`. The script always uses the repository that contains it, so the tests cannot make a release of this repository.
+
+### ADR-34: In Pi, a small extension gives each tool call to `guard.py`
+
+- **Date:** 2026-12-15. Checked with Pi 1.10.0.
+- **Context:** Pi has no sandbox, no approval for each tool call, and no built-in sub-agents. An extension can block a tool call and can ask the user.
+- **Decision:** `pi/claude-code-setup.ts` contains no rules. For each event `tool_call`, it starts `guard.py pi` and obeys the answer "allow", "ask", or "deny". `guard.py` changes the names of the Pi tools and uses the same functions as for Claude Code.
+- **Each call gets an answer:** With the argument `pi`, `guard.py` prints "allow" and not an empty text. Thus the extension can find a guard that does not operate. If `python3` or `guard.py` is missing, fails, prints different text, or needs more than 10 seconds, the extension blocks the call and gives the reason.
+- **Damaged extension:** Pi does not start, and shows the error.
+- **Question:** The extension uses `ctx.ui.confirm`. "Yes" is the selected answer when the question opens, as in Claude Code. If `ctx.hasUI` is false (print mode and JSON mode), it blocks the call.
+- **Tools:** `bash`, `read`, `edit`, `write`, `grep`, `find`, and `ls` are examined. The calls from a `codemode` script and the MCP tools also reach `tool_call`. The guard permits a tool that it does not know, because the hook in Claude Code also does not examine such tools.
+- **Secrets:** Pi has no `deny` rules, so `guard.py` contains the list `SECRETS`. The installer needs the same list for Claude Code. A test compares the two lists. The guard compares the path, and the path after all links, without the letter case. It changes a path in the same way as Pi: Pi removes an `@` at the start. The guard refuses a `file://` path.
+- **Tool `grep`:** It also reads hidden files. For a search in a folder, the guard adds a glob that excludes the `.env` files. Pi accepts only one glob. Thus, if the model gives a glob that can match a `.env` file, the guard refuses the call.
+- **Location:** `guard.py` is in `claude-code-setup/` in the agent folder. Pi shows a warning if there is a folder `hooks/`.
+- **Agent folder:** `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`. The extension uses the same folder to find `guard.py`. The option `--agent-dir` sets this variable. The extension does not use its own location, because that is incorrect if the file is a symbolic link.
+- **`pi` as an agent:** The guard asks a lead of each tool before it starts `pi`, and refuses it for a worker. Help, the version, the list of models, and the commands for packages and MCP servers start no agent. `pi auth` can print a credential, so it has no exception. In Codex, our command rule asks for each `pi` command, as for `codex` and `claude`.
+- **Limits:** See [`requirements.md`](requirements.md#limits-in-pi).
 
 ## Replaced decisions
 
