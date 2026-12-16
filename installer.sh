@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs AGENTS.md, the hooks, and the Claude Code and Codex settings for
+# Installs AGENTS.md, the hooks, and the Claude Code, Codex, and Pi settings for
 # the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 #
@@ -514,8 +514,9 @@ merge_settings() {
     add_installed "$2 (settings changed$note)"
 }
 
-# save_version: the update check compares this version with the newest one (ADR-31).
+# save_version <configuration folder>: the update check compares this version with the newest one (ADR-31).
 save_version() {
+    version_dir="$1/claude-code-setup"
     fetch VERSION "$tmp_dir/VERSION"
     version=$(cat "$tmp_dir/VERSION" 2>/dev/null)
     case "$version" in
@@ -524,15 +525,15 @@ save_version() {
         *) version="" ;;
     esac
     if [ -z "$version" ]; then
-        add_failed "$claude_dir/claude-code-setup/version (no version number downloaded; file not changed)"
-    elif [ -d "$claude_dir/claude-code-setup" ] || mkdir "$claude_dir/claude-code-setup"; then
-        if ! cmp -s "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version" &&
-            replace_file "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version"; then
+        add_failed "$version_dir/version (no version number downloaded; file not changed)"
+    elif [ -d "$version_dir" ] || mkdir "$version_dir"; then
+        if ! cmp -s "$tmp_dir/VERSION" "$version_dir/version" &&
+            replace_file "$tmp_dir/VERSION" "$version_dir/version"; then
             # The saved result can be higher than the new version (3.0 of the first build).
-            rm -f "$claude_dir/claude-code-setup/update-check.json"
+            rm -f "$version_dir/update-check.json"
         fi
     else
-        add_failed "$claude_dir/claude-code-setup (cannot make the folder)"
+        add_failed "$version_dir (cannot make the folder)"
     fi
 }
 
@@ -556,7 +557,7 @@ install_claude_settings() {
         hook_added=yes
     fi
     # After a failure, the old version is correct: the notice stays and the user tries again.
-    [ -n "$failed" ] || save_version
+    [ -n "$failed" ] || save_version "$claude_dir"
 }
 
 # Warn if a wide allow rule of the user runs a program outside the sandbox.
@@ -609,6 +610,34 @@ install_codex_settings() {
     check_default_rules
 }
 
+# install_pi_extension <earlier failures>. The extension is after the guard: without a good guard.py, it blocks all tools.
+install_pi_extension() {
+    if ! have_python; then
+        complete=no
+        printf '\nThe Pi extension is not installed: it needs python3. Pi gets only AGENTS.md.\n'
+        return 0
+    fi
+    extension="$pi_dir/extensions/claude-code-setup.ts"
+    fetch_hook guard.py
+    fetch pi/claude-code-setup.ts "$tmp_dir/claude-code-setup.ts"
+    # An error page is a failed download. Pi does not start with a damaged extension.
+    if ! grep -q 'pi\.on("tool_call"' "$tmp_dir/claude-code-setup.ts" 2>/dev/null; then
+        rm -f "$tmp_dir/claude-code-setup.ts"
+    fi
+    fetch_hook update_check.py
+    if ! install_hook "$pi_dir/claude-code-setup/guard.py"; then
+        add_failed "$extension (not installed: guard.py is missing or damaged)"
+    elif [ ! -d "$pi_dir/extensions" ] && ! mkdir "$pi_dir/extensions"; then
+        add_failed "$extension (cannot make the folder)"
+    elif ! cmp -s "$tmp_dir/claude-code-setup.ts" "$extension" &&
+        replace_file "$tmp_dir/claude-code-setup.ts" "$extension"; then
+        pi_added=yes
+    fi
+    install_hook "$pi_dir/claude-code-setup/update_check.py"
+    # $1: the failures before the Pi part. They have no effect on the version of Pi.
+    [ "$failed" != "$1" ] || save_version "$pi_dir"
+}
+
 main() {
     if [ -z "${HOME:-}" ]; then
         warn "Error: HOME is not set."
@@ -620,18 +649,22 @@ main() {
     codex_dir="${CODEX_HOME:-$HOME/.codex}"
     gemini_dir="$HOME/.gemini"
     grok_dir="$HOME/.grok"
+    pi_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+    # shellcheck disable=SC2088 # Pi also accepts a literal ~ in this variable
+    case "$pi_dir" in "~/"*) pi_dir="$HOME/${pi_dir#??}" ;; esac
     installed=""
     skipped=""
     failed=""
     complete=yes # no: a part is not installed, because a command is missing
     hook_added=no
     codex_added=no
+    pi_added=no
 
     if [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
-        [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ]; then
+        [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ] && [ ! -d "$pi_dir" ]; then
         printf 'No tool folder found. Nothing to install.\n'
-        printf 'Looked for:\n  %s\n  %s\n  %s\n  %s\n' \
-            "$claude_dir" "$codex_dir" "$gemini_dir" "$grok_dir"
+        printf 'Looked for:\n  %s\n  %s\n  %s\n  %s\n  %s\n' \
+            "$claude_dir" "$codex_dir" "$gemini_dir" "$grok_dir" "$pi_dir"
         exit 0
     fi
 
@@ -674,6 +707,12 @@ main() {
         install_file "$agents" "$grok_dir/AGENTS.md"
     fi
 
+    if [ -d "$pi_dir" ]; then
+        failed_before="$failed"
+        install_file "$agents" "$pi_dir/AGENTS.md"
+        install_pi_extension "$failed_before"
+    fi
+
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
@@ -692,6 +731,12 @@ main() {
     if [ "$codex_added" = yes ]; then
         printf '\nManual step for Codex: start codex, enter /hooks, and trust the guard.py hook. Until then, a worker does not have the limits of the hook.\n'
         printf 'Start Codex again to use the new settings. The README tells you how to remove them.\n'
+    fi
+    if [ "$pi_added" = yes ]; then
+        printf '\nManual step for Pi: start pi again, or enter /reload in each open session. The README tells you how to remove the extension.\n'
+    fi
+    if [ -e "$pi_dir/AGENTS.override.md" ]; then
+        printf '\nWarning: Pi reads %s and ignores our AGENTS.md. The installer does not change that file.\n' "$pi_dir/AGENTS.override.md"
     fi
     [ -z "$failed" ] || exit 1
     exit 0

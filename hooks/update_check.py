@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """SessionStart hook for Claude Code: one line for the user if a newer version of claude-code-setup exists (ADR-31).
 
+The Pi extension gives its own folder for the saved files as the argument (ADR-34).
+
 It never updates, and it never fails a session: each error gives no output and exit 0.
 """
 import json, os, re, sys, threading, time
 
 REPO = "https://raw.githubusercontent.com/inadarei/claude-code-setup/main"
-FOLDER = os.path.expanduser("~/.claude/claude-code-setup")
+FOLDER = sys.argv[1] if sys.argv[1:] else os.path.expanduser("~/.claude/claude-code-setup")
 CACHE = os.path.join(FOLDER, "update-check.json")  # {"next": time of the next permitted request, "latest": version}
 HOUR = 3600
 LIMIT = 3 * HOUR

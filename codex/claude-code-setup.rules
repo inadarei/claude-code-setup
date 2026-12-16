@@ -1,7 +1,7 @@
 # Command rules of claude-code-setup. The installer can replace this file: put your own rules in a different file.
 # The strictest rule wins: forbidden, then prompt, then allow. An allowed command runs outside the sandbox.
 prefix_rule(pattern=["hc", "run"], decision="prompt", justification="Start a worker")
-prefix_rule(pattern=[["codex", "claude", "agy"]], decision="prompt", justification="Start an agent")
+prefix_rule(pattern=[["codex", "claude", "agy", "pi"]], decision="prompt", justification="Start an agent")
 prefix_rule(pattern=["env", "AGENT_ROLE=worker"], decision="prompt", justification="Start a worker")
 prefix_rule(pattern=["hc", ["ls", "read", "get", "wait", "send", "templates"]], decision="allow")
 prefix_rule(pattern=["git", ["add", "commit", "push", "pull", "fetch"]], decision="allow")
