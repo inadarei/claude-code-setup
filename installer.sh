@@ -184,7 +184,7 @@ def claude(text, update):
         raise ValueError("SessionStart is not a list")
     if update and not any(".claude/hooks/update_check.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
         data["hooks"]["SessionStart"] = entries + [UPDATE]
-        missing.append("the daily update check")
+        missing.append("the update check")
     permissions = data.get("permissions", {})
     ask = permissions.get("ask", [])
     if not isinstance(ask, list):
@@ -511,7 +511,11 @@ save_version() {
     if [ -z "$version" ]; then
         add_failed "$claude_dir/claude-code-setup/version (no version number downloaded; file not changed)"
     elif [ -d "$claude_dir/claude-code-setup" ] || mkdir "$claude_dir/claude-code-setup"; then
-        replace_file "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version"
+        if ! cmp -s "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version" &&
+            replace_file "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version"; then
+            # The saved result can be higher than the new version (3.0 of the first build).
+            rm -f "$claude_dir/claude-code-setup/update-check.json"
+        fi
     else
         add_failed "$claude_dir/claude-code-setup (cannot make the folder)"
     fi

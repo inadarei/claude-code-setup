@@ -128,12 +128,12 @@ Numbers that are missing here are in "Replaced decisions".
 - **Decision:** `hooks/update_check.py` reads `VERSION` from `main` and compares it with the installed version. It uses only the standard library of `python3`. The requirements are in [`requirements.md`](requirements.md#update-check).
 - **Output:** The JSON field `systemMessage`. The Claude Code documentation says that the user sees it. Plain text from a `SessionStart` hook goes only to the model. The hook is synchronous, because Claude Code does not show the `systemMessage` of an asynchronous hook to the user.
 - **When:** The matcher is `startup|resume`. Thus the line does not appear again after `/clear` or a compaction.
-- **Version numbers:** The format is `<number>.<number>`. The script compares the numbers, so 3.10 is newer than 3.9. It ignores each other text, and never prints it.
+- **Version numbers:** The format is `<number>.<number>`. The script compares the numbers, so 1.10 is newer than 1.9. It ignores each other text, and never prints it.
 - **When we raise `VERSION`:** Only for a change that users must know about, not for each merge.
 - **Files:** The folder `~/.claude/claude-code-setup/` contains `version` (from the installer) and `update-check.json` (from the hook: the newest known version, and the time of the next permitted request).
-- **Request limit:** The script saves the next time (one hour later) before it sends the request. After a good answer, it changes this to 24 hours. Thus an offline user does not wait in each session. If the script cannot write the file, it sends no request.
+- **Request limit:** The script saves the next time (one hour later) before it sends the request. After a good answer, it changes this to 3 hours. The first build used 24 hours. The script ignores a saved time that is more than 3 hours in the future. Thus an offline user does not wait in each session. If the script cannot write the file, it sends no request.
 - **Time limit:** The request runs in a thread, and the script waits 2 seconds for it. The timeout of `urllib` alone is not sufficient, because it does not include the name lookup and applies to each read operation.
-- **Old notice:** The script always compares the saved result with the installed version. After an update, the two are equal and there is no line.
+- **Old notice:** The script always compares the saved result with the installed version. After an update, the two are equal and there is no line. If the installer saves a different version, it also deletes the saved result. This is necessary when the new number is lower: computers that tested the first build have 3.0 as the installed version and as the saved result, and the first official version is 1.0.
 - **False version:** The installer saves the version as the last step for Claude Code, and only if no step before it failed. A failure in the Codex part has no effect on this, because it can be permanent and the line would then never stop.
 - **Hook entry:** The installer adds it only if the script is installed. It has no `onFailure: "block"`, because a failure must not stop a session.
 - **Test location:** The script also uses `INSTALLER_REPO_RAW` (ADR-8).
@@ -146,7 +146,9 @@ Numbers that are missing here are in "Replaced decisions".
 - **Context:** A release has a new `VERSION`, a commit, a tag, a push, and a GitHub release. If one of them is forgotten or incorrect, all users get an incorrect notice or no notice.
 - **Decision:** `scripts/release.sh` does all steps in one sequence: checks, `make lint` and `make test`, the question, the commit and the tag, the push, and the GitHub release. The requirements are in [`requirements.md`](requirements.md#releases).
 - **Version from the command line:** The Makefile gives `VERSION` to the script only if its origin is the `make` command line.
-- **Last release:** The highest tag with the format `v<number>` or `v<number>.<number>`. The old tags `v1` and `v2` count as 1.0 and 2.0. The fetch gets the tags of `origin`, so the check of the local tags includes them.
+- **First version:** The first official version is 1.0. The earlier tags `v1` and `v2` are prototypes, not releases. On GitHub, they have the new names `prototype-1` and `prototype-2`, but a local clone can keep the old ones. If `v2` counted as 2.0, version 1.0 would not be possible.
+- **Last release:** The highest tag with the format `v<number>.<number>`. The script ignores all other tags, also `v1`, `v2`, and `prototype-*`. It uses full names such as `refs/tags/v1.0`, so Git does not confuse `v1.0` with `v1`. The fetch gets the tags of `origin`, so the check of the local tags includes them.
+- **First release:** There is no last release, so the list of changes would be the full history. The script shows only the number of commits. The GitHub release has the fixed note "First official release.", because without a start tag, GitHub selects the start of the generated notes itself.
 - **Question:** The script reads the answer from `/dev/tty`. A tool call of an agent usually has no terminal, and then the script stops.
 - **Second check:** After the answer, the script examines the repository again, because the tests and the question take time.
 - **Push:** `git push --atomic` sends `main` and the tag together, or nothing.

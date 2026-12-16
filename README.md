@@ -91,7 +91,7 @@ To remove one rule, delete its line from `permissions.deny` in `~/.claude/settin
 
 When a Claude Code session starts, you see one line if a newer version of this setup exists. The line contains the command for the update. Nothing is updated automatically.
 
-The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 24 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
+The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 3 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
 
 To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`.
 
@@ -128,13 +128,13 @@ To remove the Codex part:
 
 ## For maintainers: make a release
 
-Make a release only for a change that users must know about. After it, all users see the update notice within about one day.
+Make a release only for a change that users must know about. After the push, users see the update notice in their next new session, at most about 3 hours later.
 
 ```sh
-make release               # 3.0 -> 3.1
-make release VERSION=4.0   # select the number
+make release               # 1.0 -> 1.1
+make release VERSION=2.0   # select the number
 ```
 
 Run it on `main`, with no local changes and with `gh` logged in. It runs the tests, shows the changes, and asks before it changes anything. If the push fails, it removes its commit and tag, and you can run it again.
 
-The files of version 1 are available at the [`v1` tag](https://github.com/inadarei/claude-code-setup/tree/v1).
+An early prototype is available at the [`prototype-1` tag](https://github.com/inadarei/claude-code-setup/tree/prototype-1).
