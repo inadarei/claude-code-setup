@@ -106,14 +106,14 @@ Obey this sequence, or revert the commit. An entry without the script blocks the
 
 The hook keeps the lead agent (your usual session) away from the code:
 
-- It refuses a code change and the merge of a PR by the lead. Workers do the changes. The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. It can change files in `docs/`, `tmp/`, and the temporary folders.
+- It refuses a code change and the merge of a PR by the lead. Workers do the changes. The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. It can change files in `docs/`, `tmp/`, and the temporary folders. This also applies to downloads and archives, for example `curl -o`, `wget`, `tar`, and `unzip`.
 - It asks you before a worker starts.
 - A worker cannot push to `main`, force a push, merge a PR, or start an agent.
 - It asks you before the lead or a worker runs `sudo` or `brew`. It does not ask if the words are only text, for example in a commit message or a search. An unusual form of a command can pass without a question.
 
 Earlier versions used the rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask` for this. They also opened a prompt for text, so the installer removes them. If you have the rule `Bash(brew *)` or `Bash(sudo *)` in `permissions.allow` in `~/.claude/settings.json`, the hook does not ask for that command.
 
-The hook prevents mistakes. It is not a security boundary. It needs `python3` and Claude Code 2.1.295 or later. Without `python3`, the installer does not install it. Open Claude Code sessions can get the hook immediately.
+The hook prevents mistakes. It is not a security boundary, and unusual commands can pass ([the limits](docs/requirements.md#limits-of-the-check-of-shell-commands)). It needs `python3` and Claude Code 2.1.295 or later. Without `python3`, the installer does not install it. Open Claude Code sessions can get the hook immediately.
 
 To remove the hook:
 
@@ -138,7 +138,7 @@ The limits:
 - In Codex, a hook does this. It operates only after you trust it (see "Codex"). It does not examine text that an agent types into an open shell.
 - In Codex and Pi, the arguments of MCP tools are not examined.
 
-To remove one rule in Claude Code, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
+To remove one rule in Claude Code, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. The file tools can then read the file, but the guard hook still refuses shell commands such as `cat`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
 
 ## Update check
 

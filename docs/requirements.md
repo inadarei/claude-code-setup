@@ -37,6 +37,8 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | L2 | The lead can change all files in `docs/`, `tmp/`, and the temporary folders, and the file `README.md`. |
 | L3 | In Claude Code and Pi, the lead can also create and edit each Markdown file (`*.md`) in a Git repository, but not `AGENTS.md` or `CLAUDE.md`. It cannot delete or move a Markdown file outside `docs/` and the temporary folders. In Codex, such a file needs an approval. |
 | L4 | The lead cannot change other files. Claude Code and Pi refuse the change, and the reason tells the lead to use a worker. Codex asks the owner. This applies to the edit tools and to shell commands. |
+| L4a | In Claude Code and Pi, L4 also applies to usual commands that download, unpack, or copy files: `curl -o`, `wget`, `tar`, `unzip`, `rsync`, `scp`, and `awk -i inplace`. The lead can use them to write in the folders of L2, and to print to the terminal. |
+| L4b | In Claude Code and Pi, the lead can run a command that only shows what it would do: `git clean -n`, `git apply --check`, `--stat`, `--numstat`, or `--summary`, and a command with `--help` or `--version` as its only argument. |
 | L5 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. The secret files below are an exception. |
 | L6 | The owner must approve the start of each worker. The prompt shows the name and the model. |
 | L7 | The lead can commit and push without a prompt, also to `main`. Documentation goes directly to `main`, with no branch and no PR. |
@@ -48,6 +50,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 |---|---|
 | W1 | A worker does not ask the owner for permission for its usual work. The commands `sudo` and `brew` are the only exception, and only in Claude Code and Pi (see below). |
 | W2 | A worker cannot push to `main` or `master`, force a push, delete a remote branch, merge a PR, or start an agent. |
+| W2a | If the hook cannot read a command of a worker, it refuses the command if the text contains a push, a merge, or the name of a secret file. |
 | W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code or Pi. |
 | W4 | A worker uses the same tool as its lead. |
 | W5 | Only the owner merges a PR. |
@@ -70,7 +73,7 @@ The limit: an unusual form of a command can pass without a question. Examples ar
 
 ## Secret files that agents cannot read
 
-In Claude Code, Codex, and Pi, the lead and the workers cannot read these files. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. For Codex and Pi, `guard.py` contains the same list.
+In Claude Code, Codex, and Pi, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex and Pi. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
 
 | Location | Blocked | Contents |
 |---|---|---|
@@ -101,6 +104,19 @@ The limits:
 - In Codex, the protection operates only after the owner trusts the hook. `codex exec` gives no message if the hook is not trusted. Text that an agent types into an open shell is not examined.
 - In Codex and Pi, the arguments of MCP tools are not examined.
 - In Pi, the owner can still give a file to the model with `@<file>` or a `!` command.
+
+## Limits of the check of shell commands
+
+The hook finds the usual forms of a command, not all of them. These forms pass:
+
+- A script file, an editor such as `vim`, and code that `python3 -c` or a similar command starts in an unusual way.
+- Other commands and options that write a file, for example `curl -D`, `wget -o`, and `rsync --remove-source-files`.
+- The files in an archive with a full path or with `..`. The hook examines only the destination folder.
+- A download or an archive with a destination that ends in an unknown variable (`curl -o "$f"`, `tar -C "$d"`), if the command runs in a free folder and the variable contains a path to a different folder.
+- A `cd` in a shell function. The hook uses it also for the commands after the function.
+- A command in a variable (`eval "$X"`), or a `$(...)` that contains a second `$(...)` in double quotes.
+
+The hook also does not know if a `cd` fails.
 
 ## Limits in Pi
 
@@ -291,4 +307,6 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | Pi also shows the update notice, with its own saved version. |
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |
 | 2026-12-15 | Codex also protects the secrets and shows the update notice, both with hooks. The line can appear with the first message. |
+| 2026-12-15 | In Claude Code, the hook also protects the secrets in shell commands. The `deny` rules stay as the first layer. |
+| 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

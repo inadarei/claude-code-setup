@@ -35,7 +35,7 @@ In Pi, `guard.py` does all of these functions, and a failure blocks the tool cal
 | Start of a worker | `guard.py` asks | Command rule with `prompt` |
 | Limits of a worker | `guard.py` refuses | `guard.py` refuses, and the sandbox profile `worker` limits the writes |
 | `sudo` and `brew` | `guard.py` asks (ADR-33) | No rule. The sandbox limits the command. |
-| Secrets | `permissions.deny` rules | `guard.py` refuses, for the lead and the workers (ADR-35) |
+| Secrets | `permissions.deny` rules, and `guard.py` refuses shell commands (ADR-37) | `guard.py` refuses, for the lead and the workers (ADR-35) |
 | Failure of the hook | The tool call is blocked (`onFailure: "block"`) | The tool call continues. But if `guard.py` is missing, each call is blocked (ADR-35). |
 
 ## Decisions
@@ -73,10 +73,10 @@ Numbers that are missing here are in "Replaced decisions".
 - **Context:** The first design had a command `delegate`, a policy, and sandboxes. The owner wanted a small solution.
 - **Decision:** One script, `hooks/guard.py`, examines the edit tools, the shell commands, and the start of agents.
 - **Role:** A worker has `AGENT_ROLE=worker`, or it is a built-in sub-agent. Each other session is a lead. If the mark is missing, the session thus has more limits, not fewer.
-- **Lead:** The hook refuses a code change. It asks before the start of a worker, and for a command that it cannot read.
+- **Lead:** The hook refuses a code change. It asks before the start of a worker, and for a command that it cannot read. If such a command contains the name of a secret file, the hook refuses it (ADR-37).
 - **Worker:** The hook does not ask, because a worker must not wait for the owner. The only exception is ADR-33.
 - **File names:** The hook refuses `AGENTS.md` and `CLAUDE.md` in each letter case and through a link, but not in `docs/` or the temporary folders.
-- **Limits:** There is no sandbox. The hook finds the usual shell commands that change files, but not all of them. If the hook prints nothing or text that is not JSON, Claude Code continues.
+- **Limits:** There is no sandbox. The hook finds the usual shell commands that change files, but not all of them (see [`requirements.md`](requirements.md#limits-of-the-check-of-shell-commands)). If the hook prints nothing or text that is not JSON, Claude Code continues.
 
 ### ADR-25: Codex uses its own settings, and the hook only for workers and secrets
 
@@ -123,6 +123,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Syntax:** `Read(~/.ssh/**)` is for a folder in the home folder. `Read(//**/.env)` applies at each depth of the full file system. `Read(.env)` applies only below the folder where the session starts.
 - **No pattern `.env.*`:** A `deny` rule always wins, so this pattern would also block `.env.example`.
 - **Live check (2026-12-15):** In a Claude Code session, the Read tool read a test file `.env` before the installation, and was refused after it. The session did not start again between the two.
+- **Second layer:** Since ADR-37, the hook also refuses shell commands that read these files.
 - **Codex:** One `deny` entry in the active profile stops Codex from running an `allow` command outside the sandbox. Live sessions with version 0.177.3 show this for the lead and the worker: with one `deny` entry, `git push` to a local repository and a command with the name `hc` fail with "Operation not permitted". Without the entry, they succeed. Thus Codex has no such entry. There, the hook protects the secrets (ADR-35).
 
 ### ADR-31: A `SessionStart` hook tells the user about a new version
@@ -189,7 +190,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Old name is a symbolic link:** If the target is our file, the installer removes only the link. The target can be in a dotfiles folder of the user, and it stays. If the two names lead to the same file, the installer removes nothing, because Pi loads such a file only one time and the new name can need the old one.
 - **Question:** The extension uses `ctx.ui.confirm`. "Yes" is the selected answer when the question opens, as in Claude Code. If `ctx.hasUI` is false (print mode and JSON mode), it blocks the call. A worker gets a question only for `sudo` and `brew` (ADR-33). A worker that runs with `pi -p` thus cannot run these commands.
 - **Tools:** `bash`, `read`, `edit`, `write`, `grep`, `find`, and `ls` are examined. The calls from a `codemode` script and the MCP tools also reach `tool_call`. The guard permits a tool that it does not know, because the hook in Claude Code also does not examine such tools.
-- **Secrets:** Pi has no `deny` rules, so `guard.py` contains the list `SECRETS`. The installer needs the same list for Claude Code. A test compares the two lists. The guard compares the path, and the path after all links, without the letter case. It changes a path in the same way as Pi: Pi removes an `@` at the start. The guard refuses a `file://` path.
+- **Secrets:** Pi has no `deny` rules, so `guard.py` contains the list `SECRETS`. If the guard cannot read a command that contains the name of a secret file, it refuses the command (ADR-37). The installer needs the same list for Claude Code. A test compares the two lists. The guard compares the path, and the path after all links, without the letter case. It changes a path in the same way as Pi: Pi removes an `@` at the start. The guard refuses a `file://` path.
 - **Tool `grep`:** It also reads hidden files. For a search in a folder, the guard adds a glob that excludes the `.env` files. Pi accepts only one glob. Thus, if the model gives a glob that can match a `.env` file, the guard refuses the call.
 - **Location:** `guard.py` is in `claude-code-setup/` in the agent folder. Pi shows a warning if there is a folder `hooks/`.
 - **Agent folder:** `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`. The extension uses the same folder to find `guard.py`. The option `--agent-dir` sets this variable. The extension does not use its own location, because that is incorrect if the file is a symbolic link.
@@ -243,6 +244,20 @@ Numbers that are missing here are in "Replaced decisions".
 - **Instructions two times:** A user with both installations gets our text two times in each session. It has approximately 7,400 characters, thus approximately 1,900 more tokens (4 characters for each token). We accept this in this version.
 - **No update notice:** The project does not have `update_check.py`. The team updates with the same command.
 - **Alternatives:** One `guard.py` for all tools in the project would be possible. Three copies have no connection between the tools, so a team can delete the folder of a tool that it does not use.
+
+### ADR-37: The guard follows the folder, examines `eval`, and knows more commands
+
+- **Date:** 2026-12-15
+- **Context:** A review found commands that the guard did not examine correctly, and harmless commands that it refused.
+- **Input:** The guard reads bytes and decodes them as UTF-8. It replaces a bad byte. Before, a bad byte stopped the script without an answer. After such a failure, Codex continues with the call. Our entry for Claude Code (`onFailure: "block"`) and the Pi extension block it, also if the command is harmless. The locale has no effect.
+- **Scope of `cd`:** A `cd` in `(...)`, `$(...)`, backticks, a pipe, a background command, or `sh -c` applies only there. `split` marks the start and the end of each such part with the names `(` and `)`, and `steps` goes back to the earlier folder at the end. A `cd` in `{ ...; }` or `eval` applies also to later commands. The folder selects the destination of a file and the branch for the push check.
+- **Last part of a pipe:** In `zsh`, a `cd` in the last part of a pipe applies to later commands. In `bash`, it does not. The guard uses the rule of `bash`.
+- **`eval`:** `split` joins the arguments and examines them as a command. Thus all checks use the result, and there is no separate code for `sudo` and `brew`.
+- **More commands that write:** `destinations` finds the files or folders that `curl`, `wget`, `tar`, `unzip`, `rsync`, `scp`, and `awk -i inplace` write. `is_free` examines them. If there is no destination, for example with `curl URL` or `tar tf`, the command passes. A small function reads the options, because `-sSLo file`, `-ofile`, and `-XPOST` need a list of the options that have a value.
+- **Variable in a file name:** For these commands, if only the last part of the destination contains a variable that the guard does not know, the guard examines the folder before it. The reason: a lead often downloads pages into a temporary folder in a loop, with `curl -o $p.md`. A replay of 902 commands from earlier sessions as text showed this. For a redirect and the older commands, the guard continues to refuse an unknown variable.
+- **Harmless commands:** `--help` and `--version` count only as the only argument. On macOS, `rm file --help` can delete `file`. `git clean` with `-n`, and `git apply` with `--check`, `--stat`, `--numstat`, or `--summary`, change nothing. With `--apply`, `git apply` changes files in each case, so the guard refuses it.
+- **Secrets in Claude Code:** The guard uses the same check of shell commands as in Codex and Pi, for the lead and the workers. It is a second layer behind the `deny` rules (ADR-30). The effect: if the user deletes one `deny` rule, the file tools can read the file, but the guard still refuses shell commands such as `cat`.
+- **Not readable:** If the guard cannot read a command that contains the name of a secret file, it refuses the command, in each tool and for each role.
 
 ## Replaced decisions
 

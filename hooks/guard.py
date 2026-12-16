@@ -5,7 +5,8 @@ Lead (each usual session): cannot change code or merge. Asks the owner before an
 Worker (AGENT_ROLE=worker, or a built-in sub-agent): cannot push to main, merge, or start agents.
 Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets no other question.
 Codex: the secret files, and the limits of a worker (ADR-35). For the other limits of a Codex lead, the sandbox and the command rules ask.
-Pi (argument "pi"): the same limits as Claude Code, and the secret files. Each call gets an answer (ADR-34).
+Pi (argument "pi"): the same limits as Claude Code, and the secret files in its file tools. Each call gets an answer (ADR-34).
+Claude Code: secret files only in shell commands (ADR-37). Its permission rules protect them in the file tools.
 """
 import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
 
@@ -25,7 +26,7 @@ SANDBOX_VALUES = {"-c", "--config", "--enable", "--disable", "-P", "--permission
 SANDBOX_FLAGS = {"--log-denials", "--include-managed-config"}
 HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
-# Only for Codex and Pi. Claude Code gets the same list from installer.sh, and a test compares the two.
+# For the file tools, Claude Code gets the same list from installer.sh, and a test compares the two.
 SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]
@@ -39,6 +40,11 @@ SPECIAL = "();<>|&\n$`'\"\\# "
 MASK = {ord(c): 0xE000 + ord(c) for c in SPECIAL}  # quoted characters have no function in the shell
 UNMASK = {v: k for k, v in MASK.items()}
 HEREDOC = "\uE0FF"  # first character of a word that is the text of a heredoc
+OPERATOR = re.compile(r"[<>]\(|&>>?|<<<|<<|<>|[<>]&|>>|>\||[<>]|&&|\|\||\|&|[|&()]|;+")
+GROUPS = {"{": "}", "if": "fi", "while": "done", "until": "done", "for": "done", "case": "esac"}
+TRANSFERS = {"curl", "wget", "tar", "unzip", "rsync", "scp", "awk", "gawk"}
+RSYNC_VALUES = {"--" + n for n in ("exclude include filter exclude-from include-from files-from rsh rsync-path backup-dir suffix chmod chown temp-dir partial-dir compare-dest copy-dest "
+                                   "link-dest log-file out-format bwlimit timeout port max-size min-size max-delete password-file info debug").split()}
 DELEGATE = "Give the work to a worker. If one is running, send it with `hc send <name>`. If not, start one."
 
 
@@ -71,7 +77,10 @@ def sandboxed(args):
 
 
 def split(command):
-    """Return the simple commands as (name, arguments, assignments). A redirect is the command ">"."""
+    """Return the simple commands as (name, arguments, assignments). A redirect is the command ">".
+
+    The names "(" and ")" are the start and the end of a part that has its own folder (ADR-37).
+    """
     result, current, variables = [], [], dict(os.environ)
 
     def quoted(m):
@@ -84,8 +93,15 @@ def split(command):
             return "'" + t[1:-1].translate(MASK) + "'"
         t = re.sub(r'\\([$`"\\])', lambda e: e[1].translate(MASK), t[1:-1])
         for a, b in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", t):
-            result.extend(split(a or b))
+            result.extend(subshell(a or b))
         return '"' + "$".join(p.translate(MASK) for p in t.split("$")) + '"'
+
+    def subshell(text):
+        return [("(", [], [])] + split(text) + [(")", [], [])]
+
+    def enclose(start):
+        result.insert(start, ("(", [], []))
+        result.append((")", [], []))
 
     def finish(words):
         extra = []
@@ -115,31 +131,66 @@ def split(command):
             if args and not re.search(r"[ =]", args[0]) and args[0] not in AGENTS and not shutil.which(args[0]):
                 result.append(("hc template", args, extra))
             elif args:
-                result.extend((n, a, extra + e) for n, a, e in split(args[0] if len(args) == 1 else shlex.join(args)))
+                result.extend((n, a, extra + e) for n, a, e in subshell(args[0] if len(args) == 1 else shlex.join(args)))
             return
         if name == "codex" and args[:1] == ["sandbox"] and sandboxed(args[1:]):
             return finish(sandboxed(args[1:]))
         result.append((name, args, extra))
-        if name in {"sh", "bash", "zsh", "dash", "eval"}:
+        if name == "eval":
+            result.extend(split(" ".join(a for a in args if a[:1] != HEREDOC)))
+        elif name in {"sh", "bash", "zsh", "dash"}:
             for a in args:
                 if " " in a:
-                    result.extend(split(a.lstrip(HEREDOC)))
+                    result.extend(subshell(a.lstrip(HEREDOC)))
+
+    def separate(op):
+        """End the current command at the operator."""
+        for w in current:
+            if w in GROUPS:
+                groups.append([GROUPS[w], len(result), len(result), False])
+            elif w == groups[-1][0] and w != ")":
+                groups.pop()
+            elif w not in {"then", "do", "else", "elif", "!", "time"}:
+                break
+        finish(current)
+        if op == ")" and groups[-1][0] != ")":
+            return  # the pattern of a case
+        group = groups[-1]  # [its end, start of the list, start of this part of the pipe, is it in a pipe]
+        if "(" in op:
+            groups.append([")", len(result), len(result), False])
+            result.append(("(", [], []))
+            return
+        pipe = op in {"|", "|&"}
+        if pipe or group[3]:
+            enclose(group[2])
+        if op == "&":
+            enclose(group[1])
+        if op == ")":
+            result.append((")", [], []))
+            if len(groups) > 1:
+                groups.pop()
+            return
+        if not pipe and op not in {"&&", "||"}:
+            group[1] = len(result)
+        group[2:] = len(result), pipe
 
     command = re.sub(r"(?ms)(?<!<)<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(.*?)^\s*\2[ \t]*$", lambda m: " '" + HEREDOC + m[4].translate(MASK) + "' " + m[3], command)
     command = re.sub(r"\$\(mktemp[^()]*\)", "/tmp/mktemp", command)
     command = re.sub(r"""(?s)\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#[^\n]*""", quoted, command)
+    command = re.sub(r"`([^`]*)`", r" ; ( \1 ) ; ", command)
     lexer = shlex.shlex(re.sub(r"[\n`]", " ; ", command), posix=True, punctuation_chars="();<>|&")
     lexer.whitespace_split, lexer.commenters = True, ""
-    redirect = None
+    redirect, groups = None, [[")", len(result), len(result), False]]
     for t in list(lexer) + [";"]:
         if re.fullmatch(r"[();<>|&]+", t):
-            if re.search("[<>]", t) and "(" not in t:
-                redirect = t
-                if current and current[-1].isdigit():
-                    current.pop()  # the 2 in 2>file
-            else:
-                finish(current)
-                current, redirect = [], None
+            for op in OPERATOR.findall(t):
+                if re.search("[<>]", op) and "(" not in op:
+                    redirect = op
+                    if current and current[-1].isdigit():
+                        current.pop()  # the 2 in 2>file
+                else:
+                    separate(op)
+                    current, redirect = [], None
             continue
         t = re.sub(r"\$\{?(\w+)\}?", lambda m: variables.get(m[1], m[0]), t).translate(UNMASK)
         if redirect:
@@ -162,8 +213,6 @@ def runs(command):
         inner = []
         if name in ASK_FIRST:
             found.add(name)
-        elif name == "eval":
-            inner = args
         elif name in {"sh", "bash", "zsh", "dash"}:
             inner = [b for a, b in zip(args, args[1:]) if re.match(r"-\w*c$", a)][:1]
         elif name in STARTERS:
@@ -174,7 +223,7 @@ def runs(command):
             starts = [i + 1 for i, a in enumerate(args) if a in {"-exec", "-execdir", "-ok", "-okdir", "-x", "-X", "--exec", "--exec-batch"}]
             inner = [shlex.join(args[i:args.index(";", i) if ";" in args[i:] else None]) for i in starts]
         if inner:
-            found |= runs(" ".join(inner) if name == "eval" else "\n".join(inner))
+            found |= runs("\n".join(inner))
     return found
 
 
@@ -190,7 +239,14 @@ def user_allows():
 
 def steps(command, cwd):
     """Yield (name, arguments, assignments, folder) for each simple command."""
+    outer = []
     for name, args, extra in split(command):
+        if name == "(":
+            outer.append(cwd)
+            continue
+        if name == ")":
+            cwd = outer.pop() if outer else cwd
+            continue
         if name == "cd" and args and "$" not in args[0]:
             cwd = os.path.join(cwd, os.path.expanduser(args[0]))
         folder = cwd
@@ -207,6 +263,65 @@ def option(args, *names):
             return following
         if a.split("=")[0] in names:
             return a.split("=", 1)[1]
+
+
+def options(args, valued, long=()):
+    """Return ({option: its values}, other arguments). valued and long: the options that have a value."""
+    found, others, args = {}, [], list(args)
+    while args:
+        a = args.pop(0)
+        if a == "--":
+            return found, others + args
+        if a.startswith("--"):
+            name, equal, value = a.partition("=")
+            found.setdefault(name, []).append((args or [""]).pop(0) if name in long and not equal else value)
+        elif a.startswith("-") and a != "-":
+            for i, c in enumerate(a[1:], 2):
+                found.setdefault("-" + c, []).append((a[i:] or (args or [""]).pop(0)) if c in valued else "")
+                if c in valued:
+                    break
+        elif a[:1] != HEREDOC:
+            others.append(a)
+    return found, others
+
+
+def destinations(name, args):
+    """Return the files or folders that a command in TRANSFERS writes. The list is empty if it only reads or prints."""
+    def values(*names):
+        return [v for n in names for v in given.get(n, [])]
+
+    if name == "curl":
+        given, _ = options(args, "AbCcDdEeFHKmoPQrTtUuwXxYyz", {"--output", "--output-dir"})
+        files = [f for f in values("-o", "--output") if f != "-"] + ["."] * bool(values("-O", "--remote-name", "--remote-name-all"))
+        return [os.path.join((values("--output-dir") or [""])[-1], f) for f in files]
+    if name == "wget":
+        given, urls = options(args, "aBeiloOPQtTUwADRIX", {"--output-document", "--directory-prefix", "--input-file"})
+        if "--spider" in given or not urls + values("-i", "--input-file"):
+            return []
+        return [f for f in values("-O", "--output-document") or values("-P", "--directory-prefix") or ["."] if f != "-"]
+    if name == "tar":
+        valued = "bCfFgIKNsTVX"
+        if args and args[0][:1] != "-":  # tar xf a.tar
+            letters, args = args[0], args[1:]
+            args = [w for c in letters for w in ["-" + c] + ([args.pop(0)] if c in valued and args else [])] + args
+        given, _ = options(args, valued, {"--file", "--directory"})
+        if {"-c", "-r", "-u", "--create", "--append", "--update"} & set(given):
+            return [f for f in values("-f", "--file") if f != "-"]
+        if {"-x", "--extract", "--get"} & set(given) and not {"-O", "--to-stdout"} & set(given):
+            return [os.path.join("", *values("-C", "--directory")) or "."]
+        return []
+    if name == "unzip":
+        given, files = options(args, "dP")
+        return [] if not files or {"-l", "-t", "-p", "-c", "-v", "-z", "-Z", "-h"} & set(given) else values("-d") or ["."]
+    if name in {"awk", "gawk"}:
+        given, files = options(args, "FvfieEl", {"--file", "--include", "--source", "--assign", "--field-separator"})
+        if not any("inplace" in v for v in values("-i", "--include")):
+            return []
+        return [f for f in files[0 if values("-f", "--file", "-e", "--source") else 1:] if not re.match(r"\w+=", f)]
+    given, paths = options(args, "efBMT", RSYNC_VALUES) if name == "rsync" else options(args, "cDFiJloPSX")
+    if len(paths) < 2 or name == "rsync" and {"-n", "--dry-run", "--list-only"} & set(given):
+        return []
+    return [p for p in paths[-1:] if not re.match("[^/]*:", p)]  # host:path is on a different computer
 
 
 def plain(args):
@@ -229,6 +344,12 @@ def changes_code(name, args, cwd):
     paths, line = plain(args), " ".join(args)
     if name == ">":
         paths = args
+    elif args[name == "git":] in (["--help"], ["--version"]):  # only alone: on macOS, `rm file --help` can delete file
+        return False
+    elif name in TRANSFERS:
+        paths = [os.path.dirname(p) if "$" in os.path.basename(p) else p for p in destinations(name, args)]  # curl -o $p.md in a loop
+        if not paths:
+            return False
     elif name == "git":
         verb, rest = (args or [""])[0], args[1:]
         if verb == "reset":
@@ -239,6 +360,9 @@ def changes_code(name, args, cwd):
             paths = [a for a in rest if not a.startswith("-") and os.path.exists(os.path.join(cwd, a))]
             return "--" in rest and not paths or not all(is_free(p, cwd) for p in paths)
         if verb not in GIT_WRITERS:
+            return False
+        given = set(options(rest, "e" if verb == "clean" else "pC")[0])
+        if verb == "clean" and given & {"-n", "--dry-run"} or verb == "apply" and given & {"--check", "--stat", "--numstat", "--summary"} and "--apply" not in given:
             return False
         paths = paths[1:]
     elif name in {"cp", "ln", "install"}:
@@ -253,7 +377,7 @@ def changes_code(name, args, cwd):
         return CODE_WRITES.search(re.sub(r"""open\(\s*['"]/tmp/[^'"]*['"]""", "", line))
     elif name not in WRITERS:
         return False
-    return not paths or not all(is_free(p, cwd, name in {">", "tee"}) for p in paths)
+    return not paths or not all(is_free(p, cwd, name in {">", "tee", "curl", "wget"}) for p in paths)
 
 
 def lead_shell(command, cwd):
@@ -295,6 +419,8 @@ def decide(event):
     tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
     worker = os.environ.get("AGENT_ROLE") == "worker" or (event.get("agent_id") and event.get("agent_type") not in READ_ONLY_AGENTS)
     if tool == "Bash":
+        if reads_secret(data["command"], cwd):
+            return SECRET_REFUSED
         answer = (worker_shell if worker else lead_shell)(data["command"], cwd)
         if answer and answer[0] == "deny":
             return answer
@@ -369,7 +495,7 @@ def decide_pi(event):
     if tool == "powershell":
         return "deny", "The guard cannot read PowerShell commands"
     if tool == "bash":
-        return SECRET_REFUSED if reads_secret(data["command"], cwd) else decide(dict(event, tool_name="Bash"))
+        return decide(dict(event, tool_name="Bash"))
     if tool not in {"read", "edit", "write", "grep", "find", "ls"}:
         return None
     # Pi changes a path in the same way before it uses it.
@@ -412,12 +538,12 @@ def names_secret(text):
 
 
 if __name__ == "__main__":
-    text = sys.stdin.read()
+    text = sys.stdin.buffer.read().decode("utf-8", "replace")
     try:
         answer = (decide_codex if CODEX else decide_pi if PI else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
         worker = os.environ.get("AGENT_ROLE") == "worker"
-        if CODEX and names_secret(text):  # it cannot ask
+        if names_secret(text):
             answer = "deny", "The guard hook cannot read this command, and it contains the name of a secret file. Use a simple command"
         elif CODEX and not worker:
             answer = None
