@@ -44,13 +44,13 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Pi | `hooks/guard.py` | `~/.pi/agent/claude-code-setup/guard.py` |
 | Pi | `hooks/update_check.py` | `~/.pi/agent/claude-code-setup/update_check.py` |
 | Pi | `VERSION` | `~/.pi/agent/claude-code-setup/version` |
-| Pi | `pi/claude-code-setup.ts` | `~/.pi/agent/extensions/claude-code-setup.ts` |
+| Pi | `pi/inadarei-claude-code-setup.ts` | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` |
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
 | Grok | `AGENTS.md` | `~/.grok/AGENTS.md` |
 
 If a file exists, the installer does this:
 
-- **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
+- **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
 - **`settings.json` and `config.toml`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
@@ -142,6 +142,8 @@ To remove the Codex part:
 
 After the installation, start Pi again, or enter `/reload`.
 
+The first name of the extension was `claude-code-setup.ts`. The installer removes this old file after it installs the new one. A file of your own with this name stays.
+
 The limits:
 
 - With `pi --no-extensions`, there are no limits.
@@ -152,7 +154,7 @@ The limits:
 
 To remove the Pi part:
 
-1. Delete `~/.pi/agent/extensions/claude-code-setup.ts`.
+1. Delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts`. In an early installation, the name is `claude-code-setup.ts`: delete this file too.
 2. Delete the folder `~/.pi/agent/claude-code-setup`. It contains the guard and the update check.
 3. Delete `~/.pi/agent/AGENTS.md`, or copy your backup `AGENTS.md.backup.<date>` to it.
 
