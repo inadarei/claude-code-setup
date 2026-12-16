@@ -55,7 +55,7 @@ while True:
     if not data:
         break
     out += data
-    while out.count(b"[N/y] ") > sent:
+    while out.count(b"[N/y] ") + out.count(b"[Y/n] ") > sent:
         answer = answers[sent] if sent < len(answers) else ""
         os.write(fd, answer.encode() + b"\n")
         sent += 1
@@ -1994,6 +1994,629 @@ for link in .claude AGENTS.md; do
     check 'target not changed' content_is "$H/.claude/CLAUDE.md" mine
     check 'project not changed' [ "$(git -C "$P" status --porcelain)" = "?? $link" ]
 done
+
+# ---- Uninstall (ADR-39). The sources are the real files, because the uninstaller examines the contents. ----
+# The output has a ~ for the home folder.
+T='~'
+
+YES='y,y,y,y,y,y,y,y,y,y,y,y'
+NOTHING='Nothing of this setup is installed here.'
+# uninstall_run <answers or notty> [other options]
+uninstall_run() {
+    answers="$1"
+    shift
+    case "$answers" in
+        notty) run notty "$TEST_SH" "$ROOT/installer.sh" "$@" --uninstall ;;
+        *) run tty "$answers" "$TEST_SH" "$ROOT/installer.sh" "$@" --uninstall ;;
+    esac
+}
+in_project_remove() { # <answers or notty>
+    back=$(pwd)
+    cd "$P" || exit 1
+    uninstall_run "$1" --project
+    cd "$back" || exit 1
+}
+# state.py save <folder> <file>: each file, link, and folder, without the backups.
+# state.py changed <folder> <file>: the paths that are different now.
+# state.py named <folder>: the paths that the summary on standard input names.
+# state.py healthy <folder>: no entry points to a missing script, and Pi has its guard.
+cat >"$WORK/state.py" <<'PY'
+import json, os, re, shlex, sys
+action, top = sys.argv[1:3]
+
+def state():
+    found = {}
+    for folder, folders, files in os.walk(top):
+        if ".git" in folders:
+            folders.remove(".git")
+        for n in folders + files:
+            p = os.path.join(folder, n)
+            if ".backup." in n:
+                continue
+            found[os.path.relpath(p, top)] = "link " + os.readlink(p) if os.path.islink(p) else "folder" if os.path.isdir(p) else open(p, "rb").read().decode("utf-8", "replace")
+    return found
+
+if action == "save":
+    json.dump(state(), open(sys.argv[3], "w"))
+elif action == "changed":
+    old, new = json.load(open(sys.argv[3])), state()
+    print("\n".join(sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p))))
+elif action == "named":
+    text = sys.stdin.read().split("Please confirm")[0]
+    paths = re.findall(r"(?m)^  (?:Delete|Rename to a backup|Change): (.*?)(?:\. Remove from it:|/? \(.*\))?$", text)
+    print("\n".join(sorted({os.path.relpath(p.replace("~", top, 1) if p[0] == "~" else os.path.join(top, p), top) for p in paths})))
+else:
+    texts = []
+    for name in (".claude/settings.json", ".codex/hooks.json"):
+        if os.path.exists(os.path.join(top, name)):
+            for entries in json.load(open(os.path.join(top, name))).get("hooks", {}).values():
+                texts += [h["command"] for e in entries for h in e.get("hooks", [])]
+    config = os.path.join(top, ".codex/config.toml")
+    if os.path.exists(config):
+        texts += [json.loads(v) for v in re.findall(r'(?m)^command = (".*")$', open(config).read())]
+    for t in texts:
+        for w in shlex.split(t.replace("$HOME", top).replace("${CLAUDE_PROJECT_DIR}", top).replace("$(git rev-parse --show-toplevel)", top)):
+            assert not w.endswith(".py") or os.path.exists(w), "%s is missing" % w
+    for pi in (".pi", ".pi/agent"):
+        for n in ("inadarei-claude-code-setup.ts", "claude-code-setup.ts"):
+            e = os.path.join(top, pi, "extensions", n)
+            assert not os.path.exists(e) or "guard.py" not in open(e).read() or os.path.exists(os.path.join(top, pi, "claude-code-setup/guard.py")), "Pi has no guard"
+PY
+state() { "$PYTHON" "$WORK/state.py" "$@"; }
+healthy() { state healthy "$1"; }
+unchanged() { [ -z "$(state changed "$1" "$2")" ]; } # <folder> <saved state>
+all_backups() { find "$1" -name '*.backup.*' | grep -c .; }
+
+# user_files: a home folder with the files of a user, from before the installation.
+user_files() {
+    mkdir -p "$H/.claude/hooks" "$H/.codex/rules" "$H/.pi/agent/extensions" "$H/.gemini/config" "$H/.grok"
+    # shellcheck disable=SC2016 # Claude Code expands the variable
+    printf '%s\n' '{"model": "m", "env": {"A": "b"}, "permissions": {"allow": ["Bash(ls *)"], "deny": ["WebFetch"]}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/mine.py\""}]}], "Stop": []}}' >"$H/.claude/settings.json"
+    printf '{"mine": 1}\n' >"$H/.claude/settings.local.json"
+    printf '# mine\n' >"$H/.claude/hooks/mine.py"
+    printf 'my instructions\n' >"$H/.claude/CLAUDE.md"
+    printf 'prefix_rule(pattern=["ls"], decision="allow")\n' >"$H/.codex/rules/default.rules"
+    printf '// mine\n' >"$H/.pi/agent/extensions/mine.ts"
+    cat >"$H/.codex/config.toml" <<'TOML'
+# my comment
+model = "m" # keep this
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+writable_roots = ["/data/a b"]
+
+[features]
+other = true
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "mine"
+
+[projects."/x"]
+trust_level = "trusted"
+TOML
+    cp "$H/.claude/settings.json" "$WORK/settings$case_no.json"
+    state save "$H" "$WORK/before$case_no"
+}
+installed_home() { # [source]: a home folder of a user, and the installation
+    user_files
+    URL="${1:-file://$ROOT}"
+    run tty "$YES" "$TEST_SH" "${2:-$ROOT/installer.sh}"
+    check 'installation: exit 0' status_is 0
+    check 'installation: the guard' grep -q 'hooks/guard.py' "$H/.claude/settings.json" "$H/.codex/config.toml"
+    state save "$H" "$WORK/after$case_no"
+    old_backups=$(all_backups "$H")
+    URL='file:///no-download' # the uninstaller must not need one
+}
+same_json() { "$PYTHON" -c 'import json, sys; a, b = (json.load(open(f)) for f in sys.argv[1:]); sys.exit(a != b)' "$1" "$2"; }
+codex_after='# my comment
+model = "m" # keep this
+approval_policy = "on-request"
+approvals_reviewer = "user"
+
+[features]
+network_proxy = true
+other = true
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "mine"
+
+[projects."/x"]
+trust_level = "trusted"'
+home_is_back() {
+    check 'settings.json has the old values' same_json "$WORK/settings$case_no.json" "$H/.claude/settings.json"
+    check 'config.toml' content_is "$H/.codex/config.toml" "$codex_after"
+    # The own instructions of the user are in a backup. settings.json has only a different layout.
+    check 'all other files are as before' [ "$(state changed "$H" "$WORK/before$case_no" | tr '\n' ' ')" = '.claude/CLAUDE.md .claude/settings.json .codex/config.toml .codex/hooks ' ]
+}
+
+for version in now v1.0 v1.1 v1.2; do
+    begin "uninstall: $version, the settings of the user come back"
+    source="$ROOT"
+    if [ "$version" != now ]; then
+        source="$WORK/$version"
+        mkdir "$source"
+        if ! git -C "$ROOT" archive "$version" 2>/dev/null | tar -xf - -C "$source" 2>/dev/null; then
+            printf '    (not run: this clone does not have the tag %s)\n' "$version"
+            continue
+        fi
+    fi
+    installed_home "file://$source" "$source/installer.sh"
+    uninstall_run "$YES"
+    check 'exit 0' status_is 0
+    check 'question' out_has '
+Please confirm (you will be able to approve/deny individual steps) [Y/n] '
+    check 'backups' out_has 'We make a backup of each file before we change or rename it.'
+    check 'close the sessions' out_has 'close all open Claude Code, Codex, and Pi sessions'
+    check 'kept: settings.local.json' out_has '  ~/.claude/settings.local.json (we never change it)'
+    check 'kept: default.rules' out_has '  ~/.codex/rules/default.rules (we never change it)'
+    check 'Codex: lost folder' out_has 'These writable folders get lost with the profile: /data/a b.'
+    check 'Codex: default sandbox' out_has 'Codex then uses its default sandbox: an agent can then change the files of a project that you trust.'
+    check 'Codex: kept settings' out_has 'These settings stay as they are: approval_policy = "on-request", approvals_reviewer = "user", features.network_proxy = true.'
+    check 'Codex: trust' out_has 'Codex can ask again for the trust of your other hooks'
+    check 'no diff' no_diff
+    home_is_back
+    check 'temporary files removed' tmp_is_clean
+    # The summary agrees with the real changes.
+    printf '%s\n' "$OUT" | state named "$H" >"$WORK/named"
+    state changed "$H" "$WORK/after$case_no" >"$WORK/changed"
+    check 'the summary names each changed file, and no other' cmp -s "$WORK/named" "$WORK/changed"
+    state save "$H" "$WORK/end"
+    uninstall_run "$YES"
+    check 'second run: exit 0' status_is 0
+    check 'second run: nothing is installed' out_has "$NOTHING"
+    check 'second run: no question' out_lacks '[Y/n]'
+    check 'second run: no change' unchanged "$H" "$WORK/end"
+done
+
+begin 'uninstall: wrong contents in the old backups have no effect'
+installed_home
+find "$H" -name '*.backup.*' | while IFS= read -r f; do printf 'sandbox_mode = "danger-full-access" {{{\n' >"$f"; done
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+home_is_back
+check 'the old backups stay' [ "$(find "$H" -name '*.backup.*' -exec grep -l 'danger-full-access' {} + | grep -c .)" -eq "$old_backups" ]
+check 'says that they can be out of date' out_has 'They can be out of date, so we do not use them.'
+
+begin 'uninstall: no, and Enter at each step, change nothing'
+installed_home
+for answers in n x 'y' ',,,,,,,,,,' 'y,n,n,n,n,n,n,n,n,n,n'; do
+    uninstall_run "$answers"
+    check "'$answers': exit 0" status_is 0
+    check "'$answers': no change" unchanged "$H" "$WORK/after$case_no"
+    check "'$answers': no backup" [ "$(all_backups "$H")" -eq "$old_backups" ]
+done
+check 'says what is kept' out_has 'Kept, because you did not answer "y":
+  Claude Code: guard and update check'
+uninstall_run n
+check 'n: says it' out_has '[Y/n] n
+Nothing is changed.'
+check 'n: no step' out_lacks 'Should I do this step'
+
+begin 'uninstall: no terminal'
+installed_home
+uninstall_run notty
+check 'exit 1' status_is 1
+check 'the summary' out_has '  Delete: ~/.claude/hooks/guard.py'
+check 'says why' out_has 'Nothing is changed. Run this command in a terminal'
+check 'no change' unchanged "$H" "$WORK/after$case_no"
+
+# 10 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
+for no in 1 2 3 4 5 6 7 8 9 10; do
+    begin "uninstall: no only at step $no"
+    installed_home
+    uninstall_run "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 11)]))' "$no")"
+    check 'exit 0' status_is 0
+    check '10 questions' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 10 ]
+    check 'something stays' out_has 'Kept, because you did not answer "y"'
+    check 'no entry without its script' healthy "$H"
+    uninstall_run "$YES"
+    check 'second run: one step' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 1 ]
+    home_is_back
+done
+
+begin 'uninstall: no backup is possible'
+installed_home
+chmod 500 "$H/.claude" "$H/.codex"
+uninstall_run "$YES"
+chmod 700 "$H/.claude" "$H/.codex"
+check 'exit 1' status_is 1
+check 'reported: Claude Code' out_has 'Claude Code: guard and update check (cannot make a backup of ~/.claude/settings.json; nothing is changed in this step)'
+check 'reported: instructions' out_has "$T/.claude/CLAUDE.md (cannot make a backup; file not changed)"
+check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
+check 'Codex: the scripts stay' [ -f "$H/.codex/hooks/guard.py" ]
+check 'the other steps continue' missing "$H/.pi/agent/claude-code-setup"
+check 'no entry without its script' healthy "$H"
+uninstall_run "$YES"
+check 'second run: exit 0' status_is 0
+home_is_back
+
+begin 'uninstall: the settings file cannot be written'
+installed_home
+mkdir "$H/dotfiles"
+mv "$H/.claude/settings.json" "$H/dotfiles/settings.json"
+ln -s ../dotfiles/settings.json "$H/.claude/settings.json"
+chmod 500 "$H/dotfiles"
+uninstall_run "$YES"
+chmod 700 "$H/dotfiles"
+check 'exit 1' status_is 1
+check 'reported' out_has 'Claude Code: guard and update check (cannot write ~/.claude/settings.json; nothing is changed in this step)'
+check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
+check 'no entry without its script' healthy "$H"
+uninstall_run "$YES"
+check 'second run: exit 0' status_is 0
+check 'the link stays' [ -L "$H/.claude/settings.json" ]
+check 'written to the target' same_json "$WORK/settings$case_no.json" "$H/dotfiles/settings.json"
+
+begin 'uninstall: a script cannot be deleted'
+installed_home
+chmod 500 "$H/.claude/hooks" "$H/.pi/agent/extensions"
+uninstall_run "$YES"
+chmod 700 "$H/.claude/hooks" "$H/.pi/agent/extensions"
+check 'exit 1' status_is 1
+check 'reported' out_has "$T/.claude/hooks/guard.py (cannot delete it; the remaining files of this step stay)"
+check 'Pi: the guard stays with the extension' [ -f "$H/.pi/agent/claude-code-setup/guard.py" ]
+check 'no entry without its script' healthy "$H"
+uninstall_run "$YES"
+check 'second run: exit 0' status_is 0
+home_is_back
+
+for problem in refuses missing; do
+    begin "uninstall: the codex command $problem"
+    installed_home
+    mkdir "$H/bin"
+    if [ "$problem" = refuses ]; then
+        printf '#!/bin/sh\necho bad file\nexit 1\n' >"$H/bin/codex"
+        chmod +x "$H/bin/codex"
+        RUN_PATH="$H/bin:$RUN_PATH"
+        reason='Codex does not accept the new file: bad file'
+    else
+        for tool in sh "$TEST_SH" cat chmod cp cmp date dirname git grep head mkdir mktemp python3 rm rmdir tr; do
+            ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+        done
+        RUN_PATH="$H/bin"
+        reason='the codex command is missing'
+    fi
+    uninstall_run "$YES"
+    check 'exit 1' status_is 1
+    check 'in the summary' out_has 'These steps are not possible now, and change nothing:
+  Codex: lead profile'
+    check 'says why' out_has "$reason"
+    check 'config.toml, scripts, rules, and worker settings stay' [ "$(state changed "$H" "$WORK/after$case_no" | grep '^\.codex' | tr '\n' ' ')" = '.codex/AGENTS.md ' ]
+    check 'the other steps are done' missing "$H/.claude/hooks/guard.py"
+    check 'no entry without its script' healthy "$H"
+done
+
+begin 'uninstall: files that are not ours stay'
+installed_home
+printf '# my guard\n' >"$H/.claude/hooks/guard.py"
+printf 'my text\n' >"$H/.claude/CLAUDE.md"
+printf 'my settings\n' >"$H/.codex/worker.config.toml"
+printf 'mine\n' >"$H/.claude/claude-code-setup/mine.txt"
+printf '// my extension\n' >"$H/.pi/agent/extensions/claude-code-setup.ts"
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'guard.py stays' content_is "$H/.claude/hooks/guard.py" '# my guard'
+check 'its entry stays' grep -q 'hooks/guard.py' "$H/.claude/settings.json"
+check 'the update check is removed' missing "$H/.claude/hooks/update_check.py"
+check 'CLAUDE.md stays' content_is "$H/.claude/CLAUDE.md" 'my text'
+check 'worker settings stay' content_is "$H/.codex/worker.config.toml" 'my settings'
+check 'the folder with my file stays' [ "$(ls -A "$H/.claude/claude-code-setup")" = mine.txt ]
+check 'my extension stays' content_is "$H/.pi/agent/extensions/claude-code-setup.ts" '// my extension'
+check 'our extension is removed' missing "$H/.pi/agent/extensions/inadarei-claude-code-setup.ts"
+for f in .claude/hooks/guard.py .claude/CLAUDE.md .codex/worker.config.toml .claude/claude-code-setup/mine.txt .pi/agent/extensions/claude-code-setup.ts; do
+    check "reported: $f" out_has "  ~/$f (not our file)"
+done
+check 'no entry without its script' healthy "$H"
+
+begin 'uninstall: symbolic links'
+installed_home
+mkdir "$H/dotfiles"
+for f in .claude/hooks/guard.py .claude/CLAUDE.md .codex/config.toml .pi/agent/extensions/inadarei-claude-code-setup.ts; do
+    mv "$H/$f" "$H/dotfiles/"
+    ln -s "$H/dotfiles/${f##*/}" "$H/$f"
+done
+cp "$H/dotfiles/CLAUDE.md" "$H/ours.md"
+ln -s inadarei-claude-code-setup.ts "$H/.pi/agent/extensions/claude-code-setup.ts" # the old name
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'the summary says it' out_has '  Delete: ~/.claude/hooks/guard.py (a symbolic link: only the link goes, its target stays)'
+for f in .claude/hooks/guard.py .claude/CLAUDE.md .pi/agent/extensions/inadarei-claude-code-setup.ts .pi/agent/extensions/claude-code-setup.ts; do
+    check "removed: $f" missing "$H/$f"
+done
+check 'the targets stay' [ "$(cd "$H/dotfiles" && echo *)" = 'CLAUDE.md config.toml guard.py inadarei-claude-code-setup.ts' ]
+check 'the target of CLAUDE.md is the same' cmp -s "$H/ours.md" "$H/dotfiles/CLAUDE.md"
+check 'config.toml: the link stays' [ -L "$H/.codex/config.toml" ]
+check 'config.toml: written to the target' content_is "$H/dotfiles/config.toml" "$codex_after"
+
+begin 'uninstall: changes after the installation stay'
+installed_home
+"$PYTHON" - "$H" <<'PY'
+import json, sys
+p = sys.argv[1] + "/.claude/settings.json"
+d = json.load(open(p))
+ours = [e for e in d["hooks"]["PreToolUse"] if "guard.py" in json.dumps(e)][0]
+ours["hooks"].append({"type": "command", "command": "added"})  # in the same entry as our hook
+d["permissions"]["deny"].append("Read(~/.mine)")
+d["env"]["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "0"
+json.dump(d, open(p, "w"))
+p = sys.argv[1] + "/.codex/config.toml"
+t = open(p).read()
+t = t.replace('approval_policy = "on-request"', 'sandbox_mode = "read-only"\napproval_policy = "never"')
+t = t.replace('"~/.npm" = "write"', '"~/.npm" = "write"\n"~/extra" = "write"').replace('"*" = "allow"', '"*" = "allow"\n"bad.example" = "deny"')
+t += '# my last comment\n[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "stop"\n'
+open(p, "w").write(t)
+PY
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'settings.json' "$PYTHON" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["hooks"]["PreToolUse"][1]["hooks"] == [{"type": "command", "command": "added"}] and len(d["hooks"]["PreToolUse"]) == 2, d
+assert d["permissions"]["deny"] == ["WebFetch", "Read(~/.mine)"] and d["env"] == {"A": "b", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"}, d' "$H/.claude/settings.json"
+for line in 'sandbox_mode = "read-only"' 'approval_policy = "never"' '# my last comment' '[[hooks.Stop]]' 'command = "stop"' 'command = "mine"'; do
+    check "config.toml: $line" has_line "$H/.codex/config.toml" "$line"
+done
+check 'config.toml: nothing of ours' [ "$(grep -cE 'lead|guard\.py|update_check|claude-code-setup' "$H/.codex/config.toml")" -eq 0 ]
+check 'names the lost folders' out_has 'These writable folders get lost with the profile: ~/extra, /data/a b.'
+check 'names the other lost settings' out_has 'These settings of the profile also get lost: network.domains.bad.example = "deny".'
+check 'names the sandbox that applies' out_has 'Codex then uses your sandbox_mode = "read-only".'
+
+begin 'uninstall: the "ask first" rules of the user stay'
+installed_home
+"$PYTHON" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+d["permissions"]["ask"] = ["Bash(sudo *)"]
+json.dump(d, open(sys.argv[1], "w"))' "$H/.claude/settings.json"
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'the rule stays' grep -Fq '"Bash(sudo *)"' "$H/.claude/settings.json"
+
+begin 'uninstall: a different default_permissions stays'
+installed_home
+sed 's/^default_permissions = "lead"/default_permissions = "mine"/' "$H/.codex/config.toml" >"$H/new.toml"
+cp "$H/new.toml" "$H/.codex/config.toml"
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'it stays' has_line "$H/.codex/config.toml" 'default_permissions = "mine"'
+check 'the hooks are removed' no_line "$H/.codex/config.toml" '# Added by claude-code-setup: one line if a newer version exists.'
+check 'no entry without its script' healthy "$H"
+
+begin 'uninstall: a script that a different file can start stays'
+installed_home
+printf '%s\n' '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/guard.py"}]}]}}' >"$H/.claude/settings.local.json"
+printf '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "cd ~/.codex \\u0026\\u0026 python3 hooks/guard.py codex"}]}]}}\n' >"$H/.codex/hooks.json"
+uninstall_run "$YES"
+check 'exit 1' status_is 1
+check 'says why' out_has "$T/.claude/settings.local.json names guard.py, and the uninstaller never changes this file. Delete that entry first"
+check 'Codex: says why' out_has "$T/.codex/hooks.json names guard.py"
+check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
+check 'Codex: the scripts stay' [ -f "$H/.codex/hooks/guard.py" ]
+
+begin 'uninstall: an entry that is not clear'
+installed_home
+"$PYTHON" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+d["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "cd ~/.claude && python3 hooks/guard.py"}]})
+json.dump(d, open(sys.argv[1], "w"))' "$H/.claude/settings.json"
+# shellcheck disable=SC2016 # the text is TOML
+printf '\n[hooks]\nStop = [{ hooks = [{ type = "command", command = "python3 %s/.codex/hooks/guard.py codex" }] }]\n' "$H" >>"$H/.codex/config.toml"
+uninstall_run "$YES"
+check 'exit 1' status_is 1
+check 'says why' out_has 'this command possibly starts our guard.py: cd ~/.claude && python3 hooks/guard.py'
+check 'Codex: says why' out_has '.codex/config.toml: this command possibly starts our guard.py'
+check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
+check 'Codex: the scripts stay' [ -f "$H/.codex/hooks/guard.py" ]
+
+begin 'uninstall: the script is missing, and the entry goes'
+installed_home
+rm "$H/.claude/hooks/guard.py" "$H/.codex/hooks/guard.py"
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+home_is_back
+
+begin 'uninstall: the script is a link to a missing file: the entry goes'
+installed_home
+rm "$H/.claude/hooks/guard.py"
+ln -s nothing "$H/.claude/hooks/guard.py"
+uninstall_run "$YES"
+check 'no entry' same_json "$WORK/settings$case_no.json" "$H/.claude/settings.json"
+check 'the link is reported' out_has "$T/.claude/hooks/guard.py (not our file)"
+
+begin 'uninstall: CODEX_HOME with a space, and PI_CODING_AGENT_DIR'
+mkdir "$H/my codex" "$H/my pi"
+CODEX="$H/my codex"
+PIDIR="$H/my pi"
+URL="file://$ROOT"
+run_notty
+check 'installed' [ -s "$PIDIR/claude-code-setup/guard.py" ]
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'Codex: only config.toml and the folders stay' [ "$(state changed "$CODEX" /dev/stdin <<JSON | tr '\n' ' '
+{}
+JSON
+)" = 'config.toml hooks rules ' ]
+check 'Codex: no entry' [ "$(grep -c 'hooks' "$CODEX/config.toml")" -eq 0 ]
+check 'Pi: only the folder stays' [ "$(find "$PIDIR" -mindepth 1 ! -name '*.backup.*')" = "$PIDIR/extensions" ]
+
+begin 'uninstall: nothing is installed'
+user_files
+for answers in notty "$YES"; do
+    uninstall_run "$answers"
+    check 'exit 0' status_is 0
+    check 'says it' out_has "$NOTHING"
+    check 'no change' unchanged "$H" "$WORK/before$case_no"
+done
+begin 'uninstall: no tool at all'
+uninstall_run notty
+check 'exit 0' status_is 0
+check 'says it' out_has "$NOTHING"
+check 'nothing is made' home_is_empty
+
+begin 'uninstall: no python3'
+user_files
+mkdir "$H/bin"
+for tool in sh "$TEST_SH" cat chmod cp cmp date dirname git grep head mkdir mktemp rm; do
+    ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
+done
+RUN_PATH="$H/bin"
+uninstall_run y
+check 'exit 1' status_is 1
+check 'says why' out_has 'the uninstaller needs python3. Nothing is changed.'
+
+for options in '--uninstall x' '--uninstall --uninstall' '--uninstall --project --yes' '--remove'; do
+    begin "option '$options'"
+    # shellcheck disable=SC2086 # the words are separate arguments
+    run notty "$TEST_SH" "$ROOT/installer.sh" $options
+    check 'exit 2' status_is 2
+    check 'usage' out_has 'installer.sh --project --uninstall'
+done
+
+# installed_project [source]: a project with files of the team, and the installation.
+installed_project() {
+    mkdir "$P/.claude" "$P/.codex"
+    printf '%s\n' '{"permissions": {"deny": ["WebFetch"]}, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "p"}]}]}}' >"$P/.claude/settings.json"
+    printf 'mine\n' >"$P/.claude/settings.local.json"
+    printf '%s\n' '{"hooks": {"Stop": []}}' >"$P/.codex/hooks.json"
+    printf '# Ours\n\ntext\n' >"$P/AGENTS.md"
+    printf 'x\n' >"$P/CLAUDE.md"
+    cp "$P/.claude/settings.json" "$WORK/settings$case_no.json"
+    cp "$P/.codex/hooks.json" "$WORK/hooks$case_no.json"
+    URL="file://${1:-$ROOT}"
+    back=$(pwd)
+    cd "$P" || exit 1
+    run tty "$YES" "$TEST_SH" "${1:-$ROOT}/installer.sh" --project
+    cd "$back" || exit 1
+    check 'installation: exit 0' status_is 0
+    state save "$P" "$WORK/after$case_no"
+    URL='file:///no-download'
+}
+for version in now v1.2; do
+    project "uninstall: $version"
+    source="$ROOT"
+    if [ "$version" != now ]; then
+        source="$WORK/$version"
+        if [ ! -f "$source/installer.sh" ]; then
+            printf '    (not run: this clone does not have the tag %s)\n' "$version"
+            continue
+        fi
+    fi
+    installed_project "$source"
+    count=$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)
+    for answers in n ',,,,,,'; do
+        in_project_remove "$answers"
+        check "'$answers': no change" unchanged "$P" "$WORK/after$case_no"
+    done
+    in_project_remove "$YES"
+    check 'exit 0' status_is 0
+    check 'Claude Code' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
+    check 'Codex: the empty list is ours' same_json "$WORK/hooks$case_no.json" "$P/.codex/hooks.json"
+    check 'AGENTS.md' content_is "$P/AGENTS.md" '# Ours
+
+text'
+    check 'CLAUDE.md keeps the import' content_is "$P/CLAUDE.md" 'x
+
+@AGENTS.md'
+    check 'no file of ours' [ -z "$(cd "$P" && find .claude .codex .pi -name 'guard.py' -o -name '*claude-code-setup*')" ]
+    check 'kept: the import' out_has '  CLAUDE.md: the import of AGENTS.md'
+    check 'kept: .gitignore' out_has '  .gitignore: the line .claude/worktrees/'
+    check 'next step' out_has 'Next step: Examine the changes and commit them.'
+    check 'four new backups in the Git folder' [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + 4)) ]
+    check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
+    check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]
+    printf '%s\n' "$OUT" | state named "$P" >"$WORK/named"
+    state changed "$P" "$WORK/after$case_no" >"$WORK/changed"
+    check 'the summary names each changed file, and no other' cmp -s "$WORK/named" "$WORK/changed"
+    in_project_remove "$YES"
+    check 'second run' out_has "$NOTHING"
+done
+
+for no in 1 2 3 4 5; do
+    project "uninstall: no only at step $no"
+    installed_project
+    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 6)]))' "$no")"
+    check 'exit 0' status_is 0
+    check 'no entry without its script' healthy "$P"
+    in_project_remove "$YES"
+    check 'second run: one step' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 1 ]
+    check 'second run: the settings' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
+done
+
+project 'uninstall: files that the installer made'
+URL="file://$ROOT"
+in_project notty
+in_project_remove "$YES"
+check 'exit 0' status_is 0
+check 'settings.json' content_is "$P/.claude/settings.json" '{}'
+check 'hooks.json' content_is "$P/.codex/hooks.json" '{}'
+check 'the section stays' grep -q '^## About this project$' "$P/AGENTS.md"
+check 'the block is removed' [ "$(grep -c 'inadarei-claude-code-setup' "$P/AGENTS.md")" -eq 0 ]
+
+for damage in "$BLOCKSTART" "$BLOCKEND
+$BLOCKSTART" "$BLOCK
+$BLOCK"; do
+    project 'uninstall: damaged markers'
+    installed_project
+    printf 'text\n%s\n' "$damage" >"$P/AGENTS.md"
+    in_project_remove "$YES"
+    check 'exit 1' status_is 1
+    check 'not changed' content_is "$P/AGENTS.md" "text
+$damage"
+    check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
+    check 'the other steps are done' missing "$P/.claude/hooks/guard.py"
+done
+
+project 'uninstall: Windows line ends, and text after the block'
+printf 'a\r\n\r\n%s\r\nx\r\n%s\r\n\r\nb\r\n' "$BLOCKSTART" "$BLOCKEND" >"$P/AGENTS.md"
+printf 'a\r\n\r\nb\r\n' >"$H/want.md"
+in_project_remove "$YES"
+check 'AGENTS.md' cmp -s "$H/want.md" "$P/AGENTS.md"
+
+project 'uninstall: a path leads out of the project'
+mkdir "$H/out"
+ln -s "$H/out" "$P/.claude"
+in_project_remove "$YES"
+check 'exit 1' status_is 1
+check 'says why' out_has 'lead out of the project. Nothing is changed'
+
+project 'uninstall: the home folder and the project are independent'
+user_files
+URL="file://$ROOT"
+run tty "$YES" "$TEST_SH" "$ROOT/installer.sh"
+installed_project
+state save "$H" "$WORK/home"
+in_project_remove "$YES"
+check 'project: exit 0' status_is 0
+check 'project: the home folder is not changed' unchanged "$H" "$WORK/home"
+check 'project: names the home folder' out_has 'The setup is also in your home folder. It is not changed.'
+URL="file://$ROOT"
+in_project "$YES"
+state save "$P" "$WORK/project"
+back=$(pwd)
+cd "$P" || exit 1
+uninstall_run "$YES"
+cd "$back" || exit 1
+check 'home folder: exit 0' status_is 0
+check 'home folder: the project is not changed' unchanged "$P" "$WORK/project"
+check 'home folder: names the project' out_has 'The setup is also in the project '
+
+begin 'uninstall: the real codex command'
+if ! (PATH="$REAL_PATH" && command -v codex >/dev/null 2>&1); then
+    printf '    (not run: there is no codex command)\n'
+else
+    RUN_PATH="$REAL_PATH"
+    installed_home
+    uninstall_run "$YES"
+    check 'exit 0' status_is 0
+    rm -rf "$H/.codex/tmp" # Codex makes it
+    home_is_back
+fi
 
 begin 'incomplete script runs nothing'
 mkdir "$H/.claude"

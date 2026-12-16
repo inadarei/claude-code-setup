@@ -14,7 +14,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `codex/worker.config.toml` | The Codex settings of a worker. |
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
 | `pi/inadarei-claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. It also starts the update check. |
-| `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. |
+| `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. With `--uninstall`, it removes them again. |
 | `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them. |
 
 ## Sequence
@@ -268,6 +268,23 @@ Numbers that are missing here are in "Replaced decisions".
 - **Search without a path:** `rg KEY` and `grep -r KEY` search the current folder, so the guard examines this folder. `rg` after a pipe reads the pipe and not the folder. `split` thus marks each command that gets its input from a pipe.
 - **Glob in a search:** `aims_at_secret` examines the glob of the Pi tool, `-g`, `--glob`, and `--iglob` of `rg`, and `--include` of `grep`. A glob with `!` at the start only removes files, and `*`, `**`, and `**/*` are usual searches: all are permitted. A different glob that can match `.env`, `.env.local`, or `.env.production` is refused, for example `.e*` and `*.{env,ts}`. The letter case has no effect.
 - **Limits:** A permitted search can show lines of a secret file. The guard does not examine a glob for a secret folder (`rg -g '.ssh/**' KEY ~`) or other search commands, such as `git grep`.
+
+### ADR-39: `--uninstall` removes the setup in steps
+
+- **Date:** 2026-12-16
+- **Context:** The manual removal had many steps. A mistake in the sequence blocks all tools, because an entry without its script blocks each tool call.
+- **Decision:** `installer.sh --uninstall` shows a summary of everything, asks one time, and then asks for each step. It is in `installer.sh`, because it uses the same code for settings, backups, links, and questions. It downloads nothing.
+- **One function for the summary and the work:** Each step is a shell function that finds its files and its changes. The summary and the work call the same functions. Thus the summary agrees with the work.
+- **Dependent parts are one step:** The settings change is first and the scripts are second. In Pi, the extension is first. If one part of a step fails, the remaining parts of this step stay. A second run completes the step.
+- **No backup is an input:** The owner decided this. A backup can be out of date, so the uninstaller never reads, compares, or restores one. It works only from the current files, and makes new backups. The consequence: the old sandbox settings of Codex do not come back. The summary names the settings that the user must set again.
+- **Our files:** The uninstaller examines the first lines of a file. All versions since 1.0 have the same text there. A file with other text stays.
+- **Our entries:** An entry is ours if its command starts the script that the step deletes. The comparison uses the full path, after it replaces `$HOME`, `${CLAUDE_PROJECT_DIR}`, and the Git command in our entries. If a different command possibly starts the script in a way that the uninstaller cannot read, the step fails and changes nothing. The same applies if `settings.local.json`, the `hooks.json` of Codex, or the `config.toml` of a project names the script, because the uninstaller does not change these files.
+- **"Ask first" rules of version 1.0:** They are a separate step, and only if the installed `guard.py` is from version 1.0. With a later `guard.py`, such rules in the settings belong to the user.
+- **Codex:** The program removes complete TOML statements and keeps all other text, as the installer does (ADR-25). Codex must accept the new file before it is written. `approval_policy`, `approvals_reviewer`, and `features.network_proxy` stay, because the uninstaller cannot know if the user had them before.
+- **Codex, trust records:** Codex writes the trust of each hook into `config.toml` (`[hooks.state]`). These records belong to Codex, so they stay. If the user installs the same entry again at the same position, Codex can accept it without a question.
+- **Codex, default sandbox:** Without our profile, Codex 0.177.3 uses `workspace-write` in a project for which the user made a trust decision (trusted or untrusted): the agent can write in the project and the temporary folders. Without such a decision, it uses `read-only`. A test with the real Codex and a false model shows this. The lead can thus change code after the removal, and the summary says it.
+- **Renamed files:** The uninstaller copies the file to a new backup, compares the two, and then deletes the file. For a symbolic link, it deletes only the link.
+- **Alternative:** A restore of the newest backup is simple, but it loses all later changes of the user.
 
 ## Replaced decisions
 

@@ -3,6 +3,7 @@
 # the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 # For one Git repository, not the home folder (ADR-36): ... | sh -s -- --project
+# To remove it again (ADR-39): ... | sh -s -- --uninstall, or --project --uninstall
 #
 # All code is in functions, and main is called on the last line. Thus, an
 # incomplete download runs nothing.
@@ -120,6 +121,7 @@ install_file() {
 # write_merge_script <file>: the Python program that changes the settings files.
 # Use: merge.py check|write claude|codex <settings file> <hook script>
 #      merge.py check|write claude-project|codex-hooks|agents|claude-md|gitignore <file> <new AGENTS.md>
+#      merge.py remove check|write hooks|deny|ask|teams|codex|agents <file> [our script...]
 #      merge.py replace <new file> <destination>
 #      merge.py outside <folder> <file>...: print each file that leads out of the folder
 # "check" prints a summary and the question for a file that exists, and changes nothing.
@@ -404,16 +406,19 @@ def codex(text, guard):
     return "".join(out)
 
 
-def codex_accepts(text):
+def codex_accepts(text, ours=True):
     """Let Codex parse the new file in a temporary folder. This uses no model."""
     with tempfile.TemporaryDirectory() as home:
         with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as f:
             f.write(text)
-        r = subprocess.run(["codex", "features", "list"], env=dict(os.environ, CODEX_HOME=home), cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        try:
+            r = subprocess.run(["codex", "features", "list"], env=dict(os.environ, CODEX_HOME=home), cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        except FileNotFoundError:
+            raise ValueError("the codex command is missing, and it must examine the new file")
     output = r.stdout.decode("utf-8", "replace")
     if r.returncode:
-        raise ValueError("Codex does not accept the merged file: " + " ".join(output.split())[:400])
-    if not re.search(r"(?m)^network_proxy\s.*\btrue\s*$", output):
+        raise ValueError("Codex does not accept the new file: " + " ".join(output.split())[:400])
+    if ours and not re.search(r"(?m)^network_proxy\s.*\btrue\s*$", output):
         raise ValueError("Codex does not use the merged values")
 
 
@@ -474,6 +479,194 @@ def codex_changes(old, new):
             was = " (was %s)" % short(value) if value is not None else ""
             lines.append("%s: removed%s, replaced by the profile lead" % (name, was))
     return lines
+
+
+def starts(command, script):
+    """True if the command starts our script. An error if the command names a script like ours in a way that is not clear."""
+    home, project = os.path.expanduser("~"), not os.path.isabs(script)
+    folders = [("${HOME}", home), ("$HOME", home)]
+    if project:
+        folders += [("${CLAUDE_PROJECT_DIR}", os.getcwd()), ("$CLAUDE_PROJECT_DIR", os.getcwd()), ("$(git rev-parse --show-toplevel)", os.getcwd())]
+    text = re.sub(r"(?<![^\s\"'=])~/", lambda m: home + "/", command)
+    for name, folder in folders:
+        text = text.replace(name, folder)
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = [text]
+    name = os.path.basename(script)
+    here = os.path.dirname(os.path.abspath(script))
+    for w in words:
+        folder = os.path.dirname(w)
+        if os.path.basename(w) == name and (os.path.normpath(folder) == os.path.normpath(here) or os.path.isdir(folder) and os.path.isdir(here) and os.path.samefile(folder, here)):
+            return True
+    # An absolute path to a different folder, or a project, is not our script. All other forms are not clear.
+    if any("hooks/" + name in w and not re.match(r"/[^\s;&|]*$|\$\{?CLAUDE_PROJECT_DIR", w) for w in words):
+        raise ValueError("this command possibly starts our %s: %s. Delete its entry first" % (name, command))
+    return False
+
+
+LABELS = {"guard.py": "the guard hook", "update_check.py": "the update check"}
+
+
+def remove_hooks(text, *scripts):
+    data, lines = json.loads(text), []
+    hooks = data.get("hooks", {})
+    for event, entries in list(hooks.items()):
+        new = []
+        for e in entries:
+            stay = []
+            for h in e.get("hooks", []):
+                names = [LABELS[os.path.basename(s)] for s in scripts if starts(h.get("command", ""), s)]
+                lines += ["%s (%s)" % (n, event) for n in names]
+                stay += [] if names else [h]
+            if stay or stay == e.get("hooks", []):
+                new.append(dict(e, hooks=stay) if "hooks" in e else e)
+        if new:
+            hooks[event] = new
+        elif entries:
+            del hooks[event]
+    if lines and not hooks:
+        del data["hooks"]
+    return data, lines
+
+
+def remove_rules(text, kind):
+    """kind: "deny" for the "never read" rules, "ask" for the "ask first" rules of version 1.0."""
+    data = json.loads(text)
+    permissions = data.get("permissions", {})
+    rules, names = permissions.get(kind, []), {"deny": ["Read(%s)" % p for p in SECRETS], "ask": ["Bash(sudo *)", "Bash(brew *)"]}[kind]
+    ours = [r for r in rules if r in names]
+    if ours:
+        permissions[kind] = [r for r in rules if r not in ours]
+        if not permissions[kind]:
+            del permissions[kind]
+        if not permissions:
+            del data["permissions"]
+    label = {"deny": '"never read"', "ask": '"ask first"'}[kind]
+    return data, ["%d %s rule%s: %s" % (len(ours), label, "s" if ours[1:] else "", ", ".join(r[5:-1] for r in ours))] * bool(ours)
+
+
+def remove_teams(text):
+    data = json.loads(text)
+    if data.get("env", {}).get(TEAMS) != "1":
+        return data, []
+    del data["env"][TEAMS]
+    if not data["env"]:
+        del data["env"]
+    return data, ['%s = "1"' % TEAMS]
+
+
+def remove_block(text):
+    if START not in text and END not in text:
+        return text, []
+    lines = [line.strip() for line in text.splitlines()]
+    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
+        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    before, after = text[:text.index(START)].rstrip(), text[text.index(END) + len(END):].strip("\r\n")
+    parts = [p for p in (before, after) if p.strip()]
+    return (newline * 2).join(parts) + newline * bool(parts), ["our instructions: the block between the two marker comments, with the markers"]
+
+
+def remove_codex(text, *scripts):
+    """Return the new text, the removed parts, and notes. No old value comes from a backup (ADR-39)."""
+    items = statements(text)
+    values = {".".join(path): value for _, path, value in items if value is not None}
+    plain = lambda v: json.loads(v) if v[:1] == '"' and v[1:2] != '"' else v.strip("\"'")
+    drop, lines = set(), []
+
+    def ours(i):
+        """Remove the statement i, with our comments and the empty lines before it."""
+        drop.add(i)
+        while i and not items[i - 1][1] and (not items[i - 1][0].strip() or re.match(r"# (Added by claude-code-setup:|After a change of this entry, the hook is off)", items[i - 1][0])):
+            i -= 1
+            drop.add(i)
+
+    if plain(values.get("default_permissions", "")) == "lead":
+        for i, (_, path, _) in enumerate(items):
+            if path[:2] == ["permissions", "lead"]:
+                ours(i)
+            elif path == ["default_permissions"]:
+                drop.add(i)
+        lines.append('default_permissions = "lead" and the profile lead')
+
+    # An entry is [[hooks.<event>]] with one or more [[hooks.<event>.hooks]]. Each part ends at the next header.
+    headers = [i for i, (_, path, value) in enumerate(items) if path and value is None] + [len(items)]
+    entry, parts = None, []  # the header of the entry, and its parts as (statements, is it ours)
+
+    def finish():
+        if any(own for _, own in parts):
+            for numbers, _ in [p for p in parts if p[1]] + [(entry, True)] * all(own for _, own in parts):
+                for i in numbers:
+                    ours(i)
+
+    for start, end in zip(headers, headers[1:]):
+        path, numbers = items[start][1], [i for i in range(start, end) if items[i][1]]
+        if path[:1] == ["hooks"] and len(path) == 2 and items[start][0].startswith("[["):
+            finish()
+            entry, parts = numbers, []
+        elif path[:1] == ["hooks"] and len(path) == 3 and path[2] == "hooks" and entry:
+            commands = [plain(v) for _, p, v in items[start + 1:end] if p == path + ["command"]]
+            names = [LABELS[os.path.basename(s)] for s in scripts if any(starts(c, s) for c in commands)]
+            lines += ["%s (%s)" % (n, path[1]) for n in names]
+            parts.append((numbers, bool(names)))
+    finish()
+    for i, (_, path, value) in enumerate(items):
+        if i not in drop and path[:1] == ["hooks"] and value and any(starts(plain(value), s) for s in scripts):
+            raise ValueError("it has an entry for our script in a form that the uninstaller cannot change: %s" % " ".join(value.split())[:200])
+
+    notes = []
+    if any(items[i][1][:1] == ["permissions"] for i in drop):
+        standard = {(".".join(p), v) for _, p, v in statements(LEAD % "")}
+        own = [(p, v) for _, p, v in items if p[:2] == ["permissions", "lead"] and v is not None and (".".join(p), v) not in standard]
+        folders = [p[-1] for p, v in own if p[2:3] == ["filesystem"] and plain(v) == "write"]
+        others = ["%s = %s" % (".".join(p[2:]), v) for p, v in own if p[-1] not in folders]
+        if folders:
+            notes.append("These writable folders get lost with the profile: %s" % ", ".join(folders))
+        if others:
+            notes.append("These settings of the profile also get lost: %s" % ", ".join(others))
+        if "sandbox_mode" in values:
+            notes.append("Codex then uses your sandbox_mode = %s" % values["sandbox_mode"])
+        else:
+            notes.append("Codex then uses its default sandbox: an agent can then change the files of a project that you trust. If you had your own sandbox_mode or [sandbox_workspace_write], set them again: we do not read old backups")
+    stay = ["%s = %s" % (n, " ".join(values[n].split())) for n in ("approval_policy", "approvals_reviewer", "features.network_proxy") if n in values]
+    if lines and stay:
+        notes.append("These settings stay as they are: %s" % ", ".join(stay))
+    if drop and any(i not in drop and text.startswith("[[") and path[:1] == ["hooks"] for i, (text, path, _) in enumerate(items)):
+        notes.append("Codex can ask again for the trust of your other hooks, because the trust depends on the position")
+    if drop and any(path[:2] == ["hooks", "state"] for _, path, _ in items):
+        notes.append("The records of Codex about hooks that you trusted stay ([hooks.state]). They have no effect without the entries")
+    return "".join(text for i, (text, _, _) in enumerate(items) if i not in drop), lines, notes
+
+
+def remove(action, kind, name, *scripts):
+    """Remove our parts from a file. "check" prints them and changes nothing. The exit status is the one of merge."""
+    path = os.path.realpath(name)  # keep a symbolic link: write to its target
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            old = f.read()
+    except FileNotFoundError:
+        return 0
+    notes = []
+    if kind == "codex":
+        new, lines, notes = remove_codex(old, *scripts)
+    elif kind == "agents":
+        new, lines = remove_block(old)
+    else:
+        data, lines = remove_hooks(old, *scripts) if kind == "hooks" else remove_teams(old) if kind == "teams" else remove_rules(old, kind)
+        new = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
+            notes.append("The file also gets two-space indents: only the layout changes, not the values")
+    if not lines:
+        return 0
+    if kind == "codex":
+        codex_accepts(new, ours=False)
+    if action == "check":
+        print("".join("    - %s\n" % x for x in lines) + "".join("  %s.\n" % x for x in notes), end="")
+        return 10
+    save(path, new.encode("utf-8"), mode_of(path))
+    return 0
 
 
 JSON_KINDS = {"claude", "claude-project", "codex-hooks"}
@@ -545,9 +738,9 @@ def merge(action, kind, name, guard):
 
 
 try:
-    sys.exit({"replace": replace, "outside": outside}.get(sys.argv[1], lambda *a: merge(sys.argv[1], *a))(*sys.argv[2:]))
+    sys.exit({"replace": replace, "outside": outside, "remove": remove}.get(sys.argv[1], lambda *a: merge(sys.argv[1], *a))(*sys.argv[2:]))
 except Exception as error:
-    sys.exit("Error: %s: %s" % (sys.argv[3], error))
+    sys.exit("Error: %s: %s" % (sys.argv[4 if sys.argv[1] == "remove" else 3], error))
 PY
 }
 
@@ -805,8 +998,10 @@ install_pi_extension() {
 
 usage() {
     warn "Error: unknown option: $1"
-    warn "Usage: installer.sh            Install into the home folder."
-    warn "       installer.sh --project  Install into the Git repository of the current folder."
+    warn "Usage: installer.sh                        Install into the home folder."
+    warn "       installer.sh --project              Install into the Git repository of the current folder."
+    warn "       installer.sh --uninstall            Remove the setup from the home folder."
+    warn "       installer.sh --project --uninstall  Remove the setup from the Git repository of the current folder."
     exit 2
 }
 
@@ -938,12 +1133,440 @@ show_results() {
     fi
 }
 
+# ---- Uninstall (ADR-39) ----
+# Each step is a function that finds its files and then calls do_step. The summary (phase=plan) and the work (phase=work) use the same functions.
+
+add_removed() { removed="$removed
+  $1"; }
+add_kept() { [ "$phase" = work ] || kept="$kept
+  $1"; }
+
+# short <path>: with ~ for the home folder.
+short() {
+    case "$1" in
+        "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# is_ours <file>: examine the contents, not only the name. These texts are in all versions since 1.0.
+is_ours() {
+    [ -f "$1" ] || return 1
+    case "${1##*/}" in
+        guard.py) sign='It is a guard against drift, not a security boundary.' ;;
+        update_check.py) sign='if a newer version of claude-code-setup exists' ;;
+        claude-code-setup.rules) sign='# Command rules of claude-code-setup.' ;;
+        worker.config.toml) sign='# Codex settings for a worker of claude-code-setup.' ;;
+        *.ts) sign='// Part of claude-code-setup.' ;;
+        AGENTS.md | CLAUDE.md) sign='This file provides global guidance to coding agents' ;;
+        update-check.json*) sign='"latest"' ;;
+        version)
+            grep -Eqx '[0-9]+\.[0-9]+' "$1"
+            return
+            ;;
+        *) return 1 ;;
+    esac
+    head -n 5 "$1" | grep -Fq -- "$sign"
+}
+
+# new_step: forget the previous step.
+new_step() {
+    edit_kind=""
+    edit_file=""
+    edit_text=""
+    scripts=""
+    deletes=""
+    renames=""
+    folder=""
+    notes=""
+    blocked=""
+}
+
+# take <file>: delete this file in the step, if it is there and ours.
+take() {
+    if is_ours "$1"; then
+        deletes="$deletes$1
+"
+    elif [ -e "$1" ] || [ -L "$1" ]; then
+        add_kept "$(short "$1") (not our file)"
+        return 1
+    fi
+}
+
+# take_script <script>: as take, and its entry goes too. The entry of a missing script also blocks the tools.
+take_script() {
+    if take "$1" || [ ! -e "$1" ]; then
+        scripts="$scripts$1
+"
+    fi
+}
+
+# take_folder <folder>: our files in one of our claude-code-setup folders, and the folder if nothing else is in it.
+take_folder() {
+    [ -d "$1" ] || return 0
+    folder="$1"
+    for f in "$1"/* "$1"/.[!.]*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        take "$f" || folder=""
+    done
+    [ ! -L "$1" ] || folder=""
+}
+
+# not_changed <file> <script name>: a file that we never change must not start a script that we delete.
+not_changed() {
+    case "$deletes" in *"/$2"*) ;; *) return 0 ;; esac
+    if grep -q "hooks/$2" "$1" 2>/dev/null; then
+        blocked="$(short "$1") names $2, and the uninstaller never changes this file. Delete that entry first"
+    fi
+}
+
+# edit <kind> <file>: find what to remove from a settings file. Use it after take_script.
+edit() {
+    edit_kind="$1"
+    edit_file="$2"
+    if [ -e "$2" ] && [ ! -f "$2" ]; then
+        blocked="$(short "$2") is not a regular file"
+        return
+    fi
+    edit_text=$(change check 2>&1)
+    case $? in
+        0) edit_text="" ;;
+        10) ;;
+        *)
+            blocked="$edit_text"
+            edit_text=""
+            ;;
+    esac
+}
+
+# change check|write: the Python program, for the settings file of the step.
+change() {
+    set -- "$1" "$edit_kind" "$edit_file"
+    while IFS= read -r f; do
+        [ -z "$f" ] || set -- "$@" "$f"
+    done <<LIST
+$scripts
+LIST
+    python3 -I "$tmp_dir/merge.py" remove "$@" </dev/null
+}
+
+# show_list <title> <files>
+show_list() {
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        link=""
+        [ ! -L "$f" ] || link=" (a symbolic link: only the link goes, its target stays)"
+        printf '  %s: %s%s\n' "$1" "$(short "$f")" "$link"
+    done <<LIST
+$2
+LIST
+}
+
+# remove_files <files>: stop at the first failure, because the next file can be necessary for this one.
+remove_files() {
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if ! rm -f "$f"; then
+            add_failed "$(short "$f") (cannot delete it; the remaining files of this step stay)"
+            return 1
+        fi
+        add_removed "$(short "$f")"
+    done <<LIST
+$1
+LIST
+}
+
+rename_files() {
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if ! make_backup "$f"; then
+            add_failed "$(short "$f") (cannot make a backup; file not changed)"
+        elif ! rm -f "$f"; then
+            add_failed "$(short "$f") (cannot rename it; file not changed; backup: $(short "$backup"))"
+        else
+            add_removed "$(short "$f") (renamed to $(short "$backup"))"
+        fi
+    done <<LIST
+$renames
+LIST
+}
+
+# do_step <title>: show the step. In the second phase, also ask and do it.
+do_step() {
+    [ -n "$edit_text$deletes$renames$folder$blocked" ] || return 0
+    if [ -n "$blocked" ]; then
+        if [ "$phase" = plan ]; then
+            impossible="$impossible
+  $1: $blocked"
+        else
+            add_failed "$1 (nothing is changed in this step: $blocked)"
+        fi
+        return 0
+    fi
+    steps=$((steps + 1))
+    printf '\n%s. %s\n' "$steps" "$1"
+    if [ -n "$edit_text" ]; then
+        printf '  Change: %s. Remove from it:\n%s\n' "$(short "$edit_file")" "$edit_text"
+    fi
+    show_list 'Delete' "$deletes"
+    [ -z "$folder" ] || printf '  Delete: %s/ (the empty folder)\n' "$(short "$folder")"
+    show_list 'Rename to a backup' "$renames"
+    [ -z "$notes" ] || printf '  %s\n' "$notes"
+    [ "$phase" = work ] || return 0
+
+    if ! confirm "Should I do this step"; then
+        skipped="$skipped
+  $1"
+        return 0
+    fi
+    # Settings first: an entry without its script blocks all tools.
+    if [ -n "$edit_text" ]; then
+        if ! make_backup "$edit_file"; then
+            add_failed "$1 (cannot make a backup of $(short "$edit_file"); nothing is changed in this step)"
+            return 0
+        fi
+        if ! change write; then
+            add_failed "$1 (cannot write $(short "$edit_file"); nothing is changed in this step)"
+            return 0
+        fi
+        add_removed "Our parts of $(short "$edit_file") (backup: $(short "$backup"))"
+    fi
+    remove_files "$deletes" || return 0
+    if [ -n "$folder" ]; then
+        if rmdir "$folder"; then
+            add_removed "$(short "$folder")/"
+        else
+            add_failed "$(short "$folder")/ (cannot delete the folder)"
+        fi
+    fi
+    rename_files
+}
+
+# instructions_step <tool> <file>
+instructions_step() {
+    new_step
+    if is_ours "$2"; then
+        renames="$2"
+        for f in "$2".backup.*; do
+            [ ! -e "$f" ] || notes="Earlier backups are adjacent to it (${2##*/}.backup.*). They can be out of date, so we do not use them."
+        done
+    elif [ -e "$2" ] || [ -L "$2" ]; then
+        add_kept "$(short "$2") (not our file)"
+    fi
+    do_step "$1: instructions"
+}
+
+# rules_step <settings file>
+rules_step() {
+    new_step
+    edit deny "$1"
+    notes='You possibly had some of these rules before the installation. Then answer "no", or add them again.'
+    do_step 'Claude Code: "never read" rules'
+}
+
+# pi_files <folder of the extensions> <folder of our files>: the extension is first. Without guard.py, it blocks all tools.
+pi_files() {
+    new_step
+    for f in "$1/inadarei-claude-code-setup.ts" "$1/claude-code-setup.ts"; do
+        if ! take "$f" && grep -q 'guard\.py' "$f" 2>/dev/null; then
+            blocked="$(short "$f") is not our file, but it names guard.py. Delete it first"
+        fi
+    done
+    take_folder "$2"
+    do_step "Pi: guard$3"
+}
+
+home_steps() {
+    # Version 1.0 had two "ask first" rules, and its guard.py did not ask. With a later guard.py, such rules belong to the user.
+    if [ "$phase" = plan ] && is_ours "$claude_dir/hooks/guard.py" && ! grep -q ASK_FIRST "$claude_dir/hooks/guard.py"; then
+        version_1_0=yes
+    fi
+    new_step
+    take_script "$claude_dir/hooks/guard.py"
+    take_script "$claude_dir/hooks/update_check.py"
+    take_folder "$claude_dir/claude-code-setup"
+    edit hooks "$claude_dir/settings.json"
+    not_changed "$claude_dir/settings.local.json" guard.py
+    not_changed "$claude_dir/settings.local.json" update_check.py
+    do_step "Claude Code: guard and update check"
+    rules_step "$claude_dir/settings.json"
+    new_step
+    if [ "$version_1_0" = yes ]; then
+        edit ask "$claude_dir/settings.json"
+        notes='You possibly had these rules before the installation. Without them, Claude Code does not always ask before these commands.'
+        do_step 'Claude Code: "ask first" rules of version 1.0'
+    fi
+    new_step
+    edit teams "$claude_dir/settings.json"
+    notes='You possibly had this variable before the installation. Then answer "no".'
+    do_step "Claude Code: agent teams variable"
+    instructions_step "Claude Code" "$claude_dir/CLAUDE.md"
+
+    new_step
+    take_script "$codex_dir/hooks/guard.py"
+    take_script "$codex_dir/hooks/update_check.py"
+    take "$codex_dir/rules/claude-code-setup.rules"
+    take_folder "$codex_dir/claude-code-setup"
+    edit codex "$codex_dir/config.toml"
+    not_changed "$codex_dir/hooks.json" guard.py
+    not_changed "$codex_dir/hooks.json" update_check.py
+    worker="$codex_dir/worker.config.toml"
+    if is_ours "$worker"; then
+        renames="$worker"
+    elif [ -e "$worker" ] || [ -L "$worker" ]; then
+        add_kept "$(short "$worker") (not our file)"
+    fi
+    do_step "Codex: lead profile, guard, update check, rules, and worker settings"
+    instructions_step "Codex" "$codex_dir/AGENTS.md"
+
+    pi_files "$pi_dir/extensions" "$pi_dir/claude-code-setup" " and update check"
+    instructions_step "Pi" "$pi_dir/AGENTS.md"
+    instructions_step "Antigravity" "$gemini_dir/config/AGENTS.md"
+    instructions_step "Grok" "$grok_dir/AGENTS.md"
+}
+
+project_steps() {
+    new_step
+    take_script .claude/hooks/guard.py
+    edit hooks .claude/settings.json
+    not_changed .claude/settings.local.json guard.py
+    do_step "Claude Code: guard"
+    rules_step .claude/settings.json
+    new_step
+    take_script .codex/hooks/guard.py
+    take .codex/rules/claude-code-setup.rules
+    edit hooks .codex/hooks.json
+    not_changed .codex/config.toml guard.py
+    do_step "Codex: guard and rules"
+    pi_files .pi/extensions .pi/claude-code-setup ""
+    new_step
+    edit agents AGENTS.md
+    notes='The other text stays, also the section "About this project".'
+    do_step "Instructions"
+}
+
+all_steps() { if [ "$project" = yes ]; then project_steps; else home_steps; fi; }
+
+# other_place: say if the setup is also in the other place. Nothing is changed there.
+other_place() {
+    if [ "$project" = yes ]; then
+        for f in "$claude_dir/hooks/guard.py" "$codex_dir/hooks/guard.py" "$pi_dir/claude-code-setup/guard.py"; do
+            if is_ours "$f"; then
+                printf '\nThe setup is also in your home folder. It is not changed. To remove it, use --uninstall without --project.\n'
+                return
+            fi
+        done
+        return
+    fi
+    top=$(git rev-parse --show-toplevel 2>/dev/null)
+    [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" != "$(cd "$HOME" && pwd -P)" ] || return 0
+    for f in "$top/.claude/hooks/guard.py" "$top/.codex/hooks/guard.py" "$top/.pi/claude-code-setup/guard.py"; do
+        if is_ours "$f"; then
+            printf '\nThe setup is also in the project %s. It is not changed. To remove it, use --project --uninstall there.\n' "$top"
+            return
+        fi
+    done
+}
+
+# always_kept: name only the things that are there.
+always_kept() {
+    if [ "$project" = yes ]; then
+        set -- .claude/settings.local.json
+        ! grep -Fqx .claude/worktrees/ .gitignore 2>/dev/null || add_kept ".gitignore: the line .claude/worktrees/"
+        for f in CLAUDE.md .claude/CLAUDE.md; do
+            ! grep -Eq '^@(\.\./|\./)?AGENTS\.md' "$f" 2>/dev/null || add_kept "$f: the import of AGENTS.md"
+        done
+    else
+        set -- "$claude_dir/settings.local.json" "$codex_dir/rules/default.rules"
+    fi
+    for f in "$@"; do
+        [ ! -e "$f" ] || add_kept "$(short "$f") (we never change it)"
+    done
+    add_kept "All your other settings, hooks, rules, files, and folders"
+    add_kept "All backups"
+}
+
+# uninstall: does not return.
+uninstall() {
+    write_merge_script "$tmp_dir/merge.py"
+    if [ "$project" = yes ]; then
+        out=$(python3 -I "$tmp_dir/merge.py" outside . .claude/hooks/guard.py .claude/settings.json .codex/hooks/guard.py .codex/hooks.json \
+            .codex/rules/claude-code-setup.rules .pi/claude-code-setup/guard.py .pi/extensions/inadarei-claude-code-setup.ts AGENTS.md </dev/null)
+        if [ -n "$out" ]; then
+            warn "Error: these files lead out of the project. Nothing is changed."
+            warn "$out"
+            exit 1
+        fi
+        printf 'Project: %s\n' "$(pwd -P)"
+    fi
+    kept=""
+    impossible=""
+    version_1_0=no
+    steps=0
+    phase=plan
+    all_steps >"$tmp_dir/summary"
+    if [ "$steps$impossible" = 0 ]; then
+        printf 'Nothing of this setup is installed here. Nothing is changed.\n'
+        [ -z "$kept" ] || printf '\nNot changed:%s\n' "$kept"
+        other_place
+        exit 0
+    fi
+    always_kept
+    [ "$steps" = 0 ] || printf '\nThis will be removed. You will get a question for each step:\n%s\n' "$(cat "$tmp_dir/summary")"
+    [ -z "$impossible" ] || printf '\nThese steps are not possible now, and change nothing:%s\n' "$impossible"
+    printf '\nThis stays:%s\n' "$kept"
+    if [ "$steps" = 0 ]; then
+        printf '\nNothing is changed. Correct the problems above, and run the command again.\n'
+        exit 1
+    fi
+    printf '\nWe make a backup of each file before we change or rename it.\n'
+    printf '\nBefore you continue, close all open Claude Code, Codex, and Pi sessions. An open session can still call a deleted script, and then each tool call is blocked.\n'
+    if [ "$have_tty" = no ]; then
+        warn ""
+        warn "Error: there is no terminal for the questions. Nothing is changed. Run this command in a terminal."
+        exit 1
+    fi
+    printf '\nPlease confirm (you will be able to approve/deny individual steps) [Y/n] ' >&3
+    read -r answer <&3 || answer=n
+    case "$answer" in
+        "" | y | Y | yes) ;;
+        *)
+            printf 'Nothing is changed.\n'
+            exit 0
+            ;;
+    esac
+
+    phase=work
+    steps=0
+    all_steps
+    [ -z "$removed" ] || printf '\nRemoved:%s\n' "$removed"
+    [ -z "$skipped" ] || printf '\nKept, because you did not answer "y":%s\n' "$skipped"
+    printf '\nNot changed:%s\n' "$kept"
+    [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
+    if [ -n "$removed" ]; then
+        if [ "$project" = yes ]; then
+            printf '\nNext step: Examine the changes and commit them.\n'
+        else
+            printf '\nNext step: Start Claude Code, Codex, and Pi again.\n'
+        fi
+    fi
+    [ -z "$failed$skipped" ] || printf '\nTo remove the remaining parts, run the same command again.\n'
+    other_place
+    [ -z "$failed" ] || exit 1
+    exit 0
+}
+
 main() {
     project=no
-    case "$#:${1:-}" in
+    uninstall=no
+    case "$#:$*" in
         0:) ;;
         1:--project) project=yes ;;
-        1:*) usage "$1" ;;
+        1:--uninstall) uninstall=yes ;;
+        2:--project\ --uninstall | 2:--uninstall\ --project)
+            project=yes
+            uninstall=yes
+            ;;
         *) usage "$*" ;;
     esac
     if [ -z "${HOME:-}" ]; then
@@ -970,8 +1593,14 @@ main() {
     removed=""
     backup_dir=""
 
+    if [ "$uninstall" = yes ] && ! have_python; then
+        warn "Error: the uninstaller needs python3. Nothing is changed. The README gives the manual steps."
+        exit 1
+    fi
     if [ "$project" = yes ]; then
         find_project
+    elif [ "$uninstall" = yes ]; then
+        :
     elif [ ! -d "$claude_dir" ] && [ ! -d "$codex_dir" ] &&
         [ ! -d "$gemini_dir" ] && [ ! -d "$grok_dir" ] && [ ! -d "$pi_dir" ]; then
         printf 'No tool folder found. Nothing to install.\n'
@@ -995,6 +1624,8 @@ main() {
         exec 3<>/dev/tty
         have_tty=yes
     fi
+
+    [ "$uninstall" = no ] || uninstall
 
     agents="$tmp_dir/AGENTS.md"
     fetch AGENTS.md "$agents"
@@ -1034,18 +1665,17 @@ main() {
     fi
     if [ "$hook_added" = yes ]; then
         printf '\nOpen Claude Code sessions can get the guard hook immediately.\n'
-        printf 'To remove it: first delete the PreToolUse entry with guard.py from\n%s,\nthen delete %s.\n' \
-            "$claude_dir/settings.json" "$claude_dir/hooks/guard.py"
+        printf 'To remove it, run the installer with --uninstall.\n'
     fi
     if [ "$codex_trust" = yes ]; then
         printf '\nManual step for Codex: start codex one time. It shows "Hooks need review". Select "Trust all and continue".\n'
         printf 'Until then, the new hooks do not run, and a worker stops at this question.\n'
     fi
     if [ "$codex_added" = yes ]; then
-        printf '\nStart Codex again to use the new settings. The README tells you how to remove them.\n'
+        printf '\nStart Codex again to use the new settings. To remove them, run the installer with --uninstall.\n'
     fi
     if [ "$pi_added" = yes ]; then
-        printf '\nManual step for Pi: start pi again, or enter /reload in each open session. The README tells you how to remove the extension.\n'
+        printf '\nManual step for Pi: start pi again, or enter /reload in each open session. To remove the extension, run the installer with --uninstall.\n'
     fi
     if [ -e "$pi_dir/AGENTS.override.md" ]; then
         printf '\nWarning: Pi reads %s and ignores our AGENTS.md. The installer does not change that file.\n' "$pi_dir/AGENTS.override.md"
