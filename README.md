@@ -6,7 +6,7 @@ curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/ins
 
 # What This Is
 
-A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) for experienced software engineers. 
+A powerful and safe Claude Code setup (with partial support for Antigravity/Codex/Pi.dev, etc. as well) for experienced software engineers. 
 
 <img width="1792" height="1008" alt="image" src="https://github.com/user-attachments/assets/9157522a-a585-4cee-b8e2-eb4297e5b605" />
 
@@ -20,8 +20,8 @@ A powerful and safe Claude Code setup (with support for AGY/Codex/etc as well) f
 1. **Separation of duties** The planner and the doer are separate. The main session stays focused on thinking and planning, and workers stay narrowly scoped to one task. That means less drift and fewer surprise edits.
 1. **Token costs optimized**: Cheaper where it can be. Each worker gets a suggested model: Opus for hard work, Sonnet for routine
 1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
-1. **Multi-model**. CLAUDE Code is the focus, but AGENTS.md and other coding harnesses are also reasonably supported
-1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of this setup.
+1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of 
+1. **Multi-harness**. CLAUDE Code is the focus, but AGENTS.md is generic and multiple coding harnesses have partial support for various features. More to come
 
 
 ## Files Affected
