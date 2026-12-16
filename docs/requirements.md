@@ -25,9 +25,9 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | The lead cannot change code | Yes, refused | Yes, but the owner can approve a change | Yes, refused | No | No |
 | The owner approves the start of a worker | Yes | Yes | Yes | No | No |
 | Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | No | No |
-| Agents do not read secrets | Yes | **No** (see ADR-30) | Yes | No | No |
+| Agents do not read secrets | Yes | Yes, after the owner trusts the hook | Yes | No | No |
 | The owner approves `sudo` and `brew` | Yes | No rule of ours (see ADR-33) | Yes | No | No |
-| Notice about a new version | Yes | No (see ADR-31) | Yes | No | No |
+| Notice about a new version | Yes | Yes, after the owner trusts the hook | Yes | No | No |
 
 ## Lead
 
@@ -70,7 +70,7 @@ The limit: an unusual form of a command can pass without a question. Examples ar
 
 ## Secret files that agents cannot read
 
-In Claude Code and Pi, the lead and the workers cannot read these files. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. For Pi, `guard.py` contains the same list.
+In Claude Code, Codex, and Pi, the lead and the workers cannot read these files. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. For Codex and Pi, `guard.py` contains the same list.
 
 | Location | Blocked | Contents |
 |---|---|---|
@@ -98,7 +98,8 @@ The limits:
 - The rules apply to the file tools, and to usual shell commands, such as `cat`. A script, or a command such as `grep -r`, can still read the files.
 - The rules also block the tools that edit and write files. The owner must make a `.env` file.
 - Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
-- Codex does not have this protection.
+- In Codex, the protection operates only after the owner trusts the hook. `codex exec` gives no message if the hook is not trusted. Text that an agent types into an open shell is not examined.
+- In Codex and Pi, the arguments of MCP tools are not examined.
 - In Pi, the owner can still give a file to the model with `@<file>` or a `!` command.
 
 ## Limits in Pi
@@ -112,7 +113,7 @@ The limits:
 
 ## Update check
 
-When a Claude Code or Pi session starts, the user sees one line if a newer version of this setup exists:
+When a Claude Code, Codex, or Pi session starts, the user sees one line if a newer version of this setup exists. In Codex, the line appears below the first message of the user.
 
 ```
 inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
@@ -123,11 +124,11 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 | U1 | The line appears in each new or resumed session until the user installs the update. After the update, it does not appear again. |
 | U2 | There is no more than one request in 3 hours. After a failed request, the next one is possible after one hour. The sessions between two requests use the saved result. If the installer saves a different version, it deletes this result, and the next session can send a request. |
 | U3 | The check never installs an update. |
-| U4 | The check never blocks a session. In Pi, it runs in the background and does not delay the start. It waits for the network for a maximum of 2 seconds. An error gives no output. If an earlier check found a newer version, its line still appears. |
+| U4 | The check never blocks a session. In Pi, it runs in the background and does not delay the start. In Codex, it can delay the first answer. It waits for the network for a maximum of 2 seconds. An error gives no output. If an earlier check found a newer version, its line still appears. |
 | U5 | **Privacy:** The request is a plain GET of the file `VERSION` on GitHub, with a generic `User-Agent`. It contains no data about the user, the project, or the installed version. As with each request, GitHub sees the IP address. |
 | U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. In Pi, the same applies to `pi --offline` and `PI_OFFLINE=1`. |
 | U7 | A worker (`AGENT_ROLE=worker`) does no check. Pi also does no check in print mode and JSON mode, because it cannot show the line. |
-| U8 | Claude Code and Pi each have their own installed version, saved result, and request limit. Each one operates without the other. |
+| U8 | Claude Code, Codex, and Pi each have their own installed version, saved result, and request limit. Each one operates without the other. |
 
 The file `VERSION` contains the version of the setup, for example `1.0`. We raise it only for a change that users must know about, not for each merge.
 
@@ -147,6 +148,8 @@ The installer writes only for a tool whose configuration folder exists.
 | Codex | `~/.codex/AGENTS.md` | Asks, then replaces |
 | Codex | `~/.codex/worker.config.toml` | Asks, then replaces |
 | Codex | `~/.codex/hooks/guard.py` | Replaces |
+| Codex | `~/.codex/hooks/update_check.py` | Replaces |
+| Codex | `~/.codex/claude-code-setup/version` | Replaces |
 | Codex | `~/.codex/rules/claude-code-setup.rules` | Replaces |
 | Codex | `~/.codex/config.toml` | Asks, then changes only the necessary settings |
 | Pi | `~/.pi/agent/AGENTS.md` | Asks, then replaces |
@@ -179,10 +182,10 @@ The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `per
 | I8 | If one operation fails, the installer continues with the other files. At the end, it exits with a nonzero status. |
 | I9 | At the end, the installer lists the installed, skipped, and failed files. If there is nothing to do, it prints "Everything is up to date." |
 | I10 | The installer does not make the main configuration folder of a tool. If it finds no tool, it tells the user. |
-| I11 | The installer tells the user about each manual step, for example to trust the hook in Codex. |
+| I11 | The installer tells the user about each manual step. It shows the step for the trust in Codex only if it added a hook entry. |
 | I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
 | I13 | The user can remove the setup. The README gives the steps. |
-| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code and to Pi. |
+| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, and Pi. |
 | I15 | The first name of the Pi extension was `claude-code-setup.ts`. The installer removes this old file only if it is ours and the new file is installed correctly. If the old file is a symbolic link, the installer removes only the link. It names the removed file at the end. |
 
 The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
@@ -230,3 +233,5 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | The Pi extension has the name `inadarei-claude-code-setup.ts`, because Pi shows this name to the user. |
 | 2026-12-15 | Pi also shows the update notice, with its own saved version. |
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |
+| 2026-12-15 | Codex also protects the secrets and shows the update notice, both with hooks. The line can appear with the first message. |
+| 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

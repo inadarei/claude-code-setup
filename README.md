@@ -39,7 +39,9 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Codex | `codex/worker.config.toml` | `~/.codex/worker.config.toml` |
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
 | Codex | `hooks/guard.py` | `~/.codex/hooks/guard.py` |
-| Codex | The lead profile and the hook entry | Added to `~/.codex/config.toml`. All other settings stay. |
+| Codex | `hooks/update_check.py` | `~/.codex/hooks/update_check.py` |
+| Codex | `VERSION` | `~/.codex/claude-code-setup/version` |
+| Codex | The lead profile and the two hook entries | Added to `~/.codex/config.toml`. All other settings stay. |
 | Pi | `AGENTS.md` | `~/.pi/agent/AGENTS.md` (or `$PI_CODING_AGENT_DIR/AGENTS.md`) |
 | Pi | `hooks/guard.py` | `~/.pi/agent/claude-code-setup/guard.py` |
 | Pi | `hooks/update_check.py` | `~/.pi/agent/claude-code-setup/update_check.py` |
@@ -80,7 +82,7 @@ Obey this sequence. An entry without the script blocks the tools. After the remo
 
 ## Secrets
 
-In Claude Code and Pi, the lead and the workers cannot read these files with the file tools, or with usual commands such as `cat`:
+In Claude Code, Codex, and Pi, the lead and the workers cannot read these files with the file tools, or with usual commands such as `cat`:
 
 - **In your home folder:** `.ssh`, `.gnupg`, `.aws`, `.azure`, `.config/gcloud`, `.config/gh`, `.kube`, `Library/Keychains`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and `.docker/config.json`.
 - **In each project:** `.env`, `.env.local`, and `.env.production`. An agent can read `.env.example`.
@@ -91,17 +93,18 @@ The limits:
 - Your app can still read `.env`. Tools such as `git`, `ssh`, and `gh` can still use their own files.
 - An agent also cannot change these files with its Edit and Write tools. Make your `.env` file yourself.
 - A `deny` rule always wins. If you have the same rule in `allow` or `ask`, it has no effect.
-- Codex does not have these rules. There, they stop `git push` and `hc`. See ADR-30 in [`docs/architecture.md`](docs/architecture.md).
+- In Codex, a hook does this. It operates only after you trust it (see "Codex"). It does not examine text that an agent types into an open shell.
+- In Codex and Pi, the arguments of MCP tools are not examined.
 
 To remove one rule in Claude Code, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
 
 ## Update check
 
-When a Claude Code or Pi session starts, you see one line if a newer version of this setup exists. The line contains the command for the update. Nothing is updated automatically.
+When a Claude Code, Codex, or Pi session starts, you see one line if a newer version of this setup exists. In Codex, the line appears below your first message. The line contains the command for the update. Nothing is updated automatically.
 
 The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 3 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
 
-To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Pi, set it in your shell profile. `pi --offline` and `PI_OFFLINE=1` also turn the check off.
+To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Codex and Pi, set it in your shell profile. `pi --offline` and `PI_OFFLINE=1` also turn the check off.
 
 To remove it from Claude Code:
 
@@ -109,6 +112,8 @@ To remove it from Claude Code:
 2. Delete `~/.claude/hooks/update_check.py` and the folder `~/.claude/claude-code-setup`.
 
 If you run the installer again, it installs the script again and asks to add the entry.
+
+To remove it from Codex, delete the `hooks.SessionStart` entry with `update_check.py` from `~/.codex/config.toml`. Then delete `~/.codex/hooks/update_check.py` and the folder `~/.codex/claude-code-setup`.
 
 To remove it from Pi, delete `~/.pi/agent/claude-code-setup/update_check.py`. The guard continues to operate. The installer installs the script again.
 
@@ -118,23 +123,29 @@ Codex uses its sandbox and command rules. The installer lists the changes to `co
 
 The lead (your usual session):
 
-- It can read all files. It can write only in `docs/`, `tmp/`, `README.md`, the temporary folders, the package caches, and the writable folders that you already had.
+- It can read all files, but not the secret files (see "Secrets"). It can write only in `docs/`, `tmp/`, `README.md`, the temporary folders, the package caches, and the writable folders that you already had.
 - For each other write, Codex must ask you. You can approve a code change. This is different from Claude Code, where the hook refuses it. Codex also asks for other Markdown files, because its profiles cannot permit `*.md`. The Claude Code hook permits them, but not `AGENTS.md` or `CLAUDE.md`.
 - Codex asks you before it starts a worker or an agent. The rules refuse `gh pr merge` and `hc exec`, `hc keys`, and `hc put`.
 
 A worker starts with `-p worker` and `AGENT_ROLE=worker` (see `AGENTS.md`). It never asks. It can write only in `.git`, `.claude` (which contains its worktree), the temporary folders, and the package caches. The hook refuses the same actions as for a worker in Claude Code.
 
-**Manual step:** Codex does not run a new hook until you trust it. Start `codex`, enter `/hooks`, and trust the `guard.py` hook. Do this again if the hook entry changes.
+**Manual step:** Codex does not run a new hook until you trust it. After the installation, start `codex` one time. It shows "Hooks need review". Select "Trust all and continue". Do this before you start a worker, because a worker stops at the same question.
 
-Two limits:
+If you already trust the `guard.py` hook, a new version of `guard.py` needs no step. A new hook entry needs the trust one time.
+
+Three limits:
+
+- `codex exec` gives no message if a hook is not trusted. It continues without the hook.
 
 - In some prompts, Codex has the option "don't ask again". This option writes a permanent rule to `~/.codex/rules/default.rules`. Do not select it for general commands such as `python3`.
-- If the hook fails or is not trusted, Codex continues without it. Use branch protection on GitHub for strong protection of `main`.
+- If the hook fails or is not trusted, Codex continues without it. But if the file `guard.py` is missing, Codex blocks each tool call. Use branch protection on GitHub for strong protection of `main`.
 
 To remove the Codex part:
 
-1. In `~/.codex/config.toml`, delete the `hooks.PreToolUse` entry with `guard.py`, `default_permissions = "lead"`, and all `permissions.lead` tables. To get your old sandbox settings, copy them from the backup `config.toml.backup.<date>`.
-2. Delete `~/.codex/worker.config.toml`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/hooks/guard.py`.
+1. In `~/.codex/config.toml`, delete the `hooks.PreToolUse` entry with `guard.py`, the `hooks.SessionStart` entry with `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables. To get your old sandbox settings, copy them from the backup `config.toml.backup.<date>`.
+2. Delete `~/.codex/worker.config.toml`, `~/.codex/rules/claude-code-setup.rules`, `~/.codex/hooks/guard.py`, `~/.codex/hooks/update_check.py`, and the folder `~/.codex/claude-code-setup`.
+
+Obey this sequence. The entry without `guard.py` blocks all tools.
 
 ## Pi
 
@@ -170,5 +181,7 @@ make release VERSION=2.0   # select the number
 ```
 
 Run it on `main`, with no local changes and with `gh` logged in. It runs the tests, shows the changes, and asks before it changes anything. If the push fails, it removes its commit and tag, and you can run it again.
+
+`make test` also starts the real Codex and Pi, if they are installed. They run in temporary folders with a false model, without a login or other network access, and cost nothing.
 
 An early prototype is available at the [`prototype-1` tag](https://github.com/inadarei/claude-code-setup/tree/prototype-1).

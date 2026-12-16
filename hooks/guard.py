@@ -4,7 +4,7 @@
 Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts.
 Worker (AGENT_ROLE=worker, or a built-in sub-agent): cannot push to main, merge, or start agents.
 Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets no other question.
-Codex: only the limits of a worker. A Codex lead gets no answer: the sandbox and the command rules ask.
+Codex: the secret files, and the limits of a worker (ADR-35). For the other limits of a Codex lead, the sandbox and the command rules ask.
 Pi (argument "pi"): the same limits as Claude Code, and the secret files. Each call gets an answer (ADR-34).
 """
 import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
@@ -25,12 +25,13 @@ SANDBOX_VALUES = {"-c", "--config", "--enable", "--disable", "-P", "--permission
 SANDBOX_FLAGS = {"--log-denials", "--include-managed-config"}
 HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
-# Only for Pi. Claude Code gets the same list from installer.sh, and a test compares the two.
+# Only for Codex and Pi. Claude Code gets the same list from installer.sh, and a test compares the two.
 SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]
 SECRET_NAMES = [s[5:] for s in SECRETS if s.startswith("//**/")]
 SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in SECRETS if s.startswith("~/")]
+SECRET_REFUSED = "deny", "An agent cannot read or change this secret file. Ask the owner"
 READERS = {"<", "cat", "head", "tail", "less", "more", "bat", "tac", "nl", "od", "xxd", "hexdump", "strings", "base64", "cut", "sort", "uniq", "paste", "diff", "cmp", "dd"}
 PATTERN_READERS = {"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq", "perl"}  # the first argument is not a file
 COPIERS = {"cp", "mv", "ln", "scp", "rsync", "install"}  # the last argument is not read
@@ -317,11 +318,21 @@ def decide(event):
 
 
 def decide_codex(event):
-    if event["tool_name"] == "Bash":
-        command = event["tool_input"]["command"]
-        return worker_shell(command if isinstance(command, str) else shlex.join(command), event.get("cwd") or os.getcwd())
-    if event["tool_name"].endswith("spawn_agent"):
+    tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
+    worker, paths = os.environ.get("AGENT_ROLE") == "worker", []
+    if tool == "Bash":
+        command = data["command"] if isinstance(data["command"], str) else shlex.join(data["command"])
+        if reads_secret(command, cwd):
+            return SECRET_REFUSED
+        return worker_shell(command, cwd) if worker else None
+    if tool.endswith("spawn_agent") and worker:
         return "deny", "A worker cannot start an agent"
+    if tool == "apply_patch":
+        paths = re.findall(r"(?m)^\s*\*\*\* (?:Add File|Update File|Delete File|Move to): *(.*\S)", data["command"])
+    elif tool == "view_image":
+        paths = [data["path"]]
+    if any(is_secret(p, cwd) for p in paths):
+        return SECRET_REFUSED
 
 
 def is_secret(path, cwd):
@@ -355,11 +366,10 @@ def braces(pattern):
 
 def decide_pi(event):
     tool, data, cwd = event["tool_name"], event["tool_input"], event["cwd"]
-    secret = "deny", "An agent cannot read or change this secret file. Ask the owner"
     if tool == "powershell":
         return "deny", "The guard cannot read PowerShell commands"
     if tool == "bash":
-        return secret if reads_secret(data["command"], cwd) else decide(dict(event, tool_name="Bash"))
+        return SECRET_REFUSED if reads_secret(data["command"], cwd) else decide(dict(event, tool_name="Bash"))
     if tool not in {"read", "edit", "write", "grep", "find", "ls"}:
         return None
     # Pi changes a path in the same way before it uses it.
@@ -369,7 +379,7 @@ def decide_pi(event):
         return "deny", "Use a usual path, not a file:// URL"
     path = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
     if is_secret(path, cwd):
-        return secret
+        return SECRET_REFUSED
     if tool in {"edit", "write"}:
         return decide({"tool_name": "Edit", "tool_input": {"file_path": path}, "cwd": cwd})
     if tool == "grep" and os.path.isdir(path):  # it also reads hidden files
@@ -382,23 +392,36 @@ def decide_pi(event):
             return "deny", "This glob can match a .env file. Use a smaller glob, or no glob"
 
 
+def command_in(text):
+    """Return the command of an event that the hook cannot read, without the folder or the description."""
+    try:
+        return str(json.loads(text)["tool_input"]["command"])
+    except (ValueError, KeyError, TypeError):
+        return text
+
+
 def names_in(text):
     """Return the names in ASK_FIRST that are in a command that the hook cannot read."""
-    try:
-        text = json.loads(text)["tool_input"]["command"]  # not the folder or the description
-    except (ValueError, KeyError, TypeError):
-        pass
-    return set(re.findall(r"(?<![\w-])(sudo|brew)(?![\w-])", text)) - user_allows()
+    return set(re.findall(r"(?<![\w-])(sudo|brew)(?![\w-])", command_in(text))) - user_allows()
+
+
+def names_secret(text):
+    """True if a command that the hook cannot read contains the name of a secret file."""
+    names = [s.replace("//**/", "").replace("~/", "").replace("/**", "") for s in SECRETS]
+    return re.search(r"(?i)(?<![\w.-])(%s)(?![\w.-])" % "|".join(map(re.escape, names)), command_in(text))
 
 
 if __name__ == "__main__":
-    if CODEX and os.environ.get("AGENT_ROLE") != "worker":
-        sys.exit()
     text = sys.stdin.read()
     try:
         answer = (decide_codex if CODEX else decide_pi if PI else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
-        if os.environ.get("AGENT_ROLE") != "worker" and '"agent_id"' not in text:
+        worker = os.environ.get("AGENT_ROLE") == "worker"
+        if CODEX and names_secret(text):  # it cannot ask
+            answer = "deny", "The guard hook cannot read this command, and it contains the name of a secret file. Use a simple command"
+        elif CODEX and not worker:
+            answer = None
+        elif not worker and '"agent_id"' not in text:
             answer = "ask", "The guard hook cannot check this: %s" % e
         elif re.search(r"git\b.*\bpush|pr merge", text):
             answer = "deny", "The guard hook cannot read this. Run the push as a separate, simple command"
