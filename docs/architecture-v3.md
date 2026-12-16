@@ -178,6 +178,23 @@ The tool behavior in this document comes from vendor documentation and from comm
 - **No terminal:** The installer cannot ask, so it shows no summary. It reports the file as skipped.
 - **Nothing to do:** If the installer changed nothing, skipped nothing, and reported no failure, it prints "Everything is up to date." It does not print this line if a part is not installed, for example because `python3` or `codex` is missing.
 
+### ADR-30: Claude Code does not read secrets by accident
+
+- **Date:** 2026-12-15
+- **Status:** Accepted by the owner for Claude Code and Codex. Implemented only for Claude Code. See "Codex" below.
+- **Decision:** The installer adds `Read(...)` rules to `permissions.deny` in `~/.claude/settings.json`. They apply to the lead and the workers. They are on by default, and there is no flag. The installer adds only the rules that are missing, and it keeps all rules of the user.
+- **Home folder:** `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/Library/Keychains`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials`, and `~/.docker/config.json`.
+- **Projects:** `.env`, `.env.local`, and `.env.production`. `.env.example` stays readable. A deny rule always wins over an allow rule, so a pattern such as `.env.*` is not possible.
+- **Syntax:** The vendor documentation says that `Read(.env)` applies only below the folder where the session starts. `Read(//**/.env)` applies at each depth of the full file system. Thus the installer uses the second form. For folders, it uses `Read(~/.ssh/**)`.
+- **Same rule in `allow` or `ask`:** The installer does not remove it. Claude Code reads `deny` first, so the rule in `allow` or `ask` has no effect.
+- **Limits:** This is not a security boundary. The rules apply to the file tools of Claude Code, and to shell commands that it recognizes, such as `cat`. A script, or a command such as `grep -r`, can still read the files. The rules also block the Edit and Write tools for these files, so an agent cannot make a `.env` file with them.
+- **Not checked:** The rules in a live session, because that needs a model.
+- **Codex:** The installer adds no `deny` entry. The checks with Codex 0.177.3 show this:
+  - The entries themselves operate correctly in `codex sandbox`, for all paths of the list and at each depth.
+  - But if the active profile has one `deny` entry of any kind, Codex does not let an `allow` rule run a command outside the sandbox. This comes from the source code of that version (`sandbox_override_for_first_attempt`), not from a live session.
+  - Our rules need this for `git add`, `commit`, `push`, `pull`, `fetch`, and for `hc`. In the sandbox, git over ssh and `hc` fail for the lead and the worker, and `git commit` fails for the lead. A worker cannot ask, so it cannot push over ssh or report.
+  - Also, `~/.config/gh` and `~/Library/Keychains` each stop `gh` in the sandbox.
+
 ### ADR-25: Codex uses its own settings, and a hook only for workers
 
 - **Date:** 2026-12-14

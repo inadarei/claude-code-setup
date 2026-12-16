@@ -124,6 +124,10 @@ ENTRY = {
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}],
 }
 TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+# Files that an agent must not read (ADR-30). Not .env.*, because .env.example must stay readable.
+SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
+SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]  # at each depth of the file system
 TOKEN = re.compile(r"""\"{3}(?:\\.|[^\\])*?\"{3}|'{3}.*?'{3}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|.""", re.S)
 LEAD = """
 # Added by claude-code-setup: the lead can write only documentation, temporary files, and caches.
@@ -179,6 +183,14 @@ def claude(text):
     if names:
         data.setdefault("permissions", {})["ask"] = ask + ["Bash(%s *)" % n for n in names]
         missing.append('"ask first" rule%s for %s' % ("s" if names[1:] else "", " and ".join(names)))
+    deny = permissions.get("deny", [])
+    if not isinstance(deny, list):
+        raise ValueError("permissions.deny is not a list")
+    paths = [p for p in SECRETS if "Read(%s)" % p not in deny]
+    if paths:
+        data.setdefault("permissions", {})["deny"] = deny + ["Read(%s)" % p for p in paths]
+        names = ["secrets"] if paths == SECRETS else [p.replace("//**/", "").replace("/**", "") for p in paths]
+        missing.append('"never read" rule%s for %s' % ("s" if paths[1:] else "", ", ".join(names)))
     if TEAMS not in data.setdefault("env", {}):
         data["env"][TEAMS] = "1"
         missing.append("the agent teams setting")

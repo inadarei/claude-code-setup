@@ -32,7 +32,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 |---|---|---|
 | Claude Code | `AGENTS.md` | `~/.claude/CLAUDE.md` |
 | Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
-| Claude Code | The hook entry, `ask` rules for `sudo` and `brew`, and the agent teams variable | Added to `~/.claude/settings.json`. All other settings stay. |
+| Claude Code | The hook entry, `ask` rules for `sudo` and `brew`, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. All other settings stay. |
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`) |
 | Codex | `codex/worker.config.toml` | `~/.codex/worker.config.toml` |
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
@@ -67,6 +67,23 @@ To remove the hook:
 2. Delete `~/.claude/hooks/guard.py`.
 
 Obey this sequence. An entry without the script blocks the tools.
+
+## Secrets
+
+In Claude Code, the lead and the workers cannot read these files with the file tools, or with usual commands such as `cat`:
+
+- **In your home folder:** `.ssh`, `.gnupg`, `.aws`, `.azure`, `.config/gcloud`, `.config/gh`, `.kube`, `Library/Keychains`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and `.docker/config.json`.
+- **In each project:** `.env`, `.env.local`, and `.env.production`. An agent can read `.env.example`.
+
+The limits:
+
+- The rules prevent accidents. They are not a security boundary. A script, or an unusual shell command, can still read the files.
+- Your app can still read `.env`. Tools such as `git`, `ssh`, and `gh` can still use their own files.
+- An agent also cannot change these files with its Edit and Write tools. Make your `.env` file yourself.
+- A `deny` rule always wins. If you have the same rule in `allow` or `ask`, it has no effect.
+- Codex does not have these rules. There, they stop `git push` and `hc`. See ADR-30 in [`docs/architecture-v3.md`](docs/architecture-v3.md).
+
+To remove one rule, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
 
 ## Codex
 
