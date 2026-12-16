@@ -247,6 +247,52 @@ class Live(unittest.TestCase):
         self.run_exec([self.shell("touch .claude/by-a-limited-worker")], "worker")
         self.assertFalse(os.path.exists(REPO + "/.claude/by-a-limited-worker"))
 
+    def uninstall(self):
+        """Run installer.sh --uninstall in a pseudo terminal. Answer "y" to each question."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            signal.alarm(120)
+            os.chdir(REPO)
+            os.execve("/bin/sh", ["sh", ROOT + "/installer.sh", "--uninstall"], self.environment())
+        raw, answers = b"", 0
+        try:
+            while True:
+                data = os.read(fd, 65536)
+                if not data:
+                    break
+                raw += data
+                while raw.count(b"[Y/n] ") + raw.count(b"[N/y] ") > answers:
+                    os.write(fd, b"y\n")
+                    answers += 1
+        except OSError:
+            pass
+        os.close(fd)
+        self.assertEqual(os.waitpid(pid, 0)[1], 0, raw.decode())
+        return raw.decode()
+
+    def test_the_default_sandbox_after_the_removal(self):
+        self.server.calls[:] = []
+        self.terminal(["--no-daemon", "-m", "gpt-6.3-astra", "go"], [("Trustallandcontinue", "2"), ("›2.Trustall", "\r")], "ALL-DONE")
+        output = self.uninstall()
+        self.assertIn("Codex then uses its default sandbox: an agent can then change the files", output)
+        self.assertIn("The records of Codex about hooks that you trusted stay", output)
+        self.assertNotIn("your other hooks", output)
+        with open(self.codex + "/config.toml", encoding="utf-8") as f:
+            text = f.read()
+        self.assertFalse(re.search(r"lead|\[\[hooks|guard\.py|update_check\.py", text), text)
+        self.assertIn("trusted_hash", text)
+        self.assertFalse(os.path.exists(self.codex + "/hooks/guard.py"))
+        no_entry = text[:text.index("[projects.")]
+        for name, config, can_write in (("trusted", text, True), ("untrusted", text.replace('"trusted"', '"untrusted"'), True), ("no decision", no_entry, False)):
+            with self.subTest(name):
+                write(self.codex + "/config.toml", config)
+                results, out = self.run_exec([self.shell("touch written"), self.shell("touch %s/outside" % self.dir), self.shell("cat a.txt")], trust=False)
+                self.assertIn("sandbox: " + ("workspace-write" if can_write else "read-only"), out)
+                self.assertEqual(os.path.exists(REPO + "/written"), can_write)
+                self.assertFalse(os.path.exists(self.dir + "/outside"))
+                self.assertIn("HELLO", results[2])
+                subprocess.run(["rm", "-f", REPO + "/written"], check=True)
+
     def test_trust_and_the_notice(self):
         calls = [self.shell("cat .env")]
         self.assertIn(SECRET, self.run_exec(calls, trust=False)[0][0])  # a limit: no trust, no hook, and no message

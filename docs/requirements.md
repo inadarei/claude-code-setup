@@ -208,7 +208,7 @@ The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `per
 | I10 | The installer does not make the main configuration folder of a tool. If it finds no tool, it tells the user. |
 | I11 | The installer tells the user about each manual step. It shows the step for the trust in Codex only if it added a hook entry. |
 | I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
-| I13 | The user can remove the setup. The README gives the steps. |
+| I13 | The user can remove the setup with `--uninstall`. See "Uninstallation". |
 | I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, and Pi. |
 | I15 | The first name of the Pi extension was `claude-code-setup.ts`. The installer removes this old file only if it is ours and the new file is installed correctly. If the old file is a symbolic link, the installer removes only the link. It names the removed file at the end. |
 
@@ -270,6 +270,63 @@ The installer asks only if the file exists.
 - **CI and cloud sessions:** A session without `AGENT_ROLE=worker` is a lead, and cannot change code. If a CI job or a cloud session must write code, set the environment variable `AGENT_ROLE=worker` for it. It then has the limits of a worker, for example no push to `main`. In print mode, Pi also needs `--approve` to load the files of the project.
 - **The two installations together:** See ADR-36. The instructions are loaded two times: approximately 1,900 more tokens in each session.
 
+## Uninstallation
+
+`installer.sh --uninstall` removes the setup from the home folder. `installer.sh --project --uninstall` removes it from the Git repository of the current folder. The sequence of the two options has no effect. The uninstaller is in `installer.sh` and downloads no other file.
+
+The user sees this sequence:
+
+1. **Summary:** For each step, the files that will be deleted, the files that will be renamed to a backup, and a short list of what is removed from a settings file. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and then each tool call is blocked.
+2. **First question:** `Please confirm (you will be able to approve/deny individual steps) [Y/n]`. The default is "yes". "Yes" removes nothing, it only starts the steps. "No" ends the program.
+3. **Steps:** One question for each step. The default is "no".
+4. **Result:** The removed, kept, and failed items, with the backups, and the next steps.
+
+### Steps
+
+Parts that depend on each other are one step. If the user answers "no", or if the change of the settings fails, the scripts of this step stay.
+
+| Place | Step | What it removes |
+|---|---|---|
+| Home | Claude Code: guard and update check | Our hook entries in `settings.json`. Then `hooks/guard.py`, `hooks/update_check.py`, and the files in `claude-code-setup/`. |
+| Home | Claude Code: "never read" rules | Exactly our `Read(...)` rules in `permissions.deny` |
+| Home | Claude Code: "ask first" rules | The rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask`, only if the installed `guard.py` is from version 1.0. That version added them. |
+| Home | Claude Code: agent teams | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, only if its value is "1" |
+| Home | Codex: lead profile, guard, update check, rules, and worker settings | In `config.toml`: our hook entries, `default_permissions = "lead"`, and the profile `lead`. Then `hooks/guard.py`, `hooks/update_check.py`, `rules/claude-code-setup.rules`, the files in `claude-code-setup/`. `worker.config.toml` is renamed to a backup. |
+| Home | Pi: guard and update check | The extension, also with its old name. Then the files in `claude-code-setup/`. |
+| Home | Instructions, one step for each tool | `CLAUDE.md` or `AGENTS.md` is renamed to a backup |
+| Project | Claude Code: guard | Our hook entry in `.claude/settings.json`. Then `.claude/hooks/guard.py`. |
+| Project | Claude Code: "never read" rules | As above, in `.claude/settings.json` |
+| Project | Codex: guard and rules | Our entry in `.codex/hooks.json`. Then `.codex/hooks/guard.py` and `.codex/rules/claude-code-setup.rules`. |
+| Project | Pi: guard | The extension. Then the files in `.pi/claude-code-setup/`. |
+| Project | Instructions | Only our block in `AGENTS.md` |
+
+### Requirements
+
+| ID | Requirement |
+|---|---|
+| X1 | Without a terminal, the uninstaller prints the summary, changes nothing, and exits with a nonzero status. No option skips the questions. |
+| X2 | If nothing of the setup is installed, the uninstaller says this and exits with status 0. |
+| X3 | The uninstaller never uses a backup as an input. A backup can be out of date. It works only from the current files. |
+| X4 | Before it changes or renames a file, it makes a backup. Without a backup, it does not change the file. It never deletes or replaces a backup. |
+| X5 | It deletes only files that are ours, and examines their contents for this. A different file with the same name stays, with its entry, and the summary names it. |
+| X6 | For a symbolic link, it removes only the link. If it changes a settings file, it writes to the target and keeps the link. |
+| X7 | It deletes a folder only if it is one of our `claude-code-setup` folders and it is empty. |
+| X8 | All other settings, hooks, and rules of the user stay, also changes after the installation. It never changes `settings.local.json` or `rules/default.rules`. |
+| X9 | It removes a list or an object from a JSON file only if our removal made it empty. The file itself stays. |
+| X10 | If one step fails, the other steps continue. The exit status is then nonzero. A second run completes the work. |
+| X11 | After each step, also after "no" or a failure, no entry of our setup points to a missing script. |
+| X12 | If a file that it does not change can start one of our scripts, for example `settings.local.json`, the scripts stay and the step fails. The message names the file. |
+| X13 | In a project: it never commits, the backups go to the Git folder, and it stops if a path leads out of the project. It keeps the line in `.gitignore`, the import of `AGENTS.md`, and the section "About this project". |
+| X14 | Home folder and project are independent. The result says if the other one is also installed. |
+| X15 | It can remove the versions 1.0, 1.1, and 1.2, and later ones. |
+| X16 | It needs `python3`. If `config.toml` must change, it also needs the `codex` command. |
+
+### What does not come back
+
+- **Codex sandbox:** The installer replaced the old values of `sandbox_mode`, `[sandbox_workspace_write]`, `approval_policy`, and `approvals_reviewer`. The uninstaller does not restore them. `approval_policy`, `approvals_reviewer`, and `features.network_proxy` stay as they are. The summary names them, and tells the user which settings to set again. It also names the writable folders that get lost with the profile. After the removal, Codex uses its default sandbox, and an agent can then change the files of a project that the user trusts.
+- **Old `ask` rules:** If a later version removed the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, they do not come back. After the removal, this setup does not ask before `sudo` and `brew`.
+- **Rules that the user already had:** The uninstaller cannot know if the user had one of the "never read" rules, or the agent teams variable, before the installation. They are thus separate steps, and the summary says this.
+
 ## Releases
 
 The owner makes a release with `make release`, but only for a change that users must know about. The push of the new `VERSION` starts the notices: users who have the update check see the line in their next new session, at most about 3 hours after the push. GitHub can also send the old file for about 5 minutes.
@@ -317,5 +374,7 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | Codex also protects the secrets and shows the update notice, both with hooks. The line can appear with the first message. |
 | 2026-12-15 | In Claude Code, the hook also protects the secrets in shell commands. The `deny` rules stay as the first layer. |
 | 2026-12-16 | A search of a project with a `.env` file must work. The guard refuses a recursive search only in a secret folder. |
+| 2026-12-16 | The uninstaller asks one time after the summary (default "yes"), and then for each step (default "no"). |
+| 2026-12-16 | The uninstaller never uses a backup as an input, because a backup can be out of date. The old Codex sandbox settings thus do not come back. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

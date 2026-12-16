@@ -12,7 +12,7 @@ For one project and its team, go to the Git repository and run:
 curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh -s -- --project
 ```
 
-See [Install into a project](#install-into-a-project).
+See [Install into a project](#install-into-a-project). To remove the setup, see [Uninstall](#uninstall).
 
 # What This Is
 
@@ -93,14 +93,7 @@ The limits:
 - **Antigravity and Grok:** They read only the instructions.
 - **If you also have the installation in your home folder:** You get one question, not two. Update it with the usual command: an older version can ask two times in Pi. The instructions are loaded two times, which costs approximately 1,900 tokens in each session.
 
-To remove the setup from a project:
-
-1. In `.claude/settings.json`, delete the `PreToolUse` entry with `guard.py`, and the `Read(...)` rules in `permissions.deny` that you do not want.
-2. In `.codex/hooks.json`, delete the entry with `guard.py`.
-3. Delete `.claude/hooks/guard.py`, `.codex/hooks/guard.py`, `.codex/rules/claude-code-setup.rules`, `.pi/extensions/inadarei-claude-code-setup.ts`, and `.pi/claude-code-setup/`.
-4. In `AGENTS.md`, delete the block between the two marker comments, with the markers.
-
-Obey this sequence, or revert the commit. An entry without the script blocks the tools.
+To remove the setup from a project, see [Uninstall](#uninstall). You can also revert the commit.
 
 ## The guard hook
 
@@ -115,12 +108,7 @@ Earlier versions used the rules `Bash(sudo *)` and `Bash(brew *)` in `permission
 
 The hook prevents mistakes. It is not a security boundary, and unusual commands can pass ([the limits](docs/requirements.md#limits-of-the-check-of-shell-commands)). It needs `python3` and Claude Code 2.1.295 or later. Without `python3`, the installer does not install it. Open Claude Code sessions can get the hook immediately.
 
-To remove the hook:
-
-1. In `~/.claude/settings.json`, delete the `PreToolUse` entry whose command contains `guard.py`.
-2. Delete `~/.claude/hooks/guard.py`.
-
-Obey this sequence. An entry without the script blocks the tools. After the removal, this setup does not ask before `sudo` and `brew` any more. To get a prompt, add your own `ask` rules.
+To remove the hook, see [Uninstall](#uninstall). After the removal, this setup does not ask before `sudo` and `brew` any more. To get a prompt, add your own `ask` rules.
 
 ## Secrets
 
@@ -149,16 +137,16 @@ The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in
 
 To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Codex and Pi, set it in your shell profile. `pi --offline` and `PI_OFFLINE=1` also turn the check off.
 
-To remove it from Claude Code:
+To remove only the check from Claude Code:
 
 1. In `~/.claude/settings.json`, delete the `SessionStart` entry whose command contains `update_check.py`.
 2. Delete `~/.claude/hooks/update_check.py` and the folder `~/.claude/claude-code-setup`.
 
-If you run the installer again, it installs the script again and asks to add the entry.
+To remove only the check from Codex, delete the `hooks.SessionStart` entry with `update_check.py` from `~/.codex/config.toml`. Then delete `~/.codex/hooks/update_check.py` and the folder `~/.codex/claude-code-setup`.
 
-To remove it from Codex, delete the `hooks.SessionStart` entry with `update_check.py` from `~/.codex/config.toml`. Then delete `~/.codex/hooks/update_check.py` and the folder `~/.codex/claude-code-setup`.
+To remove only the check from Pi, delete `~/.pi/agent/claude-code-setup/update_check.py`. The guard continues to operate.
 
-To remove it from Pi, delete `~/.pi/agent/claude-code-setup/update_check.py`. The guard continues to operate. The installer installs the script again.
+If you run the installer again, it installs the check again.
 
 ## Codex
 
@@ -183,12 +171,7 @@ Three limits:
 - In some prompts, Codex has the option "don't ask again". This option writes a permanent rule to `~/.codex/rules/default.rules`. Do not select it for general commands such as `python3`.
 - If the hook fails or is not trusted, Codex continues without it. But if the file `guard.py` is missing, Codex blocks each tool call. Use branch protection on GitHub for strong protection of `main`.
 
-To remove the Codex part:
-
-1. In `~/.codex/config.toml`, delete the `hooks.PreToolUse` entry with `guard.py`, the `hooks.SessionStart` entry with `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables. To get your old sandbox settings, copy them from the backup `config.toml.backup.<date>`.
-2. Delete `~/.codex/worker.config.toml`, `~/.codex/rules/claude-code-setup.rules`, `~/.codex/hooks/guard.py`, `~/.codex/hooks/update_check.py`, and the folder `~/.codex/claude-code-setup`.
-
-Obey this sequence. The entry without `guard.py` blocks all tools.
+To remove the Codex part, see [Uninstall](#uninstall).
 
 ## Pi
 
@@ -206,13 +189,39 @@ The limits:
 - The guard does not examine the tools of MCP servers and of other extensions, or the commands that you enter with `!`.
 - If `~/.pi/agent/AGENTS.override.md` exists, Pi reads it and ignores our `AGENTS.md`. If you have a `CLAUDE.md` in this folder, Pi ignores it after the installation.
 
-To remove the Pi part:
+To remove the Pi part, see [Uninstall](#uninstall).
 
-1. Delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts`. In an early installation, the name is `claude-code-setup.ts`: delete this file too.
-2. Delete the folder `~/.pi/agent/claude-code-setup`. It contains the guard and the update check.
-3. Delete `~/.pi/agent/AGENTS.md`, or copy your backup `AGENTS.md.backup.<date>` to it.
+## Uninstall
 
-Obey this sequence. The extension without `guard.py` blocks all tools.
+Close your open Claude Code, Codex, and Pi sessions first. Then run this command in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh -s -- --uninstall
+```
+
+For a project, go to its Git repository and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh -s -- --project --uninstall
+```
+
+It shows everything that it will remove and everything that stays, and asks you to confirm. Then it asks again for each step. The default answer for a step is "no". It makes a backup of each file that it changes or renames, and never deletes a backup. In a project, it does not commit: examine the changes and commit them.
+
+Some things do not come back:
+
+- **Codex sandbox:** The uninstaller does not read old backups, because they can be out of date. After the removal, Codex uses its default sandbox: an agent can then change the files of a project that you trust. If you had your own `sandbox_mode` or `[sandbox_workspace_write]`, set them again in `~/.codex/config.toml`. `approval_policy`, `approvals_reviewer`, and `features.network_proxy` stay as they are now.
+- **Your old instructions:** If you had a `CLAUDE.md` or `AGENTS.md` before the installation, find it in the backups adjacent to the file, for example `~/.claude/CLAUDE.md.backup.<date>`. Examine its contents before you use it.
+- **"Never read" rules and agent teams:** If you had some of these settings before the installation, answer "no" for this step, or add them again.
+
+**Without `python3`,** the command cannot change the settings files. Do this manually, in this sequence, because an entry without its script blocks the tools:
+
+1. Claude Code: in `~/.claude/settings.json`, delete the entries with `guard.py` and `update_check.py`, and the rules in `permissions.deny` that you do not want.
+2. Codex: in `~/.codex/config.toml`, delete the entries with `guard.py` and `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables.
+3. Pi: delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` (in an early installation, `claude-code-setup.ts`).
+4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, and `~/.pi/agent`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
+5. Delete the instructions: `~/.claude/CLAUDE.md`, and `AGENTS.md` in `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, and `~/.grok`.
+
+In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, and `.pi/extensions/`, and then delete our scripts. In `AGENTS.md`, delete the block between the two marker comments, with the markers.
 
 ## For maintainers: make a release
 
