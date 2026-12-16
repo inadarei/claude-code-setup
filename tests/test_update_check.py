@@ -3,7 +3,7 @@ import http.server, json, os, subprocess, sys, tempfile, threading, time, unitte
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "update_check.py")
 HOUR = 3600
-LINE = "claude-code-setup %s is available (you have %s). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
+LINE = "inadarei's Claude Code Setup %s is available (you have %s). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

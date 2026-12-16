@@ -793,7 +793,7 @@ run_notty
 printf '3.1\n' >"$H/real/VERSION"
 notice() { OUT=$(env -u AGENT_ROLE -u CLAUDE_CODE_SETUP_NO_UPDATE_CHECK HOME="$H" INSTALLER_REPO_RAW="$URL" "$PYTHON" "$H/.claude/hooks/update_check.py" 2>&1 </dev/null); }
 notice
-check 'before: the line' out_has 'claude-code-setup 3.1 is available (you have 3.0)'
+check 'before: the line' out_has "inadarei's Claude Code Setup 3.1 is available (you have 3.0)"
 run_notty
 check 'installed' status_is 0
 notice

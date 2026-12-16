@@ -89,7 +89,7 @@ The limits:
 When a Claude Code session starts, the user sees one line if a newer version of this setup exists:
 
 ```
-claude-code-setup 3.1 is available (you have 3.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
+inadarei's Claude Code Setup 3.1 is available (you have 3.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 ```
 
 | ID | Requirement |

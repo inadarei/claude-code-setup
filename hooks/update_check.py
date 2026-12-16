@@ -68,7 +68,7 @@ def main():
             cache = {"next": now + DAY, "latest": result[0]}
             save(cache)
     if numbers(cache["latest"]) > numbers(installed):
-        print(json.dumps({"systemMessage": "claude-code-setup %s is available (you have %s). Update: curl -fsSL %s/installer.sh | sh" % (cache["latest"], installed, REPO)}))
+        print(json.dumps({"systemMessage": "inadarei's Claude Code Setup %s is available (you have %s). Update: curl -fsSL %s/installer.sh | sh" % (cache["latest"], installed, REPO)}))
 
 
 if __name__ == "__main__":
