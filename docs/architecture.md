@@ -191,7 +191,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Question:** The extension uses `ctx.ui.confirm`. "Yes" is the selected answer when the question opens, as in Claude Code. If `ctx.hasUI` is false (print mode and JSON mode), it blocks the call. A worker gets a question only for `sudo` and `brew` (ADR-33). A worker that runs with `pi -p` thus cannot run these commands.
 - **Tools:** `bash`, `read`, `edit`, `write`, `grep`, `find`, and `ls` are examined. The calls from a `codemode` script and the MCP tools also reach `tool_call`. The guard permits a tool that it does not know, because the hook in Claude Code also does not examine such tools.
 - **Secrets:** Pi has no `deny` rules, so `guard.py` contains the list `SECRETS`. If the guard cannot read a command that contains the name of a secret file, it refuses the command (ADR-37). The installer needs the same list for Claude Code. A test compares the two lists. The guard compares the path, and the path after all links, without the letter case. It changes a path in the same way as Pi: Pi removes an `@` at the start. The guard refuses a `file://` path.
-- **Tool `grep`:** It also reads hidden files. For a search in a folder, the guard adds a glob that excludes the `.env` files. Pi accepts only one glob. Thus, if the model gives a glob that can match a `.env` file, the guard refuses the call.
+- **Tool `grep`:** It also reads hidden files. For a search in a folder, the guard adds a glob that excludes the `.env` files. Pi accepts only one glob. Thus, if the model gives a glob, the guard adds nothing and examines the glob (ADR-38).
 - **Location:** `guard.py` is in `claude-code-setup/` in the agent folder. Pi shows a warning if there is a folder `hooks/`.
 - **Agent folder:** `~/.pi/agent`, or `$PI_CODING_AGENT_DIR`. The extension uses the same folder to find `guard.py`. The option `--agent-dir` sets this variable. The extension does not use its own location, because that is incorrect if the file is a symbolic link.
 - **`pi` as an agent:** The guard asks a lead of each tool before it starts `pi`, and refuses it for a worker. Help, the version, the list of models, and the commands for packages and MCP servers start no agent. `pi auth` can print a credential, so it has no exception. In Codex, our command rule asks for each `pi` command, as for `codex` and `claude`.
@@ -217,7 +217,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Limits:**
   - Text that the agent types into an open shell (`write_stdin`) does not reach the hook.
   - `codex exec` does not show a message if a hook is not trusted. It continues without the hook.
-  - A script, or a command such as `grep -r`, can still read the files.
+  - A script can still read the files, and a search of a project can show lines of a `.env` file (ADR-38).
 - **Tests:** `make test` starts the real Codex, if it is installed, from `tests/test_codex.py`. The owner permitted this with these limits: a temporary `HOME` and `CODEX_HOME`, a false model on 127.0.0.1, no login, and a dead proxy for all other network access. The tests use `--no-daemon`, so that no Codex server continues after them.
 
 ### ADR-36: `--project` installs the setup into one Git repository
@@ -258,6 +258,16 @@ Numbers that are missing here are in "Replaced decisions".
 - **Harmless commands:** `--help` and `--version` count only as the only argument. On macOS, `rm file --help` can delete `file`. `git clean` with `-n`, and `git apply` with `--check`, `--stat`, `--numstat`, or `--summary`, change nothing. With `--apply`, `git apply` changes files in each case, so the guard refuses it.
 - **Secrets in Claude Code:** The guard uses the same check of shell commands as in Codex and Pi, for the lead and the workers. It is a second layer behind the `deny` rules (ADR-30). The effect: if the user deletes one `deny` rule, the file tools can read the file, but the guard still refuses shell commands such as `cat`.
 - **Not readable:** If the guard cannot read a command that contains the name of a secret file, it refuses the command, in each tool and for each role.
+
+### ADR-38: A recursive search is refused only in a secret folder
+
+- **Date:** 2026-12-16
+- **Context:** The guard refused some searches of a project because the project contained a `.env` file. Many projects have this file, so such refusals make the guard unusable.
+- **Decision:** A recursive search is refused only if it starts in a secret folder such as `~/.ssh`, or inside it. A `.env` file is protected if a command names it, or has a glob for it, and by the `deny` rules of the host.
+- **Home folder:** A search of `~` does not start in a secret folder, so it is permitted. The earlier check in Pi for folders that contain a secret folder is removed.
+- **Search without a path:** `rg KEY` and `grep -r KEY` search the current folder, so the guard examines this folder. `rg` after a pipe reads the pipe and not the folder. `split` thus marks each command that gets its input from a pipe.
+- **Glob in a search:** `aims_at_secret` examines the glob of the Pi tool, `-g`, `--glob`, and `--iglob` of `rg`, and `--include` of `grep`. A glob with `!` at the start only removes files, and `*`, `**`, and `**/*` are usual searches: all are permitted. A different glob that can match `.env`, `.env.local`, or `.env.production` is refused, for example `.e*` and `*.{env,ts}`. The letter case has no effect.
+- **Limits:** A permitted search can show lines of a secret file. The guard does not examine a glob for a secret folder (`rg -g '.ssh/**' KEY ~`) or other search commands, such as `git grep`.
 
 ## Replaced decisions
 

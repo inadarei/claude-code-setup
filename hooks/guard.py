@@ -34,7 +34,10 @@ SECRET_NAMES = [s[5:] for s in SECRETS if s.startswith("//**/")]
 SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in SECRETS if s.startswith("~/")]
 SECRET_REFUSED = "deny", "An agent cannot read or change this secret file. Ask the owner"
 READERS = {"<", "cat", "head", "tail", "less", "more", "bat", "tac", "nl", "od", "xxd", "hexdump", "strings", "base64", "cut", "sort", "uniq", "paste", "diff", "cmp", "dd"}
-PATTERN_READERS = {"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq", "perl"}  # the first argument is not a file
+PATTERN_READERS = {"sed", "awk", "jq", "perl"}  # the first argument is not a file
+SEARCHES = {"grep", "egrep", "fgrep", "rg"}
+SEARCH_VALUES = {"--" + n for n in ("glob iglob include exclude exclude-dir exclude-from regexp file type type-not max-count after-context before-context context max-depth replace "
+                                    "threads encoding color colors sort sortr engine max-filesize max-columns ignore-file").split()}
 COPIERS = {"cp", "mv", "ln", "scp", "rsync", "install"}  # the last argument is not read
 SPECIAL = "();<>|&\n$`'\"\\# "
 MASK = {ord(c): 0xE000 + ord(c) for c in SPECIAL}  # quoted characters have no function in the shell
@@ -145,6 +148,7 @@ def split(command):
 
     def separate(op):
         """End the current command at the operator."""
+        start = len(result)
         for w in current:
             if w in GROUPS:
                 groups.append([GROUPS[w], len(result), len(result), False])
@@ -153,6 +157,9 @@ def split(command):
             elif w not in {"then", "do", "else", "elif", "!", "time"}:
                 break
         finish(current)
+        if any(g[3] for g in groups):
+            for _, _, extra in result[start:]:
+                extra.append("|")  # its input is a pipe
         if op == ")" and groups[-1][0] != ")":
             return  # the pattern of a case
         group = groups[-1]  # [its end, start of the list, start of this part of the pipe, is it in a pipe]
@@ -469,10 +476,37 @@ def is_secret(path, cwd):
     return False
 
 
+def aims_at_secret(pattern):
+    """True if a glob of a search selects .env files. A glob for all files, or one that only removes files, does not."""
+    lasts = [p.split("/")[-1].lower() for p in braces(pattern)]
+    return pattern[:1] != "!" and any(p.strip("*") and fnmatch.fnmatch(n, p) for p in lasts for n in SECRET_NAMES)
+
+
+def search_paths(name, args, piped):
+    """Return the files and folders that a search reads, or None if one of its globs selects secret files."""
+    given, paths = options(args, "ABCEMTdefgjmrt" if name == "rg" else "ABCDdefm", SEARCH_VALUES)
+    def values(*names):
+        return [v for n in names for v in given.get(n, [])]
+
+    if "--files" in given:  # it shows only names
+        return []
+    if any(aims_at_secret(g) for g in values("--glob", "--iglob", "--include") + (values("-g") if name == "rg" else [])):
+        return None
+    files = values("-f", "--file")
+    if not files + values("-e", "--regexp"):
+        paths = paths[1:]
+    recursive = not piped if name == "rg" else {"-r", "-R", "--recursive", "--dereference-recursive"} & set(given) or "recurse" in values("-d", "--directories")
+    return files + (paths or ["."] * bool(recursive))
+
+
 def reads_secret(command, cwd):
-    for name, args, _, cwd in steps(command, cwd):
+    for name, args, extra, cwd in steps(command, cwd):
         paths = [a.split("=")[-1] for a in args if a[:1] != HEREDOC]
-        if name in PATTERN_READERS:
+        if name in SEARCHES:
+            paths = search_paths(name, args, "|" in extra or any(a[:1] == HEREDOC for a in args))
+            if paths is None:
+                return True
+        elif name in PATTERN_READERS:
             paths = plain(args)[1:]
         elif name in COPIERS:
             paths = plain(args)[:-1]
@@ -509,12 +543,9 @@ def decide_pi(event):
     if tool in {"edit", "write"}:
         return decide({"tool_name": "Edit", "tool_input": {"file_path": path}, "cwd": cwd})
     if tool == "grep" and os.path.isdir(path):  # it also reads hidden files
-        if any(os.path.exists(s) and f.startswith(os.path.join(p, "")) for s in SECRET_PATHS for f in (s, os.path.realpath(s)) for p in (path, os.path.realpath(path))):
-            return "deny", "This folder contains secret files. Search in a smaller folder"
-        given, ours = data.get("glob"), "!{%s}" % ",".join(SECRET_NAMES)
-        if given in (None, "", ours):  # ours: a second copy of the guard already added it (ADR-36)
-            return "allow", "", {"glob": ours}
-        if given.startswith("!") or any(fnmatch.fnmatch(n, p.split("/")[-1]) for n in SECRET_NAMES for p in braces(given)):
+        if not data.get("glob"):
+            return "allow", "", {"glob": "!{%s}" % ",".join(SECRET_NAMES)}
+        if aims_at_secret(data["glob"]):
             return "deny", "This glob can match a .env file. Use a smaller glob, or no glob"
 
 

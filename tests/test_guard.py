@@ -233,6 +233,26 @@ class Guard(unittest.TestCase):
             self.shell(None, ["cat .env.example", "ls -la .env", "grep .env README.md", "rg '\\.env' src", "git commit -m 'Read .env'", "ssh -i ~/.ssh/id host", "(cd ~/.ssh); cat id"], **extra)
         self.shell(None, ["cat .env.example 'not closed"], "worker")
 
+    def test_searches(self):
+        os.makedirs(HOME + "/.ssh/sub", exist_ok=True)
+        with open(REPO + "/.env", "w") as f:
+            f.write("KEY=false\n")
+        self.addCleanup(os.unlink, REPO + "/.env")
+        free = ["rg KEY", "rg KEY .", "rg --hidden KEY .", "rg -uuu KEY", "grep -rn KEY .", "grep -rn KEY", "grep -r KEY *", "grep -r KEY src", "grep -r --include='*.py' KEY .", "grep -rn --include='*' KEY .", "rg -g '!.env' KEY", "rg KEY -g '**/*'", "rg -g '*.{ts,tsx}' KEY",
+                "grep -r --exclude=.env KEY .", "grep -r KEY . --exclude .env", "rg '\\.env' .", "rg .env", "rg -e .env .", "rg --sort path .env", "rg KEY ~/code", "grep -r KEY ~", "cd ~ && rg KEY", "rg -g .env.example KEY", "rg --files -g .env", "cat src/a.py | rg KEY",
+                "cd ~/.ssh; ls | rg KEY", "cd ~/.ssh; ls | grep KEY", "cd ~/.ssh; ls | (rg KEY)", "cd ~/.ssh; ls | while read f; do echo $f | rg KEY; done", "(cd ~/.ssh); rg KEY", "cd ~/.ssh; rg KEY <<'E'\nKEY\nE"]
+        stop = ["cat .env", "cat .e*", "grep KEY .env", "rg KEY .env", "rg -e KEY .env", "rg -A 3 KEY .env", "grep -f .env a", "grep -r KEY ~/.ssh", "rg KEY ~/.ssh/sub", "cd ~/.ssh && rg KEY", "cd ~/.ssh/sub && rg -e KEY", "cd ~/.ssh && grep -r KEY", "cd ~/.ssh && grep -d recurse KEY", "cd ~/.ssh && ls | head && rg KEY", "ls | wc; cd ~/.ssh; rg KEY",
+                "rg -g '.env' KEY", "rg -g.env KEY", "rg --glob='.e*' KEY", "rg KEY --glob '**/.env*'", "rg --iglob .ENV KEY", "rg -g '*.{env,ts}' KEY", "rg -g '*.py' -g '*.env' KEY", "grep -r --include='.e*' KEY .", "grep -r --include .env.local KEY ."]
+        for role in (None, "worker"):
+            for tool, args, none in (("Bash", [], None), ("Bash", ["codex"], None), ("bash", ["pi"], "allow")):
+                for want, commands in ((none, free), ("deny", stop)):
+                    for c in commands:
+                        with self.subTest(c, role=role, args=args):
+                            self.assertEqual(run(tool, {"command": c}, role, args), want)
+                for c in ("rg KEY", "grep -r KEY"):
+                    with self.subTest(c + " in ~/.ssh/sub", role=role, args=args):
+                        self.assertEqual(run(tool, {"command": c}, role, args, cwd=HOME + "/.ssh/sub"), "deny")
+
     def test_lead_harmless_forms(self):
         self.shell(None, ["rm --help", "cp --version", "mkdir --help 2>&1 | head", "git rm --help", "git stash --help", "git clean -n", "git clean -nd", "git clean -fdn", "git clean --dry-run", "git apply --check a.patch", "git apply --stat a.patch", "git apply --numstat a.patch", "git apply --summary -p1 a.patch"])
         self.shell("deny", ["rm src/a.py --help", "rm --help src/a.py", "cp a src/a.py --version", "echo x > --help", "git rm src/a.py --help", "git clean -fd", "git clean -fd -en", "git clean -f -- -n", "git apply a.patch", "git apply --stat --apply a.patch", "git apply -- --check", "git merge --abort", "git rebase --abort"])

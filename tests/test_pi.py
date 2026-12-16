@@ -119,9 +119,11 @@ class Guard(unittest.TestCase):
             answer = guard("grep", data)
             self.assertEqual((answer["permissionDecision"], answer["updatedInput"]), ("allow", {"glob": "!{.env,.env.local,.env.production}"}))
         glob = lambda *globs: [{"pattern": "x", "glob": g} for g in globs]
-        self.check("deny", "grep", glob(".env", "*.env", "*", "**/.env*", "*.{env,ts}", "!*.ts", "{a,.env.local}", "**"))
-        self.check("allow", "grep", glob("*.ts", "*.{ts,tsx}", "src/**/*.py", ".env.example"))
-        self.check("deny", "grep", ["~", "/", HOME])
+        self.check("deny", "grep", glob(".env", "*.env", "**/.env*", ".e*", ".ENV", "*.{env,ts}", "{a,.env.local}"))
+        self.check("allow", "grep", glob("*.ts", "*.{ts,tsx}", "src/**/*.py", ".env.example", "*", "**", "**/*", "!dist", "!*.ts"))
+        self.check("allow", "grep", ["~", "/", HOME, "."])
+        self.check("deny", "grep", ["~/.ssh", "keys"])
+        self.check("deny", "grep", ["."], cwd=HOME + "/.ssh")
         self.assertNotIn("updatedInput", guard("grep", {"pattern": "x", "path": "src/a.py"}))
 
     def test_other_tools(self):

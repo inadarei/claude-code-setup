@@ -132,6 +132,7 @@ In Claude Code, Codex, and Pi, the lead and the workers cannot read these files 
 The limits:
 
 - The rules prevent accidents. They are not a security boundary. A script, or an unusual shell command, can still read the files.
+- A search of a project, such as `rg KEY .`, works also if the project contains a `.env` file. The result can contain lines of this file. A search in a secret folder such as `~/.ssh` is refused.
 - Your app can still read `.env`. Tools such as `git`, `ssh`, and `gh` can still use their own files.
 - An agent also cannot change these files with its Edit and Write tools. Make your `.env` file yourself.
 - A `deny` rule always wins. If you have the same rule in `allow` or `ask`, it has no effect.

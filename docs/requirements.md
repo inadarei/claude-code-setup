@@ -96,9 +96,16 @@ In Claude Code, Codex, and Pi, the lead and the workers cannot read these files.
 
 `.env.example` stays readable.
 
+Searches:
+
+- A recursive search (`rg`, `grep -r`, or the tool `grep` of Pi) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it.
+- A search of a project is permitted, also if the project contains a `.env` file.
+- A search is refused if it names a `.env` file, or has a glob for such files, for example `rg -g '.env*'`. A glob for all files (`*`, `**/*`) and a glob that only excludes files (`!dist`) are permitted.
+
 The limits:
 
-- The rules apply to the file tools, and to usual shell commands, such as `cat`. A script, or a command such as `grep -r`, can still read the files.
+- The rules apply to the file tools, and to usual shell commands, such as `cat`. A script can still read the files.
+- A permitted search can show lines of a secret file: `grep -r KEY .` shows lines of `.env`, and `grep -r KEY ~` shows lines of files in `~/.ssh`. In Pi, the tool `grep` excludes the `.env` files only if the model gives no glob.
 - The rules also block the tools that edit and write files. The owner must make a `.env` file.
 - Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
 - In Codex, the protection operates only after the owner trusts the hook. `codex exec` gives no message if the hook is not trusted. Text that an agent types into an open shell is not examined.
@@ -308,5 +315,6 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | Pi gets the same instructions and the same limits as Claude Code. The rules stay in one place, `guard.py`. |
 | 2026-12-15 | Codex also protects the secrets and shows the update notice, both with hooks. The line can appear with the first message. |
 | 2026-12-15 | In Claude Code, the hook also protects the secrets in shell commands. The `deny` rules stay as the first layer. |
+| 2026-12-16 | A search of a project with a `.env` file must work. The guard refuses a recursive search only in a secret folder. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |
