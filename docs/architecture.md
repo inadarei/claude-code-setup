@@ -46,6 +46,7 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Context:** With `curl | sh`, the standard input contains the script.
 - **Decision:** Read answers from `/dev/tty`. If it is not available, skip each file that needs a question.
+- **Correct answers (2026-12-16):** One function, `confirm`, asks all questions. Only Enter is the default answer. It asks again until the answer is correct. If it cannot read a line, the answer is "no", so there is no endless loop.
 
 ### ADR-5: The Antigravity destination is `~/.gemini/config/AGENTS.md`
 
@@ -105,7 +106,8 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version): replace with no question and no backup. Changes by the user are lost.
-- **Files of the user** (`CLAUDE.md`, `AGENTS.md`, and `worker.config.toml`): ask, make a backup, and replace.
+- **Codex settings of a worker** (`worker.config.toml`): ask, make a backup, and replace.
+- **Instructions** (`CLAUDE.md` and `AGENTS.md`): change only our block (ADR-40).
 - **Settings** (`settings.json` and `config.toml`): show a summary, ask, make a backup, and merge.
 - **Safe write:** For our files and the settings, write a temporary file in the same folder, then rename it. The file is thus never partly written. A hook script that is not valid Python is a failed download.
 
@@ -281,18 +283,39 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-16
 - **Context:** The manual removal had many steps. A mistake in the sequence blocks all tools, because an entry without its script blocks each tool call.
-- **Decision:** `installer.sh --uninstall` shows a summary of everything, asks one time, and then asks for each step. It is in `installer.sh`, because it uses the same code for settings, backups, links, and questions. It downloads nothing.
+- **Decision:** `installer.sh --uninstall` shows a summary of everything, asks one time, and then asks for each step. It is in `installer.sh`, because it uses the same code for settings, backups, links, and questions. It downloads nothing, with one exception in ADR-40.
 - **One function for the summary and the work:** Each step is a shell function that finds its files and its changes. The summary and the work call the same functions. Thus the summary agrees with the work.
 - **Dependent parts are one step:** The settings change is first and the scripts are second. In Pi, the extension is first. If one part of a step fails, the remaining parts of this step stay. A second run completes the step.
 - **No backup is an input:** The owner decided this. A backup can be out of date, so the uninstaller never reads, compares, or restores one. It works only from the current files, and makes new backups. The consequence: the old sandbox settings of Codex do not come back. The summary names the settings that the user must set again.
-- **Our files:** The uninstaller examines the first lines of a file. All versions since 1.0 have the same text there. A file with other text stays.
+- **Our files:** The uninstaller examines the first lines of a file. All versions since 1.0 have the same text there. A file with other text stays. For instructions, see ADR-40.
 - **Our entries:** An entry is ours if its command starts the script that the step deletes. The comparison uses the full path, after it replaces `$HOME`, `${CLAUDE_PROJECT_DIR}`, and the Git command in our entries. If a different command possibly starts the script in a way that the uninstaller cannot read, the step fails and changes nothing. The same applies if `settings.local.json`, the `hooks.json` of Codex, or the `config.toml` of a project names the script, because the uninstaller does not change these files.
 - **"Ask first" rules of version 1.0:** They are a separate step, and only if the installed `guard.py` is from version 1.0. With a later `guard.py`, such rules in the settings belong to the user.
 - **Codex:** The program removes complete TOML statements and keeps all other text, as the installer does (ADR-25). Codex must accept the new file before it is written. `approval_policy`, `approvals_reviewer`, and `features.network_proxy` stay, because the uninstaller cannot know if the user had them before.
 - **Codex, trust records:** Codex writes the trust of each hook into `config.toml` (`[hooks.state]`). These records belong to Codex, so they stay. If the user installs the same entry again at the same position, Codex can accept it without a question.
 - **Codex, default sandbox:** Without our profile, Codex 0.177.3 uses `workspace-write` in a project for which the user made a trust decision (trusted or untrusted): the agent can write in the project and the temporary folders. Without such a decision, it uses `read-only`. A test with the real Codex and a false model shows this. The lead can thus change code after the removal, and the summary says it.
-- **Renamed files:** The uninstaller copies the file to a new backup, compares the two, and then deletes the file. For a symbolic link, it deletes only the link.
+- **Renamed files and deleted instructions:** The uninstaller copies the file to a new backup, compares the two, and then deletes the file. For a symbolic link, it deletes only the link.
 - **Alternative:** A restore of the newest backup is simple, but it loses all later changes of the user.
+
+### ADR-40: Only our own text in an instructions file changes
+
+- **Date:** 2026-12-16
+- **Context:** The owner added text to `~/.claude/CLAUDE.md`. The uninstaller renamed the full file, so that text also stopped operating. An update replaced the full file. The question did not make this clear.
+- **Decision:** In the five instructions files of the home folder, our text is in one block between the two marker comments of ADR-36. The same Python functions change the block in a project and in the home folder. This replaces the parts of ADR-28 and ADR-39 about instructions.
+- **The original comes back:** The installer adds only empty lines between the text of the user and our block. If the original has no newline at the end, the block also has none. The uninstaller thus knows what to remove, and the file is equal to the original.
+- **Files without markers:** All files from version 1.3 and earlier have no markers, and all later ones have them. The list of old texts is thus complete and does not grow:
+  - `prototype-1` installed its `.claude/CLAUDE.md`. Its `AGENTS.md` was never in a home folder.
+  - `prototype-2` and `v1.0` installed `AGENTS.md`.
+  - `v1.1`, `v1.2`, and `v1.3` have the same `AGENTS.md`, so the program downloads only the one of `v1.3`.
+- **Detection:** The shell searches the file for one of two sentences that are in all old texts. Only then does it download the old texts, one time for all files. A file without markers and without these sentences has no text of ours.
+- **Comparison:** The Python module `difflib` compares the lines with each old text. The text with the most equal lines is the closest one. Only equal lines are ours.
+  - A group of equal lines is ours only if one of its lines is there one time in the old text. If not, an empty line or a code fence of the user could look like ours.
+  - All code fences are similar. If the text of the user contains a fence and is adjacent to a fence of ours, it is not clear which fence is ours. The same applies if only one half of a code block remains. The file then does not change.
+- **Limit of two thirds:** We compared each text in the Git history with the four old texts. Since `v1.0`, each text is equal to a tag. From the first `AGENTS.md` (2026-12-11) to `v1.0`, 75% or more of the closest text is in the file, and at most 5 lines of ours stay. Earlier texts of `CLAUDE.md` with 41% or less are refused. A line that stays by mistake is safe. A line of the user that goes is not.
+- **Address of the old texts:** The program replaces the last part of the download address with the tag: `.../claude-code-setup/main` becomes `.../claude-code-setup/v1.3`. Thus `INSTALLER_REPO_RAW` also operates for a branch, and the tests put the old texts in folders adjacent to their source. If the name of the branch contains `/`, the download fails and the file does not change.
+- **The block is at the end:** After an update of a file without markers, the text of the user is before our block, also if it was in the middle of our text.
+- **Exception to ADR-39:** This download is the only one of the uninstaller. No backup is an input here also.
+- **Without `python3`:** The shell makes a new file with the block. It does not change a file that exists.
+- **Alternatives:** Put the old texts into the repository: simple, but the files stay there always, and they are already in the tags. Rename the full file with a better message: the text of the user still stops operating.
 
 ## Replaced decisions
 
@@ -303,6 +326,7 @@ Do not use these solutions again without a new reason. The full text is in the G
 | ADR-1 | Move the installer to the root of the repository | Done. No open decision. |
 | ADR-2, ADR-26 | Put the settings in `~/.claude/settings.local.json` | Claude Code does not read it in project folders. See ADR-27. |
 | ADR-4 | Replace files and never merge | Settings files are now merged. See ADR-28. |
+| ADR-28, ADR-39 (only the instructions) | Replace the full `CLAUDE.md` or `AGENTS.md`, and rename it at the removal | The text of the user also went. See ADR-40. |
 | ADR-9 to ADR-13, ADR-16 to ADR-20 | A `delegate` command, a policy script, sandboxes, and plugins | Too large. ADR-22 replaces this design. The branch `v3` contains it, but only on the computer of the owner. |
 | ADR-14 | Remove all global `ask` rules | The rules for `rm` and `git push` are removed. ADR-33 also replaces the rules for `sudo` and `brew`. |
 | ADR-15, ADR-23, ADR-24 | Put the settings and the hook in `settings.json` | Correct, and now part of ADR-27. |

@@ -164,27 +164,28 @@ The installer writes only for a tool whose configuration folder exists.
 
 | Tool | Destination | What the installer does |
 |---|---|---|
-| Claude Code | `~/.claude/CLAUDE.md` | Asks, then replaces |
+| Claude Code | `~/.claude/CLAUDE.md` | Asks, then changes only our block |
 | Claude Code | `~/.claude/hooks/guard.py` | Replaces |
 | Claude Code | `~/.claude/hooks/update_check.py` | Replaces |
 | Claude Code | `~/.claude/claude-code-setup/version` | Replaces |
 | Claude Code | `~/.claude/settings.json` | Asks, then adds only our entries |
-| Codex | `~/.codex/AGENTS.md` | Asks, then replaces |
+| Codex | `~/.codex/AGENTS.md` | Asks, then changes only our block |
 | Codex | `~/.codex/worker.config.toml` | Asks, then replaces |
 | Codex | `~/.codex/hooks/guard.py` | Replaces |
 | Codex | `~/.codex/hooks/update_check.py` | Replaces |
 | Codex | `~/.codex/claude-code-setup/version` | Replaces |
 | Codex | `~/.codex/rules/claude-code-setup.rules` | Replaces |
 | Codex | `~/.codex/config.toml` | Asks, then changes only the necessary settings |
-| Pi | `~/.pi/agent/AGENTS.md` | Asks, then replaces |
+| Pi | `~/.pi/agent/AGENTS.md` | Asks, then changes only our block |
 | Pi | `~/.pi/agent/claude-code-setup/guard.py` | Replaces |
 | Pi | `~/.pi/agent/claude-code-setup/update_check.py` | Replaces |
 | Pi | `~/.pi/agent/claude-code-setup/version` | Replaces |
 | Pi | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` | Replaces |
-| Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then replaces |
-| Grok | `~/.grok/AGENTS.md` | Asks, then replaces |
+| Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then changes only our block |
+| Grok | `~/.grok/AGENTS.md` | Asks, then changes only our block |
 
 - **Asks:** The default answer is "no". After "yes", the installer makes a backup first. It asks only if the file exists and is different.
+- **Changes only our block:** See "Instructions in the home folder".
 - **Replaces:** These files contain only our code or data. There is no question and no backup.
 - If `$CODEX_HOME` is set, it replaces `~/.codex`. If `$PI_CODING_AGENT_DIR` is set, it replaces `~/.pi/agent`.
 
@@ -192,13 +193,31 @@ The entries for `~/.claude/settings.json` are: the guard hook, the update check 
 
 The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, because the guard hook now does this function (ADR-33). It does this only if the new `guard.py` is installed and the hook has its entry.
 
+### Instructions in the home folder
+
+The user can have their own text in the same file. Our text is thus in one block between two marker comments, as in a project. The installer and the uninstaller change or remove only our text.
+
+| The file | Installation or update | Uninstallation |
+|---|---|---|
+| Does not exist | Makes it with only our block. No question. | Nothing to do |
+| Has our two markers | Changes only the block | Removes only the block, with the markers |
+| Has no text of ours | Keeps all of it, and adds our block at the end | Stays, and the summary names it as kept |
+| Has our text without markers (version 1.3 and earlier) | Removes our lines, keeps all lines of the user in their sequence, and adds our new block at the end | Removes only our lines |
+| Has damaged markers | Changes nothing and reports it | Changes nothing and reports it |
+
+For a file without markers, the program downloads our old texts and compares the file with the closest one:
+
+- A line is ours only if it is equal to a line of that version. Spaces at the end of a line have no effect. If the user changed one of our lines, the changed line stays.
+- If less than two thirds of the old text is in the file, if a code block of the user is adjacent to one of ours, or if a download fails, nothing in this file changes. The message gives the manual solution: delete our old lines, and run the command again. The other files continue.
+- Some empty lines at the positions of our text can change.
+
 ### Requirements
 
 | ID | Requirement |
 |---|---|
 | I1 | The user can start the installer with `curl -fsSL <url> \| sh`. |
 | I2 | The installer keeps all other settings and hooks of the user. In Claude Code, it removes only the two `ask` rules above. In Codex, it replaces old sandbox and approval settings, and it names each one before the question. |
-| I3 | Before the question about a settings file, the installer shows a short list of the changes in plain words, not a diff. |
+| I3 | Before the question about a settings file or an instructions file, the installer shows a short list of the changes in plain words, not a diff. If it removes old lines of ours, it also shows which lines of the user stay. |
 | I4 | If the installer cannot ask, it skips an existing file that needs a question. |
 | I5 | A failed or damaged download does not change an installed file. If the download of the installer itself stops before the end, the installer does nothing. |
 | I6 | If the installer cannot make a backup, it does not change the file. A backup never replaces an earlier backup. |
@@ -211,6 +230,8 @@ The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `per
 | I13 | The user can remove the setup with `--uninstall`. See "Uninstallation". |
 | I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, and Pi. |
 | I15 | The first name of the Pi extension was `claude-code-setup.ts`. The installer removes this old file only if it is ours and the new file is installed correctly. If the old file is a symbolic link, the installer removes only the link. It names the removed file at the end. |
+| I16 | Without `python3`, the installer can make a new instructions file, but it does not change one that exists. It says this. |
+| I17 | A question accepts only `y`, `Y`, `n`, and `N`. Only Enter is the default, which is the capital letter in the prompt: `[N/y]` or `[Y/n]`. After all other input, also `yes` and `no`, the program prints "Please answer y or n." and asks the short question again. Before a correct answer, nothing changes. The end of the input is "no". This applies to the installation, the uninstallation, and `make release`. |
 
 The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
 
@@ -272,11 +293,11 @@ The installer asks only if the file exists.
 
 ## Uninstallation
 
-`installer.sh --uninstall` removes the setup from the home folder. `installer.sh --project --uninstall` removes it from the Git repository of the current folder. The sequence of the two options has no effect. The uninstaller is in `installer.sh` and downloads no other file.
+`installer.sh --uninstall` removes the setup from the home folder. `installer.sh --project --uninstall` removes it from the Git repository of the current folder. The sequence of the two options has no effect. The uninstaller is in `installer.sh`. It downloads other files only if an instructions file has our text without markers (see "Instructions in the home folder").
 
 The user sees this sequence:
 
-1. **Summary:** For each step, the files that will be deleted, the files that will be renamed to a backup, and a short list of what is removed from a settings file. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and then each tool call is blocked.
+1. **Summary:** For each step, the files that will be deleted, the file that will be renamed to a backup, and a short list of what is removed from a file. For an instructions file, it gives the number of our lines and of the lines of the user, and shows the first 10 lines of the user. Empty lines are not in these numbers. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and then each tool call is blocked.
 2. **First question:** `Please confirm (you will be able to approve/deny individual steps) [Y/n]`. The default is "yes". "Yes" removes nothing, it only starts the steps. "No" ends the program.
 3. **Steps:** One question for each step. The default is "no".
 4. **Result:** The removed, kept, and failed items, with the backups, and the next steps.
@@ -291,9 +312,9 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | Home | Claude Code: "never read" rules | Exactly our `Read(...)` rules in `permissions.deny` |
 | Home | Claude Code: "ask first" rules | The rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask`, only if the installed `guard.py` is from version 1.0. That version added them. |
 | Home | Claude Code: agent teams | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, only if its value is "1" |
-| Home | Codex: lead profile, guard, update check, rules, and worker settings | In `config.toml`: our hook entries, `default_permissions = "lead"`, and the profile `lead`. Then `hooks/guard.py`, `hooks/update_check.py`, `rules/claude-code-setup.rules`, the files in `claude-code-setup/`. `worker.config.toml` is renamed to a backup. |
+| Home | Codex: lead profile, guard, update check, rules, and worker settings | In `config.toml`: our hook entries, `default_permissions = "lead"`, and the profile `lead`. Then `hooks/guard.py`, `hooks/update_check.py`, `rules/claude-code-setup.rules`, the files in `claude-code-setup/`. `worker.config.toml` is renamed to a backup, with all changes of the user in it. |
 | Home | Pi: guard and update check | The extension, also with its old name. Then the files in `claude-code-setup/`. |
-| Home | Instructions, one step for each tool | `CLAUDE.md` or `AGENTS.md` is renamed to a backup |
+| Home | Instructions, one step for each tool | Only our text in `CLAUDE.md` or `AGENTS.md`. If nothing of the user is in the file, the file is deleted. |
 | Project | Claude Code: guard | Our hook entry in `.claude/settings.json`. Then `.claude/hooks/guard.py`. |
 | Project | Claude Code: "never read" rules | As above, in `.claude/settings.json` |
 | Project | Codex: guard and rules | Our entry in `.codex/hooks.json`. Then `.codex/hooks/guard.py` and `.codex/rules/claude-code-setup.rules`. |
@@ -307,9 +328,9 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | X1 | Without a terminal, the uninstaller prints the summary, changes nothing, and exits with a nonzero status. No option skips the questions. |
 | X2 | If nothing of the setup is installed, the uninstaller says this and exits with status 0. |
 | X3 | The uninstaller never uses a backup as an input. A backup can be out of date. It works only from the current files. |
-| X4 | Before it changes or renames a file, it makes a backup. Without a backup, it does not change the file. It never deletes or replaces a backup. |
+| X4 | Before it changes or renames a file, or deletes an instructions file, it makes a backup. Without a backup, it does not change the file. It never deletes or replaces a backup. |
 | X5 | It deletes only files that are ours, and examines their contents for this. A different file with the same name stays, with its entry, and the summary names it. |
-| X6 | For a symbolic link, it removes only the link. If it changes a settings file, it writes to the target and keeps the link. |
+| X6 | If it deletes or renames a symbolic link, only the link goes, and the target stays. If it changes a file, it writes to the target and keeps the link. |
 | X7 | It deletes a folder only if it is one of our `claude-code-setup` folders and it is empty. |
 | X8 | All other settings, hooks, and rules of the user stay, also changes after the installation. It never changes `settings.local.json` or `rules/default.rules`. |
 | X9 | It removes a list or an object from a JSON file only if our removal made it empty. The file itself stays. |
@@ -318,13 +339,15 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | X12 | If a file that it does not change can start one of our scripts, for example `settings.local.json`, the scripts stay and the step fails. The message names the file. |
 | X13 | In a project: it never commits, the backups go to the Git folder, and it stops if a path leads out of the project. It keeps the line in `.gitignore`, the import of `AGENTS.md`, and the section "About this project". |
 | X14 | Home folder and project are independent. The result says if the other one is also installed. |
-| X15 | It can remove the versions 1.0, 1.1, and 1.2, and later ones. |
-| X16 | It needs `python3`. If `config.toml` must change, it also needs the `codex` command. |
+| X15 | It can remove the versions 1.0, 1.1, 1.2, and 1.3, and later ones. |
+| X16 | It needs `python3`. If `config.toml` must change, it also needs the `codex` command. If an instructions file has our text without markers, it also needs the network. |
+| X17 | It never removes text of the user from an instructions file. After an installation and an uninstallation, a file of the user is equal to the original. |
 
 ### What does not come back
 
 - **Codex sandbox:** The installer replaced the old values of `sandbox_mode`, `[sandbox_workspace_write]`, `approval_policy`, and `approvals_reviewer`. The uninstaller does not restore them. `approval_policy`, `approvals_reviewer`, and `features.network_proxy` stay as they are. The summary names them, and tells the user which settings to set again. It also names the writable folders that get lost with the profile. After the removal, Codex uses its default sandbox, and an agent can then change the files of a project that the user trusts.
 - **Old `ask` rules:** If a later version removed the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, they do not come back. After the removal, this setup does not ask before `sudo` and `brew`.
+- **Instructions that an earlier version replaced:** Version 1.3 and earlier replaced the full instructions file after a question. That old text is only in the backup of that day. The uninstaller does not use it.
 - **Rules that the user already had:** The uninstaller cannot know if the user had one of the "never read" rules, or the agent teams variable, before the installation. They are thus separate steps, and the summary says this.
 
 ## Releases
@@ -376,5 +399,8 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | A search of a project with a `.env` file must work. The guard refuses a recursive search only in a secret folder. |
 | 2026-12-16 | The uninstaller asks one time after the summary (default "yes"), and then for each step (default "no"). |
 | 2026-12-16 | The uninstaller never uses a backup as an input, because a backup can be out of date. The old Codex sandbox settings thus do not come back. |
+| 2026-12-16 | In the instructions files of the home folder, the installer and the uninstaller change only our own text. The text of the user always stays. |
+| 2026-12-16 | A question accepts only `y`, `Y`, `n`, `N`, and Enter for the default. Other input asks again. Before, all other input was "no" without a message. |
+| 2026-12-16 | If it is not certain which lines are ours, the program changes nothing in the file and gives the manual solution. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

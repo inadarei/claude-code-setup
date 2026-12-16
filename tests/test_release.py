@@ -66,7 +66,7 @@ class Release(unittest.TestCase):
         self.git("push", "-q", "--tags", "origin", "main")
 
     def release(self, *args, answer="y", **extra):
-        """Run make release in the temporary clone. answer: None is no terminal. Return the exit status. The output is in self.out."""
+        """Run make release in the temporary clone. answer: one line for each question, "\x04" is the end of the input, None is no terminal. Return the exit status. The output is in self.out."""
         self.assertEqual(self.git("rev-parse", "--show-toplevel"), self.repo)
         self.assertEqual(self.git("remote", "get-url", "origin"), self.origin)
         self.before, env, command = state(self.repo), dict(self.env, **extra), ["make", "release", *args]
@@ -79,7 +79,8 @@ class Release(unittest.TestCase):
             signal.alarm(600)
             os.chdir(self.repo)
             os.execvpe(command[0], command, env)
-        out, asked = b"", False
+        out, asked = b"", 0
+        answers = None if callable(answer) else answer.split("\n")
         while True:
             try:
                 data = os.read(fd, 4096)
@@ -88,11 +89,12 @@ class Release(unittest.TestCase):
             if not data:
                 break
             out += data
-            if b"[N/y] " in out and not asked:
-                asked = True
+            if out.count(b"[N/y] ") > asked:
                 if callable(answer):
                     answer()
-                os.write(fd, (b"y" if callable(answer) else answer.encode()) + b"\n")
+                text = answers[asked] if answers else "y"
+                os.write(fd, text.encode() if text == "\x04" else text.encode() + b"\n")
+                asked += 1
         os.close(fd)
         self.out = out.decode().replace("\r\n", "\n")
         return os.waitpid(pid, 0)[1] >> 8
@@ -247,10 +249,16 @@ class Release(unittest.TestCase):
         self.assertNotIn("STUB TESTS", self.out)
 
     def test_answer_no(self):
-        for answer in ("", "n", "x", "YES"):
+        for answer in ("", "n", "N", "\x04", "x\nyes\n \nn", "YES\n", "x\n\x04"):
             with self.subTest(answer):
                 self.refused("stopped. Nothing is changed", answer=answer)
-                self.assertIn("Release 1.0? [N/y]", self.out)
+                questions = len(answer.split("\n"))
+                self.assertEqual(self.out.count("Release 1.0? [N/y]"), questions)
+                self.assertEqual(self.out.count("Please answer y or n."), questions - 1)
+
+    def test_a_wrong_answer_and_then_yes(self):
+        self.assertEqual(self.release(answer="x\ny"), 0)
+        self.assertIn("Please answer y or n.\nRelease 1.0? [N/y]", self.out)
 
     def test_no_terminal(self):
         self.refused("no terminal", answer=None)

@@ -121,12 +121,15 @@ main() {
     fi
     (exec 3<>/dev/tty) 2>/dev/null || die "there is no terminal for the question. Nothing is changed."
     exec 3<>/dev/tty
-    printf 'Release %s? [N/y] ' "$new" >&3
-    read -r answer <&3 || answer=""
-    case "$answer" in
-        y | Y | yes) ;;
-        *) die "stopped. Nothing is changed." ;;
-    esac
+    while :; do
+        printf 'Release %s? [N/y] ' "$new" >&3
+        IFS= read -r answer <&3 || answer=n # the end of the input
+        case "$answer" in
+            y | Y) break ;;
+            "" | n | N) die "stopped. Nothing is changed." ;;
+        esac
+        printf 'Please answer y or n.\n' >&3
+    done
     if [ "$(git symbolic-ref -q HEAD) $(git rev-parse HEAD)" != "refs/heads/main $start" ] || ! is_clean; then
         die "the repository changed during the tests or the question. Nothing is released."
     fi
