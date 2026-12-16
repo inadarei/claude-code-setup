@@ -26,6 +26,8 @@ STUB
 chmod +x "$WORK/stub/codex"
 PATH="$WORK/stub:$PATH"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
+printf '# new check\n' >"$SRC/hooks/update_check.py"
+printf '3.1\n' >"$SRC/VERSION"
 printf 'new agents\n' >"$SRC/AGENTS.md"
 
 # run.py tty <answers> <command>: run in a new pty. Send one answer per prompt.
@@ -129,6 +131,12 @@ SECRETS='["Read(~/.ssh/**)", "Read(~/.gnupg/**)", "Read(~/.aws/**)", "Read(~/.az
 # shellcheck disable=SC2090
 export SECRETS
 
+# The entry of the update check, as JSON.
+# shellcheck disable=SC2016,SC2089 # Claude Code expands the variable; the quotes are part of the JSON
+UPDATE='{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/update_check.py\"", "timeout": 10}]}'
+# shellcheck disable=SC2090
+export UPDATE
+
 # hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
 hook_ok() {
     "$PYTHON" - "$1" <<'PY'
@@ -139,16 +147,18 @@ want = {"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
 sys.exit(not (entries[-1] == want and sum("guard.py" in json.dumps(e) for e in entries) == 1))
 PY
 }
-# others_kept <old> <new>: the new file without the guard entry is the old file,
+# others_kept <old> <new>: the new file without our entries is the old file,
 # with the same order of keys and of hooks.
 others_kept() {
     "$PYTHON" - "$1" "$2" <<'PY'
 import json, os, sys
 old, new = (json.load(open(f)) for f in sys.argv[1:])
 new["hooks"]["PreToolUse"].pop()
+if new["hooks"]["SessionStart"].pop() != json.loads(os.environ["UPDATE"]):
+    sys.exit(1)
 if new.pop("permissions") != {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
     sys.exit(1)
-for name in ("PreToolUse",):
+for name in ("PreToolUse", "SessionStart"):
     if name not in old.get("hooks", {}) and not new["hooks"][name]:
         del new["hooks"][name]
 if "hooks" not in old and not new["hooks"]:
@@ -389,6 +399,7 @@ check 'exit 0' status_is 0
 check 'summary' out_has '
 ~/.claude/settings.json needs a few additions:
   - the guard hook
+  - the daily update check
   - "ask first" rules for sudo and brew
   - "never read" rules for secrets
   - the agent teams setting
@@ -434,7 +445,7 @@ check 'values' "$PYTHON" -c 'import json, os, sys
 d = json.load(open(sys.argv[1])); del d["hooks"]
 sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)", "Bash(sudo *)"], "deny": json.loads(os.environ["SECRETS"])}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
 
-for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}'; do
+for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}' '{"hooks": {"SessionStart": {}}}'; do
     begin "guard hook: settings.json '$bad' is not changed"
     mkdir "$H/.claude"
     printf '%s\n' "$bad" >"$H/.claude/settings.json"
@@ -489,10 +500,19 @@ ours_old() {
         ln "$H/$f" "$H/hard/$(echo "$f" | tr / _)"
     done
 }
+# only_ours <folder>: there is no backup and no temporary file.
+only_ours() {
+    for x in "$1"/* "$1"/.[!.]*; do
+        case "${x##*/}" in
+            guard.py | update_check.py | claude-code-setup.rules | '*' | '.[!.]*') ;;
+            *) return 1 ;;
+        esac
+    done
+}
 ours_stay() {
     for f in $OURS; do
         check "$f stays" content_is "$H/$f" '# old'
-        check "$f: no other file" [ "$(ls -A "$H/${f%/*}")" = "${f##*/}" ]
+        check "$f: no other file" only_ours "$H/${f%/*}"
     done
 }
 
@@ -506,7 +526,7 @@ check 'Codex guard.py' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
 check 'rules' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/.codex/rules/claude-code-setup.rules"
 for f in $OURS; do
     check "$f: reported" out_has "$H/$f"
-    check "$f: no backup or temporary file" [ "$(ls -A "$H/${f%/*}")" = "${f##*/}" ]
+    check "$f: no backup or temporary file" only_ours "$H/${f%/*}"
     # A write into the old file also changes the hard link. A rename does not.
     check "$f: renamed into place" content_is "$H/hard/$(echo "$f" | tr / _)" '# old'
     # shellcheck disable=SC2012 # the test controls the file name
@@ -606,7 +626,7 @@ settings_with() {
     "$PYTHON" - "$H/.claude/settings.json" "$1" <<'PY'
 import json, os, sys
 entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"'}]}
-d = {"model": "opus", "hooks": {"PreToolUse": [entry]}, "permissions": {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])},
+d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ["UPDATE"])]}, "permissions": {"ask": ["Bash(sudo *)", "Bash(brew *)"], "deny": json.loads(os.environ["SECRETS"])},
      "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}
 exec(sys.argv[2])
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
@@ -635,6 +655,7 @@ Should I add it [N/y] "
     check 'then complete: up to date' out_has "$UPTODATE"
 }
 one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook'
+one_missing 'del d["hooks"]["SessionStart"]' 'the daily update check'
 one_missing 'd["permissions"]["ask"].remove("Bash(sudo *)")' '"ask first" rule for sudo'
 one_missing 'd["permissions"]["ask"].remove("Bash(brew *)")' '"ask first" rule for brew'
 one_missing 'del d["permissions"]["ask"]' '"ask first" rules for sudo and brew'
@@ -701,6 +722,139 @@ for p in me/code/p/.env.example me/code/p/a/.env.example me/code/p/.env.test me/
     me/.docker/other me/.config/other me/.sshx me/code/p/.envrc; do
     check "not blocked: /$p" not_matched "$p"
 done
+
+begin 'secrets: the list in the requirements is the same'
+mkdir "$H/.claude"
+run_notty
+# shellcheck disable=SC2016 # the backquotes are part of the Markdown table
+check 'same list' "$PYTHON" -c 'import json, re, sys
+rules = json.load(open(sys.argv[1]))["permissions"]["deny"]
+text = open(sys.argv[2], encoding="utf-8").read().split("\n## Secret files that agents cannot read\n")[1].split("\n## ")[0]
+rows = re.findall(r"(?m)^\| (Home folder|Each folder, at each depth) \| `([^`]+)` \|", text)
+paths = [p + "**" if p.endswith("/") else p for p in ((p if where == "Home folder" else "//**/" + p) for where, p in rows)]
+sys.exit(sorted("Read(%s)" % p for p in paths) != sorted(rules))' "$H/.claude/settings.json" "$ROOT/docs/requirements.md"
+
+# update_entries_are <Python list>: the SessionStart entries. U is our entry.
+update_entries_are() {
+    "$PYTHON" -c 'import json, os, sys
+U = json.loads(os.environ["UPDATE"])
+sys.exit(json.load(open(sys.argv[1]))["hooks"].get("SessionStart", []) != eval(sys.argv[2]))' "$H/.claude/settings.json" "$1"
+}
+VERSIONFILE=.claude/claude-code-setup/version
+
+begin 'update check: fresh install'
+mkdir "$H/.claude"
+run_notty
+check 'exit 0' status_is 0
+check 'script' content_is "$H/.claude/hooks/update_check.py" '# new check'
+check 'executable' [ -x "$H/.claude/hooks/update_check.py" ]
+check 'entry' update_entries_are '[U]'
+check 'version' content_is "$H/$VERSIONFILE" 3.1
+run_notty
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'update check: not for Codex'
+mkdir "$H/.codex"
+run_notty
+check 'no script' missing "$H/.codex/hooks/update_check.py"
+check 'no .claude' missing "$H/.claude"
+
+begin 'update check: a SessionStart hook of the user stays'
+MINE='{"matcher": "startup", "hooks": [{"type": "command", "command": "mine"}]}'
+settings_with "d['hooks']['SessionStart'] = [$MINE]"
+run_tty y
+check 'exit 0' status_is 0
+check 'both entries' update_entries_are "[$MINE, U]"
+
+begin 'update check: an update replaces the script and the version with no question'
+settings_with ''
+mkdir -p "$H/.claude/hooks" "$H/.claude/claude-code-setup" "$H/hard"
+printf '# old\n' >"$H/.claude/hooks/update_check.py"
+printf '3.0\n' >"$H/$VERSIONFILE"
+ln "$H/.claude/hooks/update_check.py" "$H/hard/check"
+ln "$H/$VERSIONFILE" "$H/hard/version"
+run_tty 'n,n,n'
+check 'exit 0' status_is 0
+check 'no question' out_lacks '[N/y]'
+check 'script' content_is "$H/.claude/hooks/update_check.py" '# new check'
+check 'version' content_is "$H/$VERSIONFILE" 3.1
+check 'script: renamed into place' content_is "$H/hard/check" '# old'
+check 'version: renamed into place' content_is "$H/hard/version" 3.0
+check 'script: no backup' only_ours "$H/.claude/hooks"
+check 'version: no backup' [ "$(ls -A "$H/.claude/claude-code-setup")" = version ]
+
+begin 'update check: the old notice does not appear after the update'
+cp -R "$SRC" "$H/real"
+cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
+URL="file://$H/real"
+printf '3.0\n' >"$H/real/VERSION"
+mkdir "$H/.claude"
+run_notty
+printf '3.1\n' >"$H/real/VERSION"
+notice() { OUT=$(env -u AGENT_ROLE -u CLAUDE_CODE_SETUP_NO_UPDATE_CHECK HOME="$H" INSTALLER_REPO_RAW="$URL" "$PYTHON" "$H/.claude/hooks/update_check.py" 2>&1 </dev/null); }
+notice
+check 'before: the line' out_has 'claude-code-setup 3.1 is available (you have 3.0)'
+run_notty
+check 'installed' status_is 0
+notice
+check 'after: no line' [ -z "$OUT" ]
+
+for bad in '' '<html>3.1</html>' '3' '3.1.1' '3.' '.1' '3.1
+3.2'; do
+    begin "update check: the downloaded VERSION is '$bad'"
+    mkdir -p "$H/.claude/claude-code-setup"
+    printf '3.0\n' >"$H/$VERSIONFILE"
+    cp -R "$SRC" "$H/bad"
+    printf '%s' "$bad" >"$H/bad/VERSION"
+    URL="file://$H/bad"
+    run_notty
+    check 'exit 1' status_is 1
+    check 'reported' out_has 'no version number downloaded'
+    check 'the old version stays' content_is "$H/$VERSIONFILE" 3.0
+    check 'the hook is installed' hook_ok "$H/.claude/settings.json"
+done
+
+begin 'update check: VERSION is not there, fresh install'
+mkdir "$H/.claude"
+cp -R "$SRC" "$H/bad"
+rm "$H/bad/VERSION"
+URL="file://$H/bad"
+run_notty
+check 'exit 1' status_is 1
+check 'no version' missing "$H/$VERSIONFILE"
+
+for part in hooks/guard.py hooks/update_check.py AGENTS.md; do
+    begin "update check: $part is not downloaded, so the version does not change"
+    mkdir -p "$H/.claude/claude-code-setup"
+    printf '3.0\n' >"$H/$VERSIONFILE"
+    cp -R "$SRC" "$H/bad"
+    rm "$H/bad/$part"
+    URL="file://$H/bad"
+    run_notty
+    check 'exit 1' status_is 1
+    check 'the old version stays' content_is "$H/$VERSIONFILE" 3.0
+done
+
+begin 'update check: no entry without the script'
+mkdir "$H/.claude"
+cp -R "$SRC" "$H/bad"
+printf 'def broken(\n' >"$H/bad/hooks/update_check.py"
+URL="file://$H/bad"
+run_notty
+check 'exit 1' status_is 1
+check 'says why' out_has 'hooks/update_check.py is not valid Python'
+check 'no script' missing "$H/.claude/hooks/update_check.py"
+check 'no entry' update_entries_are '[]'
+check 'the guard hook is installed' hook_ok "$H/.claude/settings.json"
+
+begin 'update check: the answer no, or a failed Codex part, does not stop the new version'
+mkdir "$H/.claude" "$H/.codex"
+printf 'mine\n' >"$H/.claude/CLAUDE.md"
+printf 'default_permissions = "mine"\n' >"$H/.codex/config.toml"
+run_tty 'n,n,n'
+check 'exit 1 from Codex' status_is 1
+check 'CLAUDE.md stays' content_is "$H/.claude/CLAUDE.md" mine
+check 'version' content_is "$H/$VERSIONFILE" 3.1
 
 begin 'summary: nothing is missing, but the format is different and there is no ask list'
 settings_with 'd["permissions"] = {"allow": ["Bash(sudo *)"], "deny": ["Bash(brew *)"] + d["permissions"]["deny"]}'

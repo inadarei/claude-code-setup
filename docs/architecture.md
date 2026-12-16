@@ -8,10 +8,12 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 |---|---|
 | `AGENTS.md` | The only source of the agent instructions. The installer copies it for each tool. |
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
+| `hooks/update_check.py` | The update check. It runs when a Claude Code session starts. |
+| `VERSION` | The version of the setup. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
 | `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. |
-| `tests/` | The tests of the installer and the hook. `make test` runs them. |
+| `tests/` | The tests of the installer and the hooks. `make test` runs them. |
 
 ## Sequence
 
@@ -97,10 +99,10 @@ Numbers that are missing here are in "Replaced decisions".
 ### ADR-28: The owner of a file decides how the installer writes it
 
 - **Date:** 2026-12-15
-- **Our files** (`guard.py` and `claude-code-setup.rules`): replace with no question and no backup. Changes by the user are lost.
+- **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, and the saved version): replace with no question and no backup. Changes by the user are lost.
 - **Files of the user** (`CLAUDE.md`, `AGENTS.md`, and `worker.config.toml`): ask, make a backup, and replace.
 - **Settings** (`settings.json` and `config.toml`): show a summary, ask, make a backup, and merge.
-- **Safe write:** For our files and the settings, write a temporary file in the same folder, then rename it. The file is thus never partly written. A `guard.py` that is not valid Python is a failed download.
+- **Safe write:** For our files and the settings, write a temporary file in the same folder, then rename it. The file is thus never partly written. A hook script that is not valid Python is a failed download.
 
 ### ADR-29: The installer shows a summary, not a diff
 
@@ -117,6 +119,25 @@ Numbers that are missing here are in "Replaced decisions".
 - **No pattern `.env.*`:** A `deny` rule always wins, so this pattern would also block `.env.example`.
 - **Live check (2026-12-15):** In a Claude Code session, the Read tool read a test file `.env` before the installation, and was refused after it. The session did not start again between the two.
 - **Codex:** One `deny` entry in the active profile stops Codex from running an `allow` command outside the sandbox. This comes from the source code of version 0.177.3, not from a live session. `git push` over SSH and `hc` fail in the sandbox, and a worker cannot ask. Thus Codex has no such entry.
+
+### ADR-31: A `SessionStart` hook tells the user about a new version
+
+- **Date:** 2026-12-15
+- **Context:** The user installs a copy of the files, and gets no message when we change them.
+- **Decision:** `hooks/update_check.py` reads `VERSION` from `main` and compares it with the installed version. It uses only the standard library of `python3`. The requirements are in [`requirements.md`](requirements.md#update-check).
+- **Output:** The JSON field `systemMessage`. The Claude Code documentation says that the user sees it. Plain text from a `SessionStart` hook goes only to the model. The hook is synchronous, because Claude Code does not show the `systemMessage` of an asynchronous hook to the user.
+- **When:** The matcher is `startup|resume`. Thus the line does not appear again after `/clear` or a compaction.
+- **Version numbers:** The format is `<number>.<number>`. The script compares the numbers, so 3.10 is newer than 3.9. It ignores each other text, and never prints it.
+- **When we raise `VERSION`:** Only for a change that users must know about, not for each merge.
+- **Files:** The folder `~/.claude/claude-code-setup/` contains `version` (from the installer) and `update-check.json` (from the hook: the newest known version, and the time of the next permitted request).
+- **Request limit:** The script saves the next time (one hour later) before it sends the request. After a good answer, it changes this to 24 hours. Thus an offline user does not wait in each session. If the script cannot write the file, it sends no request.
+- **Time limit:** The request runs in a thread, and the script waits 2 seconds for it. The timeout of `urllib` alone is not sufficient, because it does not include the name lookup and applies to each read operation.
+- **Old notice:** The script always compares the saved result with the installed version. After an update, the two are equal and there is no line.
+- **False version:** The installer saves the version as the last step for Claude Code, and only if no step before it failed. A failure in the Codex part has no effect on this, because it can be permanent and the line would then never stop.
+- **Hook entry:** The installer adds it only if the script is installed. It has no `onFailure: "block"`, because a failure must not stop a session.
+- **Test location:** The script also uses `INSTALLER_REPO_RAW` (ADR-8).
+- **Limit:** If `python3` does not find the TLS certificates of the system, each request fails and there is no line.
+- **Codex:** Not included. Codex 0.177.3 has a `SessionStart` hook and shows its `systemMessage` as a warning (from the documentation and the source code, not from a live session). The owner of the computer must trust each new hook with `/hooks`.
 
 ## Replaced decisions
 

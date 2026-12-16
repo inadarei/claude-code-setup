@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs AGENTS.md, the guard hook, and the Claude Code and Codex settings for
+# Installs AGENTS.md, the hooks, and the Claude Code and Codex settings for
 # the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 #
@@ -123,6 +123,10 @@ ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}],
 }
+UPDATE = {
+    "matcher": "startup|resume",
+    "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/update_check.py"', "timeout": 10}],
+}
 TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 # Files that an agent must not read (ADR-30). Not .env.*, because .env.example must stay readable.
 SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
@@ -165,8 +169,8 @@ timeout = 10
 """
 
 
-def claude(text):
-    """Return the new text and the names of the missing entries."""
+def claude(text, update):
+    """Return the new text and the names of the missing entries. update: the script of the update check is installed."""
     data = json.loads(text) if text is not None else {}
     missing = []
     entries = data.get("hooks", {}).get("PreToolUse", [])
@@ -175,6 +179,12 @@ def claude(text):
     if not any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
         data.setdefault("hooks", {})["PreToolUse"] = entries + [ENTRY]
         missing.append("the guard hook")
+    entries = data["hooks"].get("SessionStart", [])
+    if not isinstance(entries, list):
+        raise ValueError("SessionStart is not a list")
+    if update and not any(".claude/hooks/update_check.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        data["hooks"]["SessionStart"] = entries + [UPDATE]
+        missing.append("the daily update check")
     permissions = data.get("permissions", {})
     ask = permissions.get("ask", [])
     if not isinstance(ask, list):
@@ -377,7 +387,7 @@ def merge(action, kind, name, guard):
     except FileNotFoundError:
         old = None
     if kind == "claude":
-        new, lines = claude(old)
+        new, lines = claude(old, os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")))
     else:
         new = codex(old, guard)
         lines = codex_changes(old or "", new)
@@ -407,12 +417,12 @@ valid_python() {
         "$1" </dev/null >/dev/null 2>&1
 }
 
-# fetch_guard: a damaged guard.py is a failed download.
-fetch_guard() {
-    fetch hooks/guard.py "$tmp_dir/guard.py"
-    if [ -s "$tmp_dir/guard.py" ] && ! valid_python "$tmp_dir/guard.py"; then
-        warn "Error: the downloaded hooks/guard.py is not valid Python."
-        rm -f "$tmp_dir/guard.py"
+# fetch_hook <name>: a damaged script is a failed download.
+fetch_hook() {
+    fetch "hooks/$1" "$tmp_dir/$1"
+    if [ -s "$tmp_dir/$1" ] && ! valid_python "$tmp_dir/$1"; then
+        warn "Error: the downloaded hooks/$1 is not valid Python."
+        rm -f "$tmp_dir/$1"
     fi
 }
 
@@ -438,13 +448,14 @@ replace_file() {
     add_installed "$2"
 }
 
-# install_guard_script <destination>: true if a good script is there at the end.
-# Call fetch_guard first.
-install_guard_script() {
-    guard_dir=$(dirname "$1")
-    if [ -s "$tmp_dir/guard.py" ] && [ ! -d "$guard_dir" ] && ! mkdir "$guard_dir"; then
+# install_hook <destination>: true if a good script is there at the end.
+# Call fetch_hook first.
+install_hook() {
+    hook_dir=$(dirname "$1")
+    new_hook="$tmp_dir/${1##*/}"
+    if [ -s "$new_hook" ] && [ ! -d "$hook_dir" ] && ! mkdir "$hook_dir"; then
         add_failed "$1 (cannot make the folder)"
-    elif replace_file "$tmp_dir/guard.py" "$1"; then
+    elif replace_file "$new_hook" "$1"; then
         [ -x "$1" ] || chmod +x "$1" || add_failed "$1 (cannot make it executable)"
     fi
     valid_python "$1"
@@ -488,7 +499,25 @@ merge_settings() {
     add_installed "$2 (our settings added$note)"
 }
 
-# Install the guard hook script, then merge the settings into settings.json.
+# save_version: the update check compares this version with the newest one (ADR-31).
+save_version() {
+    fetch VERSION "$tmp_dir/VERSION"
+    version=$(cat "$tmp_dir/VERSION" 2>/dev/null)
+    case "$version" in
+        *[!0-9.]* | *.*.* | .* | *.) version="" ;;
+        *.*) ;;
+        *) version="" ;;
+    esac
+    if [ -z "$version" ]; then
+        add_failed "$claude_dir/claude-code-setup/version (no version number downloaded; file not changed)"
+    elif [ -d "$claude_dir/claude-code-setup" ] || mkdir "$claude_dir/claude-code-setup"; then
+        replace_file "$tmp_dir/VERSION" "$claude_dir/claude-code-setup/version"
+    else
+        add_failed "$claude_dir/claude-code-setup (cannot make the folder)"
+    fi
+}
+
+# Install the hook scripts, then merge the settings into settings.json.
 install_claude_settings() {
     guard="$claude_dir/hooks/guard.py"
     if ! have_python; then
@@ -496,15 +525,19 @@ install_claude_settings() {
         printf '\nThe guard hook is not installed: the hook and the settings change need python3.\n'
         return 0
     fi
-    fetch_guard
+    fetch_hook guard.py
     # An entry without a good script blocks all tools.
-    if ! install_guard_script "$guard"; then
+    if ! install_hook "$guard"; then
         add_failed "$claude_dir/settings.json (hook not added: $guard is missing or damaged)"
         return 1
     fi
+    fetch_hook update_check.py
+    install_hook "$claude_dir/hooks/update_check.py"
     if merge_settings claude "$claude_dir/settings.json" "$guard"; then
         hook_added=yes
     fi
+    # After a failure, the old version is correct: the notice stays and the user tries again.
+    [ -n "$failed" ] || save_version
 }
 
 # Warn if a wide allow rule of the user runs a program outside the sandbox.
@@ -528,7 +561,7 @@ install_codex_settings() {
         return 0
     fi
     guard="$codex_dir/hooks/guard.py"
-    fetch_guard
+    fetch_hook guard.py
     fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
     fetch codex/worker.config.toml "$tmp_dir/worker.toml"
     if [ ! -s "$tmp_dir/guard.py" ] || [ ! -s "$tmp_dir/codex.rules" ] || [ ! -s "$tmp_dir/worker.toml" ]; then
@@ -547,7 +580,7 @@ install_codex_settings() {
             ;;
     esac
 
-    install_guard_script "$guard" || add_failed "$guard (missing or damaged)"
+    install_hook "$guard" || add_failed "$guard (missing or damaged)"
     if [ -d "$codex_dir/rules" ] || mkdir "$codex_dir/rules"; then
         replace_file "$tmp_dir/codex.rules" "$codex_dir/rules/claude-code-setup.rules"
     else

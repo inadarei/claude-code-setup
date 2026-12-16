@@ -32,7 +32,9 @@ The installer writes a file only if the configuration folder of the tool exists:
 |---|---|---|
 | Claude Code | `AGENTS.md` | `~/.claude/CLAUDE.md` |
 | Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
-| Claude Code | The hook entry, `ask` rules for `sudo` and `brew`, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. All other settings stay. |
+| Claude Code | `hooks/update_check.py` | `~/.claude/hooks/update_check.py` |
+| Claude Code | `VERSION` | `~/.claude/claude-code-setup/version` |
+| Claude Code | The hook entries, `ask` rules for `sudo` and `brew`, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. All other settings stay. |
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`) |
 | Codex | `codex/worker.config.toml` | `~/.codex/worker.config.toml` |
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
@@ -43,7 +45,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 
 If a file exists, the installer does this:
 
-- **`guard.py` and `claude-code-setup.rules`:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
+- **`guard.py`, `update_check.py`, `claude-code-setup.rules`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
 - **`settings.json` and `config.toml`:** It shows a short list of what it adds or changes, and asks first. In `settings.json`, it only adds entries. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
@@ -84,6 +86,21 @@ The limits:
 - Codex does not have these rules. There, they stop `git push` and `hc`. See ADR-30 in [`docs/architecture.md`](docs/architecture.md).
 
 To remove one rule, delete its line from `permissions.deny` in `~/.claude/settings.json`, for example `Read(~/.npmrc)`. If you run the installer again, it shows the rule as missing and asks. The answer "no" keeps the file as it is, but then the installer also adds no other missing entry.
+
+## Update check
+
+When a Claude Code session starts, you see one line if a newer version of this setup exists. The line contains the command for the update. Nothing is updated automatically.
+
+The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 24 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
+
+To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`.
+
+To remove it:
+
+1. In `~/.claude/settings.json`, delete the `SessionStart` entry whose command contains `update_check.py`.
+2. Delete `~/.claude/hooks/update_check.py` and the folder `~/.claude/claude-code-setup`.
+
+If you run the installer again, it installs the script again and asks to add the entry.
 
 ## Codex
 
