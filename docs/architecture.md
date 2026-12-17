@@ -148,6 +148,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Limit:** If `python3` does not find the TLS certificates of the system, each request fails and there is no line.
 - **Pi:** The extension starts the same script with one argument: the folder that contains `version` and `update-check.json`. Without an argument, the script uses the folder of Claude Code. See ADR-34.
 - **Codex:** A `SessionStart` hook starts the same script with the folder of Codex as the argument. See ADR-35.
+- **Note for the model:** Since ADR-42, an interactive session also gets a note for the model, one time a day.
 
 ### ADR-32: `make release` makes a release
 
@@ -345,6 +346,25 @@ Numbers that are missing here are in "Replaced decisions".
 - **No Windows:** We do not support Windows. There is no special code for it.
 - **Home folder:** It does not change. There, a guard that cannot run still blocks, because the user installs it on their own computer and sees the cause.
 - **Alternatives:** Put the shell logic into each entry: three different texts with the same logic, and Pi has no shell entry. Keep three copies: an upgrade of one tool is then possible without the others, but a teammate can get three different versions.
+
+### ADR-42: The model tells the owner about a new version, one time a day
+
+- **Date:** 2026-12-16
+- **Context:** The grey line of ADR-31 is easy to miss. The owner wants a louder notice, but not in each session.
+- **Decision:** `update_check.py` also returns `additionalContext` in the same JSON object as `systemMessage`: "Tell the owner once, at the start of your first reply: " and the text of the line. The model then tells the owner in its first reply. The grey line does not change.
+- **When:** Only if a newer version is known, at a session start at 11:00 or later in the local time zone of the computer, and only one time on each local calendar day. A session before 11:00 gets only the line, and does not use up the day. Each tool has its own `update-check.json`, so each tool has its own day.
+- **The date first:** The script saves the local date as `"told"` in `update-check.json` before it prints the note. If it cannot save the date, there is no note. A damaged or missing `told` means "not told today". The script reads `next`, `latest`, and `told` separately, so a damaged value does not reset the others. If the session stops before the owner types, the note for that day is lost. The owner accepts this.
+- **Only interactive sessions:** In `claude -p` and `codex exec`, the note would go into the output of a script.
+  - Neither tool documents a field or variable for this. A hook has no terminal: the Claude Code documentation says that hooks run without a controlling terminal, and a Codex hook has no terminal in the TUI and in `codex exec` (live test). Codex also gives the same input and the same environment in both modes (live test).
+  - The parent process of the hook says which tool it is: the parent, or the one above it if a shell starts the hook. If the script finds no `claude` or `codex` there, for example in Pi, there is no note.
+  - *Claude Code:* It gives its hooks the variable `CLAUDE_CODE_SESSION_ATTENDED`: `1` in an interactive session and `0` with `-p`. The documentation does not name it. `tests/test_claude.py` shows it with the real Claude Code: the `-p` run inherited the value `1` from its shell, and the hook still got `0`. (`CLAUDE_CODE_ENTRYPOINT` was `cli` and `sdk-cli`.) The script uses this variable only if the parent is `claude`, because a Codex session that starts from a Claude Code shell also inherits it. Without the variable, for example in an older version, the command line decides: `-p`, `--print`, `--output-format`, or `--input-format` is headless.
+  - *Codex:* It gives the same input and the same environment in both modes. The command line of the parent decides: the subcommand `exec` or `e` is headless. `tests/test_codex.py` shows that the parent of the hook is `codex exec ...` in `codex exec`.
+  - Each error makes the answer "not interactive". A word in a Codex prompt, for example "exec", can thus stop the note, but nothing can add a note to the output of a script.
+  - *Live tests:* The owner permits that `tests/test_claude.py` starts the real Claude Code, with the same limits as Codex: a temporary `HOME` and `CLAUDE_CONFIG_DIR` (thus also a different Keychain entry), a false model on 127.0.0.1, a false key, no login, and a dead proxy for all other network access. It does one run with `-p` and one in a pseudo terminal. The false model stops the test if a request contains a credential other than the false key.
+- **Codex:** Its `SessionStart` hook accepts `additionalContext`. The test program shows that the note reaches the model in the TUI, and that `codex exec` gets no note and does not use up the day. The entry does not change, so the installer does not change.
+- **Pi:** No change. It already shows the line in a notice window. It gets no note, because the script does not find `claude` or `codex` as its parent.
+- **Workers:** No change. They get nothing.
+- **Alternatives:** A note in each session: too much. A note at the first session of the day at each hour: a session at 8:00 for a quick task would use up the day.
 
 ## Replaced decisions
 

@@ -153,6 +153,9 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 | U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. In Pi, the same applies to `pi --offline` and `PI_OFFLINE=1`. |
 | U7 | A worker (`AGENT_ROLE=worker`) does no check. Pi also does no check in print mode and JSON mode, because it cannot show the line. |
 | U8 | Claude Code, Codex, and Pi each have their own installed version, saved result, and request limit. Each one operates without the other. |
+| U9 | In an interactive Claude Code or Codex session, the model also gets a note: "Tell the owner once, at the start of your first reply: " and the text of the line. It gets this note at most one time on each local calendar day, and only at a session start at 11:00 local time or later. A session before 11:00 does not use up the day. |
+| U10 | The check saves the date of the note before it gives the note. If it cannot save the date, it gives no note. A damaged date means "not told today", and it does not reset the saved result or the request limit. |
+| U11 | `claude -p`, `codex exec`, Pi, and workers get no note. If the check is not certain that a session is interactive, it gives no note. |
 
 The file `VERSION` contains the version of the setup, for example `1.0`. We raise it only for a change that users must know about, not for each merge.
 
@@ -406,9 +409,11 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | The uninstaller never uses a backup as an input, because a backup can be out of date. The old Codex sandbox settings thus do not come back. |
 | 2026-12-16 | In the instructions files of the home folder, the installer and the uninstaller change only our own text. The text of the user always stays. |
 | 2026-12-16 | Text that the user writes into our block also stays. An update moves it out of the block. |
+| 2026-12-16 | The model tells the owner about a new version, one time a day, at the first session from 11:00. The grey line stays in each session. |
 | 2026-12-16 | A question accepts only `y`, `Y`, `n`, `N`, and Enter for the default. Other input asks again. Before, all other input was "no" without a message. |
 | 2026-12-16 | If it is not certain which lines are ours, the program changes nothing in the file and gives the manual solution. |
 | 2026-12-16 | In a project, a guard that cannot run never blocks. Blocking is the worst result. The teammate gets one warning when a session starts. |
 | 2026-12-16 | A project has one launcher `guard.sh` and one `guard.py` for all tools. We do not support Windows. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
+| 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

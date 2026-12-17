@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """SessionStart hook for Claude Code and Codex: one line for the user if a newer version of claude-code-setup exists (ADR-31).
+Once a local calendar day, from 11:00, an interactive session also gets a note for the model: it tells the owner (ADR-42).
 
 The Codex hook (ADR-35) and the Pi extension (ADR-34) give their own folder for the saved files as the argument.
 
 It never updates, and it never fails a session: each error gives no output and exit 0.
 """
-import json, os, re, sys, threading, time
+import json, os, re, subprocess, sys, threading, time
 
 REPO = "https://raw.githubusercontent.com/inadarei/claude-code-setup/main"
 FOLDER = sys.argv[1] if sys.argv[1:] else os.path.expanduser("~/.claude/claude-code-setup")
-CACHE = os.path.join(FOLDER, "update-check.json")  # {"next": time of the next permitted request, "latest": version}
+CACHE = os.path.join(FOLDER, "update-check.json")  # {"next": time of the next request, "latest": version, "told": local date of the last note}
 HOUR = 3600
 LIMIT = 3 * HOUR
+LOUD_FROM = 11  # local hour
+LINE = "inadarei's Claude Code Setup %s is available (you have %s). Update: curl -fsSL %s/installer.sh | sh"
 
 
 def numbers(text):
@@ -22,13 +25,21 @@ def numbers(text):
 
 
 def load():
+    """Each part of the file is checked alone: a damaged part does not reset the others."""
+    result = {"next": 0, "latest": "0.0", "told": ""}
     try:
         with open(CACHE, encoding="utf-8") as f:
             cache = json.load(f)
-        numbers(cache["latest"])
-        return {"next": float(cache["next"]), "latest": cache["latest"]}
     except Exception:  # no file, or a damaged file
-        return {"next": 0, "latest": "0.0"}
+        return result
+    try:
+        numbers(cache["latest"])
+        result.update(next=float(cache["next"]), latest=cache["latest"])
+    except Exception:
+        pass
+    if isinstance(cache, dict) and isinstance(cache.get("told"), str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", cache["told"]):
+        result["told"] = cache["told"]
+    return result
 
 
 def save(cache):
@@ -51,6 +62,37 @@ def download(result):
         pass
 
 
+def attended():
+    """As interactive(), but an error is the answer False: the line must still appear."""
+    try:
+        return interactive()
+    except Exception:
+        return False
+
+
+def interactive():
+    """True only in an interactive session of Claude Code or Codex. The hook has no terminal, and the input is the same in both modes (ADR-42).
+    The parent process (or the one above it, if a shell starts the hook) says which tool it is. Claude Code sets
+    CLAUDE_CODE_SESSION_ATTENDED for its hooks; without it, and for Codex, the command line says it. If it is not certain, the answer is False."""
+    pid = os.getppid()
+    for _ in range(2):
+        out = subprocess.run(["ps", "-o", "ppid=,args=", "-p", str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2).stdout.decode("utf-8", "replace").split(None, 1)
+        if len(out) < 2:
+            return False
+        words = out[1].split()
+        for i, word in enumerate(words[:2]):
+            name = os.path.basename(word)
+            if name == "claude":
+                attended = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+                if attended in ("0", "1"):
+                    return attended == "1"
+                return not any(w in ("-p", "--print") or w.startswith(("--print=", "--output-format", "--input-format")) for w in words[i + 1:])
+            if name == "codex":
+                return not {"exec", "e"} & set(words[i + 1:])
+        pid = int(out[0])
+    return False
+
+
 def main():
     if os.environ.get("AGENT_ROLE") == "worker" or os.environ.get("CLAUDE_CODE_SETUP_NO_UPDATE_CHECK") == "1":
         return
@@ -67,10 +109,21 @@ def main():
         thread.start()
         thread.join(2)  # the timeout of urllib does not include the name lookup
         if result:
-            cache = {"next": now + LIMIT, "latest": result[0]}
+            cache.update(next=now + LIMIT, latest=result[0])
             save(cache)
-    if numbers(cache["latest"]) > numbers(installed):
-        print(json.dumps({"systemMessage": "inadarei's Claude Code Setup %s is available (you have %s). Update: curl -fsSL %s/installer.sh | sh" % (cache["latest"], installed, REPO)}))
+    if numbers(cache["latest"]) <= numbers(installed):
+        return
+    line = LINE % (cache["latest"], installed, REPO)
+    answer = {"systemMessage": line}
+    clock = time.localtime(now)
+    today = time.strftime("%Y-%m-%d", clock)
+    if clock.tm_hour >= LOUD_FROM and cache["told"] != today and attended():
+        try:
+            save(dict(cache, told=today))  # first: one note a day, also if the session stops now
+            answer["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "Tell the owner once, at the start of your first reply: " + line}
+        except Exception:
+            pass  # no note
+    print(json.dumps(answer))
 
 
 if __name__ == "__main__":

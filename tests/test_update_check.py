@@ -4,6 +4,10 @@ import http.server, json, os, subprocess, sys, tempfile, threading, time, unitte
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "update_check.py")
 HOUR = 3600
 LINE = "inadarei's Claude Code Setup %s is available (you have %s). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
+NOTE = "Tell the owner once, at the start of your first reply: " + LINE
+# A fixed clock: 2026-12-16 in the time zone of the test. The hook reads time.time() and the variable TZ.
+DAY, TZ = 1797379200, "UTC"  # 2026-12-16 00:00 UTC
+RUN_AT = "import runpy, sys, time; now = float(sys.argv.pop(1)); time.time = lambda: now; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -24,7 +28,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class UpdateCheck(unittest.TestCase):
+class Base(unittest.TestCase):
+    """A temporary HOME with version 1.0, and a server that has 1.1."""
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
@@ -59,19 +64,38 @@ class UpdateCheck(unittest.TestCase):
 
     def run_hook(self, args=(), **extra):
         """Return the line for the user, or None. Each run must have exit 0 and no other output."""
-        env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK")}
-        env.update({"HOME": self.home, "INSTALLER_REPO_RAW": "http://127.0.0.1:%d" % self.server.server_port, "no_proxy": "*"}, **extra)
-        r = subprocess.run([sys.executable, HOOK, *args], input=b'{"source": "startup"}', stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=20)
-        self.assertEqual((r.returncode, r.stderr), (0, b""))
-        if not r.stdout:
+        answer = self.answer(args, **extra)
+        if answer is None:
             return None
-        answer = json.loads(r.stdout)
         self.assertEqual(list(answer), ["systemMessage"])  # the user sees this field
         return answer["systemMessage"]
+
+    def answer(self, args=(), parent=None, hour=None, day=0, **extra):
+        """Return the JSON answer, or None. parent: the command line of the tool, for example "claude -p", that starts the hook.
+        hour: the local hour on the fixed clock, on the day DAY + day. Without it, the real clock."""
+        env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK", "CLAUDE_CODE_SESSION_ATTENDED")}
+        env.update({"HOME": self.home, "INSTALLER_REPO_RAW": "http://127.0.0.1:%d" % self.server.server_port, "no_proxy": "*", "TZ": TZ}, **extra)
+        command = [sys.executable, HOOK, *args]
+        if hour is not None:
+            command = [sys.executable, "-c", RUN_AT, str(DAY + day * 24 * HOUR + hour * HOUR), HOOK, *args]
+        if parent:  # a stand-in with the name of the tool and its words. It stays the parent of the hook, as the tool does.
+            name, *words = parent.split()
+            tool = os.path.join(self.home, "bin", name)
+            os.makedirs(os.path.dirname(tool), exist_ok=True)
+            with open(tool, "w") as f:
+                f.write('#!/bin/sh\nshift %d\n"$@"\n' % len(words))  # not exec
+            os.chmod(tool, 0o755)
+            command = [tool, *words, *command]
+        r = subprocess.run(command, input=b'{"source": "startup"}', stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=20)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        return json.loads(r.stdout) if r.stdout else None
 
     def requests(self):
         return len(self.server.requests)
 
+
+
+class UpdateCheck(Base):
     def test_compares_the_numbers(self):
         for installed, latest, newer in (("1.0", "1.1", True), ("1.0", "1.0", False), ("1.1", "1.0", False),
                                          ("1.9", "1.10", True), ("1.10", "1.9", False), ("1.9", "2.0", True)):
@@ -179,6 +203,127 @@ class UpdateCheck(unittest.TestCase):
             self.assertIsNone(self.run_hook(**extra))
         self.assertEqual(self.requests(), 0)
         self.assertIsNotNone(self.run_hook())
+
+
+class LoudNote(Base):
+    """ADR-42: once a local calendar day, from 11:00, an interactive session also gets a note for the model."""
+    def setUp(self):
+        super().setUp()
+        self.set_cache(DAY + 1000 * HOUR, "1.1")  # a newer version is known, and no request is necessary
+
+    def note(self, **kwargs):
+        """The note, or None. The line for the user is always there."""
+        answer = self.answer(**dict({"parent": "claude"}, **kwargs))
+        self.assertEqual(answer["systemMessage"], LINE % ("1.1", "1.0"))
+        if "hookSpecificOutput" not in answer:
+            return None
+        self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        return answer["hookSpecificOutput"]["additionalContext"]
+
+    def told(self):
+        return self.read_cache().get("told") or None
+
+    def test_before_11_only_the_line(self):
+        self.assertIsNone(self.note(hour=10.99))
+        self.assertIsNone(self.told())  # the day is not used up
+        self.assertEqual(self.note(hour=11), NOTE % ("1.1", "1.0"))
+
+    def test_at_11_one_note_a_day(self):
+        self.assertEqual(self.note(hour=11), NOTE % ("1.1", "1.0"))
+        self.assertEqual(self.told(), "2026-12-16")
+        self.assertIsNone(self.note(hour=15))  # a second session on the same day
+        self.assertIsNone(self.note(hour=23.99))
+        self.assertIsNone(self.note(hour=10, day=1))  # the next day, before 11:00
+        self.assertEqual(self.note(hour=11, day=1), NOTE % ("1.1", "1.0"))
+        self.assertEqual(self.told(), "2026-12-17")
+        self.assertEqual(self.read_cache()["latest"], "1.1")
+
+    def test_the_local_time_zone(self):
+        # 18:00 UTC is 10:00 in Los Angeles, and 21:00 UTC is 13:00 there.
+        self.assertIsNone(self.note(hour=18, TZ="America/Los_Angeles"))
+        self.assertEqual(self.note(hour=21, TZ="America/Los_Angeles"), NOTE % ("1.1", "1.0"))
+        self.assertEqual(self.told(), "2026-12-16")
+        self.assertIsNone(self.note(hour=31, TZ="America/Los_Angeles"))  # 07:00 UTC of the next day is 23:00 of the same local day
+
+    def test_a_damaged_told_is_not_told_today(self):
+        for bad in ("x", 5, None, "2026-12-16 ", ["2026-12-16"]):
+            with self.subTest(bad):
+                with open(self.cache, "w") as f:
+                    json.dump({"next": DAY + 1000 * HOUR, "latest": "1.1", "told": bad}, f)
+                self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))
+                self.assertEqual(self.read_cache()["latest"], "1.1")  # the other values stay
+
+    def test_damaged_other_values_keep_told(self):
+        with open(self.cache, "w") as f:
+            json.dump({"next": "x", "latest": "$(x)", "told": "2026-12-16"}, f)
+        self.assertIsNone(self.note(hour=12))  # a new request finds 1.1, but the note was given today
+        self.assertEqual(self.told(), "2026-12-16")
+        self.assertEqual(self.requests(), 1)
+
+    @unittest.skipIf(os.getuid() == 0, "root ignores folder permissions")
+    def test_no_note_if_the_date_cannot_be_saved(self):
+        self.set_cache(DAY + 13 * HOUR, "1.1")  # no request at 12:00, so the first save is the date
+        os.chmod(self.folder, 0o555)
+        self.addCleanup(os.chmod, self.folder, 0o755)
+        self.assertIsNone(self.note(hour=12))
+        self.assertIsNone(self.told())
+        os.chmod(self.folder, 0o755)
+        self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))  # the day was not used up
+
+    def test_only_in_an_interactive_session(self):
+        for parent in ("claude -p", "claude --print", "claude --output-format stream-json", "claude --input-format=stream-json", "codex exec", "codex e", "pi", "python3"):
+            with self.subTest(parent):
+                self.assertIsNone(self.note(hour=12, parent=parent))
+        self.assertIsNone(self.told())
+        self.assertEqual(list(self.answer(hour=12)), ["systemMessage"])  # no parent tool
+        for parent in ("claude --model opus", "codex --no-daemon"):
+            with self.subTest(parent):
+                with open(self.cache, "w") as f:
+                    json.dump({"next": DAY + 1000 * HOUR, "latest": "1.1"}, f)
+                self.assertEqual(self.note(hour=12, parent=parent), NOTE % ("1.1", "1.0"))
+
+    def test_claude_code_says_if_the_session_is_attended(self):
+        # Claude Code sets the variable for its hooks: "1" in an interactive session, "0" with -p (live test in test_claude.py). It wins over the command line.
+        self.assertIsNone(self.note(hour=12, parent="claude", CLAUDE_CODE_SESSION_ATTENDED="0"))
+        self.assertIsNone(self.note(hour=12, parent="codex exec", CLAUDE_CODE_SESSION_ATTENDED="1"))  # inherited from a Claude Code shell: not for Codex
+        self.assertIsNone(self.told())
+        self.assertEqual(self.note(hour=12, parent="claude -p", CLAUDE_CODE_SESSION_ATTENDED="1"), NOTE % ("1.1", "1.0"))
+
+    def test_a_failure_of_the_parent_check_gives_the_line_and_no_note(self):
+        bin_folder = os.path.join(self.home, "fake-bin")
+        os.makedirs(bin_folder)
+        for name, text in (("ps", "#!/bin/sh\nexit 1\n"), ("ps-slow", "#!/bin/sh\n/bin/sleep 5\n"), ("ps-bad", "#!/bin/sh\necho 'x sh -c y'\n")):
+            with open(os.path.join(bin_folder, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(bin_folder, name), 0o755)
+        for name in ("ps", "ps-slow", "ps-bad", None):  # failing, too slow (the limit is 2 seconds), a bad parent number, no ps
+            with self.subTest(name):
+                folder = os.path.join(self.home, "path-" + str(name))
+                os.makedirs(folder)
+                if name:
+                    os.symlink(os.path.join(bin_folder, name), os.path.join(folder, "ps"))
+                self.assertIsNone(self.note(hour=12, PATH=folder))  # the stand-in and the hook start with full paths
+        self.assertIsNone(self.told())
+        self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))  # with the real ps
+
+    def test_codex_has_its_own_day(self):
+        folder = os.path.join(self.home, ".codex", "claude-code-setup")
+        os.makedirs(folder)
+        with open(folder + "/version", "w") as f:
+            f.write("1.0\n")
+        with open(folder + "/update-check.json", "w") as f:
+            json.dump({"next": DAY + 1000 * HOUR, "latest": "1.1"}, f)
+        self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))
+        self.assertEqual(self.note(hour=12, parent="codex", args=[folder]), NOTE % ("1.1", "1.0"))
+        self.assertIsNone(self.note(hour=13, parent="codex", args=[folder]))
+
+    def test_worker_and_no_newer_version(self):
+        self.assertIsNone(self.answer(hour=12, parent="claude", AGENT_ROLE="worker"))
+        self.install("1.1")
+        self.assertIsNone(self.answer(hour=12, parent="claude"))
+        self.assertIsNone(self.told())
+        self.install("1.0")
+        self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))  # the lead gets the note, also after the two sessions above
 
 
 if __name__ == "__main__":

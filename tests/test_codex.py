@@ -143,7 +143,7 @@ class Live(unittest.TestCase):
                "INSTALLER_REPO_RAW": self.url, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1", "GIT_CONFIG_NOSYSTEM": "1"}
         env.update({k: DEAD for n in ("http_proxy", "https_proxy", "all_proxy") for k in (n, n.upper())})
         env.update({"GIT_%s_%s" % (a, b): "t@example.com" for a in ("AUTHOR", "COMMITTER") for b in ("NAME", "EMAIL")})
-        return dict(env, **({"AGENT_ROLE": role} if role else {}), **more)
+        return dict(env, **({"AGENT_ROLE": role} if role else {}), **({"TZ": self.tz} if getattr(self, "tz", None) else {}), **more)
 
     def start(self, args, role=None):
         """The only place that starts Codex. Return the command and its environment after a check of the limits."""
@@ -324,6 +324,29 @@ class Live(unittest.TestCase):
         with open(self.codex + "/hooks/guard.py", "a") as f:
             f.write("# a new version of the script\n")
         self.assertIn("secret file", self.run_exec(calls, trust=False)[0][0])  # no new trust is necessary
+
+    def test_the_note_for_the_model_only_in_the_terminal(self):
+        """ADR-42: Codex accepts additionalContext at the start. codex exec gets only the line, the TUI gets the note one time a day."""
+        hour = time.gmtime().tm_hour
+        offset = (13 - hour) % 24  # a time zone where it is 13:00 now
+        self.tz = "<X>%+03d" % -(offset if offset <= 14 else offset - 24)  # POSIX: the sign is the opposite
+        note = "Tell the owner once, at the start of your first reply: inadarei's Claude Code Setup 999.0 is available"
+        self.run_exec([])
+        self.assertNotIn(note, json.dumps(self.server.requests))
+        cache = self.codex + "/claude-code-setup/update-check.json"
+        with open(cache) as f:
+            text = f.read()
+        self.assertIn('"latest": "999.0"', text)  # the hook ran
+        self.assertNotIn('"told": "2', text)  # and did not use up the day
+        for number in (1, 2):
+            self.server.calls[:], self.server.requests[:] = [], []
+            self.terminal(["--no-daemon", "-m", "gpt-6.3-astra", "go"], [("Trustallandcontinue", "2"), ("›2.Trustall", "\r")] if number == 1 else [], "ALL-DONE")
+            if number == 1:
+                self.assertIn(note, json.dumps(self.server.requests))
+            else:
+                self.assertNotIn(note, json.dumps(self.server.requests))  # one time a day
+        with open(cache) as f:
+            self.assertRegex(json.load(f)["told"], r"^\d{4}-\d{2}-\d{2}$")
 
     def test_the_update_check_does_not_change_the_trust_of_the_guard(self):
         with open(self.codex + "/config.toml", encoding="utf-8") as f:
