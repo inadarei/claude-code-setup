@@ -22,6 +22,10 @@ A powerful and safe Claude Code setup (with partial support for Antigravity/Code
 
 ## Key Principles / Why You Would Use It:
 
+> " When agents act across systems, trust isn’t built on blind autonomy. It’s built on system-enforced boundaries, visibility into evidence, and clear accountability." - Rachel Kobetz, EVP, Salesforce
+
+or more specifically: 
+
 1. **Safety:** - Human is in charge, of all decisions, of the entire plan. AI has to ask questions, push back, and show you a concrete plan before anything changes
 1. **Parallel work without chaos** - All code work happens in parallel, using sub-agents, exclusively in git worktrees. Lead agent only plans and researches.
 1. **Context doesn't get lost.** Full documentation, always up to date. Documentation is updated as work progresses.
