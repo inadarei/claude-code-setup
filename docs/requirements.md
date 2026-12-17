@@ -409,4 +409,5 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | A question accepts only `y`, `Y`, `n`, `N`, and Enter for the default. Other input asks again. Before, all other input was "no" without a message. |
 | 2026-12-16 | If it is not certain which lines are ours, the program changes nothing in the file and gives the manual solution. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
+| 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

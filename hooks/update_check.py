@@ -64,7 +64,8 @@ def download(result):
 
 def interactive():
     """True only in an interactive session of Claude Code or Codex. The hook has no terminal, and the input is the same in both modes (ADR-42).
-    Thus examine the command line of the tool: the parent process, or the one above it if a shell starts the hook. If it is not certain, the answer is False."""
+    The parent process (or the one above it, if a shell starts the hook) says which tool it is. Claude Code sets
+    CLAUDE_CODE_SESSION_ATTENDED for its hooks; without it, and for Codex, the command line says it. If it is not certain, the answer is False."""
     pid = os.getppid()
     for _ in range(2):
         out = subprocess.run(["ps", "-o", "ppid=,args=", "-p", str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2).stdout.decode("utf-8", "replace").split(None, 1)
@@ -74,6 +75,9 @@ def interactive():
         for i, word in enumerate(words[:2]):
             name = os.path.basename(word)
             if name == "claude":
+                attended = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+                if attended in ("0", "1"):
+                    return attended == "1"
                 return not any(w in ("-p", "--print") or w.startswith(("--print=", "--output-format", "--input-format")) for w in words[i + 1:])
             if name == "codex":
                 return not {"exec", "e"} & set(words[i + 1:])

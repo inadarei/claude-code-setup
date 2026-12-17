@@ -73,7 +73,7 @@ class Base(unittest.TestCase):
     def answer(self, args=(), parent=None, hour=None, day=0, **extra):
         """Return the JSON answer, or None. parent: the command line of the tool, for example "claude -p", that starts the hook.
         hour: the local hour on the fixed clock, on the day DAY + day. Without it, the real clock."""
-        env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK")}
+        env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK", "CLAUDE_CODE_SESSION_ATTENDED")}
         env.update({"HOME": self.home, "INSTALLER_REPO_RAW": "http://127.0.0.1:%d" % self.server.server_port, "no_proxy": "*", "TZ": TZ}, **extra)
         command = [sys.executable, HOOK, *args]
         if hour is not None:
@@ -281,6 +281,13 @@ class LoudNote(Base):
                 with open(self.cache, "w") as f:
                     json.dump({"next": DAY + 1000 * HOUR, "latest": "1.1"}, f)
                 self.assertEqual(self.note(hour=12, parent=parent), NOTE % ("1.1", "1.0"))
+
+    def test_claude_code_says_if_the_session_is_attended(self):
+        # Claude Code sets the variable for its hooks: "1" in an interactive session, "0" with -p (live test in test_claude.py). It wins over the command line.
+        self.assertIsNone(self.note(hour=12, parent="claude", CLAUDE_CODE_SESSION_ATTENDED="0"))
+        self.assertIsNone(self.note(hour=12, parent="codex exec", CLAUDE_CODE_SESSION_ATTENDED="1"))  # inherited from a Claude Code shell: not for Codex
+        self.assertIsNone(self.told())
+        self.assertEqual(self.note(hour=12, parent="claude -p", CLAUDE_CODE_SESSION_ATTENDED="1"), NOTE % ("1.1", "1.0"))
 
     def test_codex_has_its_own_day(self):
         folder = os.path.join(self.home, ".codex", "claude-code-setup")
