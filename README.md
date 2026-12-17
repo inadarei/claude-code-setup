@@ -22,6 +22,10 @@ A powerful and safe Claude Code setup (with partial support for Antigravity/Code
 
 ## Key Principles / Why You Would Use It:
 
+> " When agents act across systems, trust isn’t built on blind autonomy. It’s built on system-enforced boundaries, visibility into evidence, and clear accountability." - Rachel Kobetz, EVP, Salesforce
+
+or more specifically: 
+
 1. **Safety:** - Human is in charge, of all decisions, of the entire plan. AI has to ask questions, push back, and show you a concrete plan before anything changes
 1. **Parallel work without chaos** - All code work happens in parallel, using sub-agents, exclusively in git worktrees. Lead agent only plans and researches.
 1. **Context doesn't get lost.** Full documentation, always up to date. Documentation is updated as work progresses.
@@ -82,6 +86,8 @@ The installer never replaces your text. In `AGENTS.md`, it writes only one block
 - **Claude Code** (2.1.295 or later): start it in the top folder of the repository, and trust the folder.
 - **Codex:** trust the project. Then select "Trust all and continue" below "Hooks need review".
 - **Pi:** start it in the top folder of the repository, and trust the project.
+
+The guard needs `python3`. If it cannot run on a computer, it does not block the agent: the teammate sees a warning when a session starts, and the guard is off for that session. After an update from version 1.4 or earlier, each teammate trusts the Codex hooks one more time.
 
 **What teammates see:** Their usual session is a lead. In Claude Code and Pi, it cannot change code and gives the work to a worker. Tell your team about this before you commit.
 
@@ -222,7 +228,7 @@ Some things do not come back:
 4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, and `~/.pi/agent`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
 5. Delete the instructions in `~/.claude/CLAUDE.md`, and in `AGENTS.md` in `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, and `~/.grok`: the block between the two marker comments, with the markers. Keep the lines that you wrote in the block. Version 1.3 and earlier have no markers: compare the file with [our old text](https://github.com/inadarei/claude-code-setup/blob/v1.3/AGENTS.md), and keep your own lines.
 
-In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, and `.pi/extensions/`, and then delete our scripts. In `AGENTS.md`, delete the block.
+In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, and `.pi/extensions/`, and then delete our scripts: the folder `.claude-code-setup` (in version 1.4 and earlier, `guard.py` in `.claude/hooks/`, `.codex/hooks/`, and `.pi/claude-code-setup/`). In `AGENTS.md`, delete the block.
 
 ## For maintainers: make a release
 

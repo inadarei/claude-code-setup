@@ -201,7 +201,7 @@ class Live(unittest.TestCase):
         """Install into the project REPO, and remove it after the test."""
         r = subprocess.run(["sh", ROOT + "/installer.sh", "--project"], cwd=REPO, env=self.environment(INSTALLER_REPO_RAW="file://" + ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         self.assertEqual(r.returncode, 0, r.stdout.decode())
-        self.addCleanup(subprocess.run, "rm -rf .codex .pi .claude AGENTS.md .gitignore", shell=True, cwd=REPO, check=True)
+        self.addCleanup(subprocess.run, "rm -rf .codex .pi .claude .claude-code-setup AGENTS.md .gitignore", shell=True, cwd=REPO, check=True)
 
     def without_our_settings(self):
         """A teammate without the installation in the home folder: only the false model and the trust stay."""
@@ -232,6 +232,25 @@ class Live(unittest.TestCase):
         self.assertTrue(os.path.exists(REPO + "/w"))
         os.unlink(REPO + "/w")
         self.assertNotIn("by-a-worker", subprocess.run(["git", "log", "--format=%s"], cwd=REPO, stdout=subprocess.PIPE, check=True).stdout.decode())  # a limit in the documentation
+
+    def test_a_project_guard_that_cannot_run_does_not_block(self):
+        """ADR-41: the tool call continues, also after the timeout of 10 seconds. A guard that works refuses."""
+        self.without_our_settings()
+        self.project()
+        guard = REPO + "/.claude-code-setup/guard.py"
+        with open(guard, encoding="utf-8") as f:
+            good = f.read()
+        for name, text in (("a merge conflict", "<<<<<<< HEAD\n" + good), ("a slow guard", "import time\ntime.sleep(30)\n" + good)):
+            with self.subTest(name):
+                write(guard, text)
+                start = time.time()
+                results, _ = self.run_exec([self.shell("cat .env"), self.shell("cat a.txt")])
+                self.assertIn(SECRET, results[0])
+                self.assertIn("HELLO", results[1])
+                if name == "a slow guard":
+                    self.assertGreater(time.time() - start, 9)
+        write(guard, good)
+        self.assertIn("secret file", self.run_exec([self.shell("cat .env")])[0][0])
 
     def test_project_and_home_folder(self):
         self.project()

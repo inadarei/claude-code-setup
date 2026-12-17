@@ -8,6 +8,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 |---|---|
 | `AGENTS.md` | The only source of the agent instructions. The installer copies it for each tool. |
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
+| `hooks/guard.sh` | The launcher of the guard in a project (ADR-41). Each tool starts it. It starts `guard.py`, and never blocks if the guard cannot run. |
 | `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, or Pi session starts. |
 | `VERSION` | The version of the setup. |
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
@@ -233,9 +234,9 @@ Numbers that are missing here are in "Replaced decisions".
 - **`AGENTS.md`:** Our text is in one block between the lines `<!-- inadarei-claude-code-setup: start -->` and `<!-- inadarei-claude-code-setup: end -->`. The installer changes only this block. If the markers are not one correct pair, it changes nothing in the file and reports it.
 - **`CLAUDE.md`:** Claude Code reads `AGENTS.md` only if there is no `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md` in the folder or above it. If the project has one of the first two, the installer offers to add an import of `AGENTS.md`. For the other cases, it only shows a warning, because those files do not belong to the team.
 - **Backups:** They are in `claude-code-setup-backups/` in the Git folder (`.git`). Git never commits this folder, so no rule about the state of the file is necessary.
-- **Claude Code:** `.claude/settings.json` gets the guard hook and the `deny` rules. The command uses `${CLAUDE_PROJECT_DIR}`. This is the folder where the session starts. Claude Code reads the project file only from this same folder. Thus a session that starts in a subfolder does not have the guard of the project.
-- **Pi:** The project gets the extension and its own `guard.py` in `.pi/`. Pi reads `.pi/` only in the folder where it starts, and only after the user trusts the project. The installer writes `PROJECT = true` into the extension. Thus the extension knows its `guard.py` without its own location (ADR-34). This copy does not do the update check.
-- **Codex, hook:** `.codex/hooks.json` contains the guard hook. The command finds the script from the top folder of the Git repository, as the vendor documentation recommends. Each user must trust the project and the hook. After an update of `guard.py`, no new trust is necessary.
+- **Claude Code:** `.claude/settings.json` gets the guard hook and the `deny` rules. The command uses `${CLAUDE_PROJECT_DIR}`. Since ADR-41, the hooks start `guard.sh`. This is the folder where the session starts. Claude Code reads the project file only from this same folder. Thus a session that starts in a subfolder does not have the guard of the project.
+- **Pi:** Since ADR-41, the extension starts `.claude-code-setup/guard.sh`. Before, the project had the extension and its own `guard.py` in `.pi/`. Pi reads `.pi/` only in the folder where it starts, and only after the user trusts the project. The installer writes `PROJECT = true` into the extension. Thus the extension knows its `guard.py` without its own location (ADR-34). This copy does not do the update check.
+- **Codex, hook:** `.codex/hooks.json` contains the guard hook (since ADR-41, through `guard.sh`). The command finds the script from the top folder of the Git repository, as the vendor documentation recommends. Each user must trust the project and the hook. After an update of `guard.py`, no new trust is necessary.
 - **Codex, command rules:** The project gets only our rules with `prompt` and `forbidden`. A rule with `allow` runs a command outside the sandbox. In the home folder, the profile `lead` limits what the agent can write. In a project without this profile, an agent could write a Git hook of the repository and then start it outside the sandbox with `git commit`.
 - **Codex, no lead profile:** The values of a project have a higher priority than the file of `-p worker`. A project with `default_permissions = "lead"` would thus also limit each worker, and a worker could not write code. Codex also reads `worker.config.toml` only from the home folder. Thus a project cannot give the limits of the lead or the worker profile. We do not build a workaround. Without the installation in the home folder, `codex -p worker` starts with no error and uses the Codex settings of the user. With the default settings, the worker can write in the project and the hook limits it, but the sandbox stops `git commit`, and Codex asks for an approval. `codex exec` cannot ask, so there the commit fails (live session).
 - **Antigravity and Grok:** They read `AGENTS.md` from the project. There is no enforcement.
@@ -246,7 +247,7 @@ Numbers that are missing here are in "Replaced decisions".
   - A copy in the home folder from version 1.1 or earlier does not know this list. Until it is updated, Pi can ask two times and can refuse a `grep` search in a folder.
 - **Instructions two times:** A user with both installations gets our text two times in each session. It has approximately 7,400 characters, thus approximately 1,900 more tokens (4 characters for each token). We accept this in this version.
 - **No update notice:** The project does not have `update_check.py`. The team updates with the same command.
-- **Alternatives:** One `guard.py` for all tools in the project would be possible. Three copies have no connection between the tools, so a team can delete the folder of a tool that it does not use.
+- **Alternatives:** One `guard.py` for all tools in the project would be possible. Three copies have no connection between the tools, so a team can delete the folder of a tool that it does not use. ADR-41 replaces this decision: there is now one copy.
 
 ### ADR-37: The guard follows the folder, examines `eval`, and knows more commands
 
@@ -328,6 +329,24 @@ Numbers that are missing here are in "Replaced decisions".
 - **Without `python3`:** The shell makes a new file with the block, without codes. It does not change a file that exists.
 - **Alternatives:** Write only the version into the block, and download the text of this version: see "Codes of our lines". Put the old texts into the repository: simple, but the files stay there always, and they are already in the tags. Rename the full file with a better message: the text of the user still stops operating.
 
+### ADR-41: In a project, one launcher starts the guard, and a guard that cannot run does not block
+
+- **Date:** 2026-12-16
+- **Context:** In a project, each teammate has a different computer. Before this decision, a guard that could not run blocked each tool call in Claude Code and Pi: no `python3`, the `python3` of a Mac without the developer tools (it only opens an installation window), a missing or damaged `guard.py`, or a merge conflict in it. The owner decided: blocking is the worst result. A guard that operates still refuses as before.
+- **Decision:** The project has one folder `.claude-code-setup/` with `guard.sh` and the only copy of `guard.py`. The hooks of Claude Code and Codex, and the extension of Pi, start `guard.sh` in the same way. The configuration of a tool contains no other shell logic. This replaces the three copies of ADR-36 (`.claude/hooks/guard.py`, `.codex/hooks/guard.py`, and `.pi/claude-code-setup/guard.py`).
+- **`guard.sh <tool>`:** It gets one tool call and prints the answer of `guard.py`, or nothing. It always exits with status 0. Nothing is the answer "continue".
+- **`guard.sh <tool> start`:** At the start of a session, it gives `guard.py` a question with a known answer: `cat .env` must be refused. If the answer is not a refusal, it prints a `systemMessage` with the reason. Thus the teammate sees one warning, not a message for each call.
+- **The Mac placeholder:** On a Mac without the developer tools, `/usr/bin/python3` exists, but only opens a window. `guard.sh` thus first asks `xcode-select -p`. If there are no developer tools, it does not start `python3`.
+- **The entries:** `sh "<folder>/.claude-code-setup/guard.sh" <tool> || exit 0`, with the argument `start` for the `SessionStart` entry. The part `|| exit 0` also continues if `guard.sh` is missing or damaged. Claude Code has no `onFailure` in the entry, so a timeout continues. The folder is `${CLAUDE_PROJECT_DIR}` for Claude Code and `$(git rev-parse --show-toplevel)` for Codex.
+- **Pi:** The project copy of the extension starts `sh .claude-code-setup/guard.sh pi` in the folder of the session. If there is no correct answer, or after the timeout of 10 seconds, the call continues. At the start of a session, it shows the warning of `guard.sh pi start`. The copy in the home folder still blocks, because the user installed it on their own computer.
+- **Trust in Codex:** Codex asks for the trust of a changed entry. The entries do not contain the guard, so a later change of `guard.sh` or `guard.py` needs no new trust. After this upgrade, each teammate trusts the hooks one more time.
+- **Upgrade:** The installer writes the new entries, and replaces our old entries for `.claude/hooks/guard.py` and `.codex/hooks/guard.py`. Only after this does it delete our three old copies, only if they are ours, and only if no entry names them. If the user keeps an old entry, the installer updates its copy.
+- **Removal:** The shared folder is a separate last step. It is removed only if no entry and no extension uses `guard.sh`.
+- **Python 3.6 and 3.7:** Some computers have an old `python3`. `guard.py` does not use `shlex.join` (Python 3.8) any more.
+- **No Windows:** We do not support Windows. There is no special code for it.
+- **Home folder:** It does not change. There, a guard that cannot run still blocks, because the user installs it on their own computer and sees the cause.
+- **Alternatives:** Put the shell logic into each entry: three different texts with the same logic, and Pi has no shell entry. Keep three copies: an upgrade of one tool is then possible without the others, but a teammate can get three different versions.
+
 ### ADR-42: The model tells the owner about a new version, one time a day
 
 - **Date:** 2026-12-16
@@ -356,6 +375,7 @@ Do not use these solutions again without a new reason. The full text is in the G
 | ADR-1 | Move the installer to the root of the repository | Done. No open decision. |
 | ADR-2, ADR-26 | Put the settings in `~/.claude/settings.local.json` | Claude Code does not read it in project folders. See ADR-27. |
 | ADR-4 | Replace files and never merge | Settings files are now merged. See ADR-28. |
+| ADR-36 (only the three copies of `guard.py`) | One copy of the guard in each tool folder of a project | One copy and one launcher. See ADR-41. |
 | ADR-28, ADR-39 (only the instructions) | Replace the full `CLAUDE.md` or `AGENTS.md`, and rename it at the removal | The text of the user also went. See ADR-40. |
 | ADR-9 to ADR-13, ADR-16 to ADR-20 | A `delegate` command, a policy script, sandboxes, and plugins | Too large. ADR-22 replaces this design. The branch `v3` contains it, but only on the computer of the owner. |
 | ADR-14 | Remove all global `ask` rules | The rules for `rm` and `git push` are removed. ADR-33 also replaces the rules for `sudo` and `brew`. |

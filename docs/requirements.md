@@ -247,13 +247,12 @@ The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs 
 |---|---|---|
 | `AGENTS.md` | Our instructions in one block. In a new file, also the section "About this project". | Asks, then changes only our block |
 | `CLAUDE.md` or `.claude/CLAUDE.md` | An import of `AGENTS.md` | Only if the file exists and does not load `AGENTS.md`: asks, then adds one line |
-| `.claude/settings.json` | The guard hook and the "never read" rules | Asks, then adds only our entries |
-| `.claude/hooks/guard.py` | The guard | Replaces |
-| `.codex/hooks.json` | The guard hook | Asks, then adds only our entry |
-| `.codex/hooks/guard.py` | The guard | Replaces |
+| `.claude-code-setup/guard.sh` | The launcher of the guard, for all tools | Replaces |
+| `.claude-code-setup/guard.py` | The guard, the only copy in the project | Replaces |
+| `.claude/settings.json` | The guard hook, the start check, and the "never read" rules | Asks, then adds only our entries |
+| `.codex/hooks.json` | The guard hook and the start check | Asks, then adds only our entries |
 | `.codex/rules/claude-code-setup.rules` | Our command rules that ask or forbid | Replaces |
 | `.pi/extensions/inadarei-claude-code-setup.ts` | The extension | Replaces |
-| `.pi/claude-code-setup/guard.py` | The guard | Replaces |
 | `.gitignore` | The line `.claude/worktrees/` | Only if Git does not ignore this folder: asks, then adds the line |
 
 The installer asks only if the file exists.
@@ -272,6 +271,10 @@ The installer asks only if the file exists.
 | P10 | At the end, the installer lists the files, the steps that each teammate does one time, and the next step: examine the changes and commit them. A second run prints "Everything is up to date." The same command updates the project. |
 | P11 | The installer does not add the agent teams variable or the update check, and it never changes `.claude/settings.local.json`. |
 | P12 | If a user also has the installation in the home folder, there is only one question for each call, and the stricter answer wins. |
+| P13 | A guard that cannot run never blocks a tool call in a project. This applies to: no `python3`, the `python3` placeholder of a Mac without the developer tools, a missing or damaged `guard.py` or `guard.sh`, a merge conflict, a crash, and a timeout. The teammate gets one warning when a session starts. A guard that operates refuses as before. |
+| P14 | An update of a project from version 1.2, 1.3, or 1.4 replaces our old entries and then deletes our three old copies of `guard.py`. It deletes a copy only if it is ours and no entry names it. The question says that the new entries do not block. |
+| P15 | After an installation or an update with new Codex entries, the installer tells the user that each teammate must trust the Codex hooks one more time. A later change of `guard.sh` or `guard.py` needs no new trust. |
+| P16 | `guard.py` operates with Python 3.6 and later. |
 
 ### What operates from a project
 
@@ -290,8 +293,8 @@ The installer asks only if the file exists.
 - **Start folder:** Start Claude Code and Pi in the top folder of the repository. In a subfolder, they read the instructions, but not the guard.
 - **Trust:** Without the trust, Codex and Pi do not load the guard. `pi -p` and `codex exec` do not ask for the trust. Claude Code asks in a terminal session, and `claude -p` runs the hooks without a question.
 - **Codex:** There are no sandbox profiles in a project. The lead can thus change code. A worker uses the Codex settings of the user. With the default settings, it can write code, but `git commit` needs an approval, and it fails in `codex exec`. For the full function, the teammate also installs the setup into the home folder.
-- **`python3`:** Each teammate needs it. Without it, Claude Code and Pi block each tool call.
-- **Worktrees:** A worktree or a branch from before the installation does not have the files. In Codex, the missing script then blocks each tool call.
+- **`python3`:** Each teammate needs it for the guard. Without it, the guard is off, and the teammate sees a warning at the start of each session. No tool call is blocked.
+- **Worktrees:** A worktree or a branch from before the installation does not have the files. The guard is then off in that worktree, without a warning in Claude Code and Codex, because `guard.sh` is also missing.
 - **CI and cloud sessions:** A session without `AGENT_ROLE=worker` is a lead, and cannot change code. If a CI job or a cloud session must write code, set the environment variable `AGENT_ROLE=worker` for it. It then has the limits of a worker, for example no push to `main`. In print mode, Pi also needs `--approve` to load the files of the project.
 - **The two installations together:** See ADR-36. The instructions are loaded two times: approximately 1,900 more tokens in each session.
 
@@ -319,10 +322,11 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | Home | Codex: lead profile, guard, update check, rules, and worker settings | In `config.toml`: our hook entries, `default_permissions = "lead"`, and the profile `lead`. Then `hooks/guard.py`, `hooks/update_check.py`, `rules/claude-code-setup.rules`, the files in `claude-code-setup/`. `worker.config.toml` is renamed to a backup, with all changes of the user in it. |
 | Home | Pi: guard and update check | The extension, also with its old name. Then the files in `claude-code-setup/`. |
 | Home | Instructions, one step for each tool | Only our text in `CLAUDE.md` or `AGENTS.md`. If nothing of the user is in the file, the file is deleted. |
-| Project | Claude Code: guard | Our hook entry in `.claude/settings.json`. Then `.claude/hooks/guard.py`. |
+| Project | Claude Code: guard | Our hook entries in `.claude/settings.json`. Then `.claude/hooks/guard.py` of version 1.2 to 1.4. |
 | Project | Claude Code: "never read" rules | As above, in `.claude/settings.json` |
-| Project | Codex: guard and rules | Our entry in `.codex/hooks.json`. Then `.codex/hooks/guard.py` and `.codex/rules/claude-code-setup.rules`. |
-| Project | Pi: guard | The extension. Then the files in `.pi/claude-code-setup/`. |
+| Project | Codex: guard and rules | Our entries in `.codex/hooks.json`. Then `.codex/rules/claude-code-setup.rules`, and `.codex/hooks/guard.py` of version 1.2 to 1.4. |
+| Project | Pi: guard | The extension. Then the files in `.pi/claude-code-setup/` of version 1.2 to 1.4. |
+| Project | The shared guard | `.claude-code-setup/guard.sh` and `guard.py`, only if no entry and no extension uses them any more |
 | Project | Instructions | Only our text in `AGENTS.md`. Lines of the project in our block stay. |
 
 ### Requirements
@@ -408,6 +412,8 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | The model tells the owner about a new version, one time a day, at the first session from 11:00. The grey line stays in each session. |
 | 2026-12-16 | A question accepts only `y`, `Y`, `n`, `N`, and Enter for the default. Other input asks again. Before, all other input was "no" without a message. |
 | 2026-12-16 | If it is not certain which lines are ours, the program changes nothing in the file and gives the manual solution. |
+| 2026-12-16 | In a project, a guard that cannot run never blocks. Blocking is the worst result. The teammate gets one warning when a session starts. |
+| 2026-12-16 | A project has one launcher `guard.sh` and one `guard.py` for all tools. We do not support Windows. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
 | 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |

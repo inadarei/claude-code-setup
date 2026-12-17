@@ -143,12 +143,11 @@ ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}],
 }
-# The folder where the session starts. Claude Code reads the project settings only there.
-PROJECT_ENTRY = dict(ENTRY, hooks=[dict(ENTRY["hooks"][0], command='python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.py"')])
-CODEX_ENTRY = {
-    "matcher": "*",
-    "hooks": [{"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/guard.py" codex', "timeout": 10}],
-}
+# In a project, one launcher starts the guard (ADR-41). A guard that cannot run does not block: no onFailure.
+# The folder: Claude Code reads the project settings only where the session starts. Codex can start in a subfolder.
+LAUNCHER = {"claude": 'sh "${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh" claude%s || exit 0',
+            "codex": 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" codex%s || exit 0'}
+OLD_COPIES = {"claude": ".claude/hooks/guard.py", "codex": ".codex/hooks/guard.py"}  # versions 1.2 to 1.4
 START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
 NOTE = "<!-- Write your own text outside this block. Codes of our lines, for the next update: %s -->"
 WORKTREES = ".claude/worktrees/"
@@ -209,16 +208,34 @@ timeout = 10
 """
 
 
+def project_hooks(data, tool, matcher):
+    """Add the two entries that start guard.sh, and remove our old entry. Return the names of the changes."""
+    data, old = remove_hooks(json.dumps(data), OLD_COPIES[tool])
+    hooks, lines = data.setdefault("hooks", {}), []
+    for event, match, argument, name in (("PreToolUse", matcher, "", "the guard hook: it starts .claude-code-setup/guard.sh. If the guard cannot run, the call continues"),
+                                         ("SessionStart", "startup|resume", " start", "the start check: a warning when a session starts, if the guard cannot run")):
+        entries = hooks.setdefault(event, [])
+        if not isinstance(entries, list):
+            raise ValueError("%s is not a list" % event)
+        command = LAUNCHER[tool] % argument
+        if not any(h.get("command") == command for e in entries for h in e.get("hooks", [])):
+            entries.append({"matcher": match, "hooks": [{"type": "command", "command": command, "timeout": 10}]})
+            lines.append(name)
+    return data, lines + ["remove our old guard hook: it blocked each tool call if the guard could not run. The new entries never block"] * bool(old)
+
+
 def claude(text, update, asks, project=False):
     """Return the new text, the names of the missing entries, and the removed rules.
     update: the script of the update check is installed. asks: the new guard.py is installed."""
     data = json.loads(text) if text is not None else {}
     missing = []
+    if project:
+        data, missing = project_hooks(data, "claude", ENTRY["matcher"])
     entries = data.get("hooks", {}).get("PreToolUse", [])
     if not isinstance(entries, list):
         raise ValueError("PreToolUse is not a list")
-    if not any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
-        data.setdefault("hooks", {})["PreToolUse"] = entries + [PROJECT_ENTRY if project else ENTRY]
+    if not project and not any(".claude/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        data.setdefault("hooks", {})["PreToolUse"] = entries + [ENTRY]
         missing.append("the guard hook")
     entries = data["hooks"].get("SessionStart", [])
     if not isinstance(entries, list):
@@ -248,14 +265,8 @@ def claude(text, update, asks, project=False):
 
 
 def codex_hooks(text):
-    data = json.loads(text) if text is not None else {}
-    entries = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if not isinstance(entries, list):
-        raise ValueError("PreToolUse is not a list")
-    if any(".codex/hooks/guard.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
-        return text, []
-    entries.append(CODEX_ENTRY)
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", ["the guard hook"]
+    data, lines = project_hooks(json.loads(text) if text is not None else {}, "codex", "*")
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n", lines) if lines else (text, [])
 
 
 def read(path):
@@ -596,7 +607,7 @@ def starts(command, script):
     return False
 
 
-LABELS = {"guard.py": "the guard hook", "update_check.py": "the update check"}
+LABELS = {"guard.py": "the guard hook", "guard.sh": "the guard hook", "update_check.py": "the update check"}
 
 
 def remove_hooks(text, *scripts):
@@ -607,7 +618,7 @@ def remove_hooks(text, *scripts):
         for e in entries:
             stay = []
             for h in e.get("hooks", []):
-                names = [LABELS[os.path.basename(s)] for s in scripts if starts(h.get("command", ""), s)]
+                names = ["the start check" if s.endswith("guard.sh") and event == "SessionStart" else LABELS[os.path.basename(s)] for s in scripts if starts(h.get("command", ""), s)]
                 lines += ["%s (%s)" % (n, event) for n in names]
                 stay += [] if names else [h]
             if stay or stay == e.get("hooks", []):
@@ -772,12 +783,13 @@ def summary(kind, path, old, lines, removed):
     """The text before the answer. The shell adds [N/y]. removed: the names in the removed "ask first" rules."""
     home = os.path.expanduser("~")
     path = "~" + path[len(home):] if path.startswith(home + "/") else path
+    if removed or any(x.startswith("remove ") for x in lines):
+        lines = [x if x.startswith("remove ") else "add " + x for x in lines]
     if removed:
-        lines = ["add " + x for x in lines]
         lines.append('remove the "ask first" rule%s for %s: the guard hook now asks, but only if a command really runs %s, not for text' % (
             "s" if removed[1:] else "", " and ".join(removed), "them" if removed[1:] else "it"))
     one = len(lines) == 1
-    if kind not in ("codex", "old") and not removed and START not in old:
+    if kind not in ("codex", "old") and not lines[-1].startswith("remove ") and START not in old:
         need = "one addition" if one else "a few additions"
         stay = "All your existing settings stay." if kind in JSON_KINDS else "All other text stays."
         question = "Should I add it" if one else "Should I add them"
@@ -1116,7 +1128,7 @@ remove_old_extension() {
     note="the old name of our Pi extension; the new name is ${extension##*/}"
     [ ! -L "$old" ] || note="$note; only the link is removed, its target stays"
     if rm -f "$old"; then
-        removed="$old ($note)"
+        add_removed "$old ($note)"
         pi_added=yes
     else
         add_failed "$old (cannot remove the old Pi extension; Pi loads it and the new one)"
@@ -1200,11 +1212,12 @@ warn_claude_md() {
 install_project() {
     extension=.pi/extensions/inadarei-claude-code-setup.ts
     rules=.codex/rules/claude-code-setup.rules
-    ours=".claude/hooks/guard.py .codex/hooks/guard.py $rules .pi/claude-code-setup/guard.py $extension"
+    ours=".claude-code-setup/guard.sh .claude-code-setup/guard.py $rules $extension"
+    old_copies=".claude/hooks/guard.py .codex/hooks/guard.py .pi/claude-code-setup/guard.py" # versions 1.2 to 1.4
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
     # shellcheck disable=SC2086 # our file names have no spaces
-    out=$(python3 -I "$merge" outside . $ours AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json .gitignore </dev/null)
+    out=$(python3 -I "$merge" outside . $ours $old_copies AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json .gitignore </dev/null)
     if [ -n "$out" ]; then
         warn "Error: these files lead out of the project. Nothing is changed."
         warn "$out"
@@ -1212,17 +1225,19 @@ install_project() {
     fi
 
     fetch_hook guard.py
+    fetch hooks/guard.sh "$tmp_dir/guard.sh"
     fetch codex/claude-code-setup.rules "$tmp_dir/codex.rules"
     fetch pi/inadarei-claude-code-setup.ts "$tmp_dir/pi.ts"
     # An allow rule runs a command outside the sandbox. In a project, that is not safe (ADR-36).
     grep -v 'decision="allow"' "$tmp_dir/codex.rules" >"$tmp_dir/claude-code-setup.rules" 2>/dev/null
     sed 's/^const PROJECT = false;/const PROJECT = true;/' "$tmp_dir/pi.ts" >"$tmp_dir/inadarei-claude-code-setup.ts" 2>/dev/null
     if [ ! -s "$agents" ] || [ ! -s "$tmp_dir/guard.py" ] || ! grep -q 'decision="prompt"' "$tmp_dir/claude-code-setup.rules" ||
+        ! grep -q "^# Part of inadarei's Claude Code Setup. Starts guard.py" "$tmp_dir/guard.sh" || ! sh -n "$tmp_dir/guard.sh" ||
         ! grep -q '^const PROJECT = true;' "$tmp_dir/inadarei-claude-code-setup.ts"; then
         warn "Error: a download failed. Nothing is changed."
         exit 1
     fi
-    if ! mkdir -p .claude/hooks .codex/hooks .codex/rules .pi/claude-code-setup .pi/extensions; then
+    if ! mkdir -p .claude-code-setup .claude .codex/rules .pi/extensions; then
         warn "Error: cannot make the folders in $(pwd -P)."
         exit 1
     fi
@@ -1236,17 +1251,18 @@ install_project() {
     if [ -e "$claude_md" ] && grep -q 'inadarei-claude-code-setup: start' AGENTS.md 2>/dev/null; then
         merge_settings claude-md "$claude_md" "$agents"
     fi
-    # An entry without a good script blocks all tools.
-    if install_hook .claude/hooks/guard.py; then
+    # The entries need both files. Without them, the guard is off, but it does not block (ADR-41).
+    codex_changed=no
+    if replace_file "$tmp_dir/guard.sh" .claude-code-setup/guard.sh && install_hook .claude-code-setup/guard.py &&
+        grep -q "^# Part of inadarei's Claude Code Setup. Starts guard.py" .claude-code-setup/guard.sh; then
         merge_settings claude-project .claude/settings.json "$agents"
-    fi
-    if install_hook .codex/hooks/guard.py; then
-        merge_settings codex-hooks .codex/hooks.json "$agents"
-    fi
-    replace_file "$tmp_dir/claude-code-setup.rules" "$rules"
-    if install_hook .pi/claude-code-setup/guard.py; then
+        merge_settings codex-hooks .codex/hooks.json "$agents" && codex_changed=yes
         replace_file "$tmp_dir/inadarei-claude-code-setup.ts" "$extension"
     fi
+    replace_file "$tmp_dir/claude-code-setup.rules" "$rules"
+    remove_old_copy .claude/hooks/guard.py .claude/settings.json .claude/settings.local.json
+    remove_old_copy .codex/hooks/guard.py .codex/hooks.json .codex/config.toml
+    remove_old_copy .pi/claude-code-setup/guard.py .pi/extensions/*.ts
     # The global ignore file of this user does not help the team.
     git -c core.excludesFile=/dev/null check-ignore -q .claude/worktrees/x || merge_settings gitignore .gitignore "$agents"
 
@@ -1263,13 +1279,17 @@ install_project() {
     if [ -n "$installed" ]; then
         cat <<'TEXT'
 
-Each teammate needs python3, and does this one time:
+Each teammate needs python3 for the guard. Without it, the guard is off, but it blocks nothing: a warning appears when a session starts.
+Each teammate does this one time:
   - Claude Code: start it in the top folder of the repository, and trust the folder.
   - Codex: trust the project. Then select "Trust all and continue" below "Hooks need review".
   - Pi: start it in the top folder of the repository, and trust the project.
 In Claude Code and Pi, a usual session now cannot change code: it gives the work to a worker.
 A CI job or a cloud session that must write code needs the environment variable AGENT_ROLE=worker.
 TEXT
+        if [ "$codex_changed" = yes ]; then
+            printf '\nThe Codex hook entries are new or changed: each teammate trusts them one time. Later updates of guard.sh and guard.py need no new trust.\n'
+        fi
         if [ "$new_agents" = yes ]; then
             printf '\nGive this sentence to an agent: "Read this repository and complete the section '\''About this project'\'' in AGENTS.md."\n'
             printf 'In Claude Code and Pi, a worker must make this change: the guard refuses AGENTS.md for your usual session.\n'
@@ -1280,10 +1300,32 @@ TEXT
     exit 0
 }
 
+# remove_old_copy <copy of guard.py> <files with entries...>: the copies of versions 1.2 to 1.4 (ADR-41).
+# Delete a copy only if it is ours and no entry names it. If an entry still names it, update it.
+remove_old_copy() {
+    copy=$1
+    shift
+    [ -e "$copy" ] || return 0
+    case "$copy" in
+        .pi/*) pattern='".pi", "claude-code-setup"' ;;
+        *) pattern=$copy ;;
+    esac
+    if grep -Fq "$pattern" "$@" 2>/dev/null; then
+        install_hook "$copy"
+    elif is_ours "$copy"; then
+        if rm -f "$copy"; then
+            add_removed "$copy (the old copy of the guard)"
+            rmdir "${copy%/*}" 2>/dev/null
+        else
+            add_failed "$copy (cannot delete the old copy)"
+        fi
+    fi
+}
+
 # show_results: the lists at the end of each installation.
 show_results() {
     [ -z "$installed" ] || printf '\nInstalled:%s\n' "$installed"
-    [ -z "$removed" ] || printf '\nRemoved:\n  %s\n' "$removed"
+    [ -z "$removed" ] || printf '\nRemoved:%s\n' "$removed"
     [ -z "$skipped" ] || printf '\nSkipped (file exists, not changed):%s\n' "$skipped"
     [ -z "$failed" ] || printf '\nFailed:%s\n' "$failed" >&2
     if [ "$complete$installed$removed$skipped$failed" = yes ]; then
@@ -1312,6 +1354,7 @@ is_ours() {
     [ -f "$1" ] || return 1
     case "${1##*/}" in
         guard.py) sign='It is a guard against drift, not a security boundary.' ;;
+        guard.sh) sign="# Part of inadarei's Claude Code Setup. Starts guard.py" ;;
         update_check.py) sign='if a newer version of claude-code-setup exists' ;;
         claude-code-setup.rules) sign='# Command rules of claude-code-setup.' ;;
         worker.config.toml) sign='# Codex settings for a worker of claude-code-setup.' ;;
@@ -1536,8 +1579,8 @@ rules_step() {
 pi_files() {
     new_step
     for f in "$1/inadarei-claude-code-setup.ts" "$1/claude-code-setup.ts"; do
-        if ! take "$f" && grep -q 'guard\.py' "$f" 2>/dev/null; then
-            blocked="$(short "$f") is not our file, but it names guard.py. Delete it first"
+        if ! take "$f" && grep -q 'guard\.py\|guard\.sh' "$f" 2>/dev/null; then
+            blocked="$(short "$f") is not our file, but it names our guard. Delete it first"
         fi
     done
     take_folder "$2"
@@ -1593,20 +1636,38 @@ home_steps() {
     instructions_step "Grok" "$grok_dir/AGENTS.md"
 }
 
+# launcher_used <files...>: true if one of the files starts our launcher of the guard (ADR-41).
+launcher_used() { grep -Fq '.claude-code-setup/guard.sh' "$@" 2>/dev/null; }
+
 project_steps() {
+    launcher=".claude-code-setup/guard.sh
+" # the entries go in the steps of each tool. The launcher goes in the last step.
     new_step
-    take_script .claude/hooks/guard.py
+    take_script .claude/hooks/guard.py # versions 1.2 to 1.4
+    scripts="$scripts$launcher"
     edit hooks .claude/settings.json
     not_changed .claude/settings.local.json guard.py
     do_step "Claude Code: guard"
     rules_step .claude/settings.json
     new_step
     take_script .codex/hooks/guard.py
+    scripts="$scripts$launcher"
     take .codex/rules/claude-code-setup.rules
     edit hooks .codex/hooks.json
     not_changed .codex/config.toml guard.py
     do_step "Codex: guard and rules"
     pi_files .pi/extensions .pi/claude-code-setup ""
+    new_step
+    take_folder .claude-code-setup
+    if launcher_used .claude/settings.local.json .codex/config.toml; then
+        blocked=".claude/settings.local.json or .codex/config.toml starts .claude-code-setup/guard.sh, and the uninstaller never changes these files. Delete that entry first"
+    elif [ "$phase" = work ] && launcher_used .claude/settings.json .codex/hooks.json .pi/extensions/*.ts; then
+        [ -z "$deletes" ] || skipped="$skipped
+  The shared guard (an entry of an earlier step still uses it)"
+        deletes=""
+        folder=""
+    fi
+    do_step "The shared guard"
     new_step
     instructions_kind AGENTS.md
     edit agents AGENTS.md
@@ -1629,7 +1690,7 @@ other_place() {
     fi
     top=$(git rev-parse --show-toplevel 2>/dev/null)
     [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" != "$(cd "$HOME" && pwd -P)" ] || return 0
-    for f in "$top/.claude/hooks/guard.py" "$top/.codex/hooks/guard.py" "$top/.pi/claude-code-setup/guard.py"; do
+    for f in "$top/.claude-code-setup/guard.py" "$top/.claude/hooks/guard.py" "$top/.codex/hooks/guard.py" "$top/.pi/claude-code-setup/guard.py"; do
         if is_ours "$f"; then
             printf '\nThe setup is also in the project %s. It is not changed. To remove it, use --project --uninstall there.\n' "$top"
             return
@@ -1659,7 +1720,7 @@ always_kept() {
 uninstall() {
     write_merge_script "$tmp_dir/merge.py"
     if [ "$project" = yes ]; then
-        out=$(python3 -I "$tmp_dir/merge.py" outside . .claude/hooks/guard.py .claude/settings.json .codex/hooks/guard.py .codex/hooks.json \
+        out=$(python3 -I "$tmp_dir/merge.py" outside . .claude-code-setup/guard.sh .claude-code-setup/guard.py .claude/hooks/guard.py .claude/settings.json .codex/hooks/guard.py .codex/hooks.json \
             .codex/rules/claude-code-setup.rules .pi/claude-code-setup/guard.py .pi/extensions/inadarei-claude-code-setup.ts AGENTS.md </dev/null)
         if [ -n "$out" ]; then
             warn "Error: these files lead out of the project. Nothing is changed."
