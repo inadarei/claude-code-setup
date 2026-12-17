@@ -10,6 +10,12 @@ Claude Code: secret files only in shell commands (ADR-37). Its permission rules 
 """
 import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
 
+
+def join(words):
+    """shlex.join, which Python 3.6 and 3.7 do not have."""
+    return " ".join(shlex.quote(word) for word in words)
+
+
 CODEX, PI = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"]
 ASK_FIRST = {"sudo", "brew"}
 SUDO_VALUES = {"-u", "-g", "-p", "-h", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user", "--group"}
@@ -134,7 +140,7 @@ def split(command):
             if args and not re.search(r"[ =]", args[0]) and args[0] not in AGENTS and not shutil.which(args[0]):
                 result.append(("hc template", args, extra))
             elif args:
-                result.extend((n, a, extra + e) for n, a, e in subshell(args[0] if len(args) == 1 else shlex.join(args)))
+                result.extend((n, a, extra + e) for n, a, e in subshell(args[0] if len(args) == 1 else join(args)))
             return
         if name == "codex" and args[:1] == ["sandbox"] and sandboxed(args[1:]):
             return finish(sandboxed(args[1:]))
@@ -225,10 +231,10 @@ def runs(command):
         elif name in STARTERS:
             while args and re.match(r"-|\d", args[0]):
                 args = args[1:]
-            inner = args[:1] if len(args) == 1 else [shlex.join(args)]
+            inner = args[:1] if len(args) == 1 else [join(args)]
         elif name in {"find", "fd"}:
             starts = [i + 1 for i, a in enumerate(args) if a in {"-exec", "-execdir", "-ok", "-okdir", "-x", "-X", "--exec", "--exec-batch"}]
-            inner = [shlex.join(args[i:args.index(";", i) if ";" in args[i:] else None]) for i in starts]
+            inner = [join(args[i:args.index(";", i) if ";" in args[i:] else None]) for i in starts]
         if inner:
             found |= runs("\n".join(inner))
     return found
@@ -454,7 +460,7 @@ def decide_codex(event):
     tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
     worker, paths = os.environ.get("AGENT_ROLE") == "worker", []
     if tool == "Bash":
-        command = data["command"] if isinstance(data["command"], str) else shlex.join(data["command"])
+        command = data["command"] if isinstance(data["command"], str) else join(data["command"])
         if reads_secret(command, cwd):
             return SECRET_REFUSED
         return worker_shell(command, cwd) if worker else None

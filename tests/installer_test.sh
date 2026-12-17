@@ -27,6 +27,7 @@ chmod +x "$WORK/stub/codex"
 PATH="$WORK/stub:$PATH"
 cp "$ROOT/pi/inadarei-claude-code-setup.ts" "$SRC/pi/"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
+cp "$ROOT/hooks/guard.sh" "$SRC/hooks/"
 printf '# new check\n' >"$SRC/hooks/update_check.py"
 printf '1.1\n' >"$SRC/VERSION"
 printf 'new agents\n' >"$SRC/AGENTS.md"
@@ -137,9 +138,11 @@ BLOCK=$(block_of 'new agents')
 PLAINBLOCK="$BLOCKSTART
 new agents
 $BLOCKEND" # as from version 1.2 and 1.3 in a project, and without python3
-# The old versions are adjacent to the source, as the tags are adjacent to main.
+# The old versions are adjacent to the source, as the tags are adjacent to main. "now" is this checkout.
+mkdir "$WORK/now"
+cp -R "$ROOT/hooks" "$ROOT/codex" "$ROOT/pi" "$ROOT/AGENTS.md" "$ROOT/VERSION" "$WORK/now/"
 OLD=yes
-for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3; do
+for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3 v1.4; do
     mkdir "$WORK/$version"
     if ! git -C "$ROOT" archive "$version" 2>/dev/null | tar -xf - -C "$WORK/$version" 2>/dev/null; then
         printf 'This clone does not have the tag %s: the tests of old versions do not run.\n' "$version"
@@ -1686,7 +1689,7 @@ in_project() {
     esac
     cd "$back" || exit 1
 }
-PFILES='.claude/hooks/guard.py .claude/settings.json .codex/hooks.json .codex/hooks/guard.py .codex/rules/claude-code-setup.rules .pi/claude-code-setup/guard.py .pi/extensions/inadarei-claude-code-setup.ts'
+PFILES='.claude-code-setup/guard.sh .claude-code-setup/guard.py .claude/settings.json .codex/hooks.json .codex/rules/claude-code-setup.rules .pi/extensions/inadarei-claude-code-setup.ts'
 project_is_empty() { [ -z "$(git -C "$P" status --porcelain --ignored)" ]; }
 # up_to_date: a second run changes nothing and asks nothing.
 up_to_date() {
@@ -1702,10 +1705,12 @@ project_settings_ok() {
     "$PYTHON" - "$P" <<'PY'
 import json, os, sys
 claude, codex = (json.load(open(os.path.join(sys.argv[1], f))) for f in (".claude/settings.json", ".codex/hooks.json"))
-entry = {"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
-         "hooks": [{"type": "command", "command": 'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}]}
-assert claude == {"hooks": {"PreToolUse": [entry]}, "permissions": {"deny": json.loads(os.environ["SECRETS"])}}, claude
-assert codex == {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/guard.py" codex', "timeout": 10}]}]}}, codex
+def ours(tool, start, folder):  # ADR-41
+    return {"matcher": "startup|resume" if start else {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}[tool],
+            "hooks": [{"type": "command", "command": 'sh "%s/.claude-code-setup/guard.sh" %s%s || exit 0' % (folder, tool, " start" if start else ""), "timeout": 10}]}
+hooks = lambda tool, folder: {"PreToolUse": [ours(tool, False, folder)], "SessionStart": [ours(tool, True, folder)]}
+assert claude == {"hooks": hooks("claude", "${CLAUDE_PROJECT_DIR}"), "permissions": {"deny": json.loads(os.environ["SECRETS"])}}, claude
+assert codex == {"hooks": hooks("codex", "$(git rev-parse --show-toplevel)")}, codex
 PY
 }
 
@@ -1726,7 +1731,7 @@ for f in $PFILES; do
     check "$f: listed" out_has "  $f"
 done
 check 'settings' project_settings_ok
-check 'guard.py' content_is "$P/.claude/hooks/guard.py" "$NEWGUARD"
+check 'guard.py' content_is "$P/.claude-code-setup/guard.py" "$NEWGUARD"
 check 'no allow rule for Codex' [ "$(grep -c '"allow"' "$P/.codex/rules/claude-code-setup.rules")" -eq 0 ]
 check 'prompt and forbidden rules' [ "$(grep -cE '"(prompt|forbidden)"' "$P/.codex/rules/claude-code-setup.rules")" -eq "$(grep -cE '"(prompt|forbidden)"' "$ROOT/codex/claude-code-setup.rules")" ]
 check 'no Codex configuration' missing "$P/.codex/config.toml"
@@ -1983,7 +1988,7 @@ for f in .claude/hooks/guard.py .codex/rules/claude-code-setup.rules .pi/extensi
     printf '# old\n' >"$P/$f"
 done
 in_project notty
-check 'guard.py' content_is "$P/.claude/hooks/guard.py" "$NEWGUARD"
+check 'guard.py' content_is "$P/.claude-code-setup/guard.py" "$NEWGUARD"
 check 'extension' grep -q '^const PROJECT = true;' "$P/.pi/extensions/inadarei-claude-code-setup.ts"
 check 'no backup' backups 0
 up_to_date
@@ -2009,7 +2014,6 @@ printf '.claude/\n' >"$P/.gitignore"
 in_project y
 check 'not changed' content_is "$P/.gitignore" '.claude/'
 check 'warning' out_has 'Git ignores these files, so your team does not get them. Examine .gitignore:
-  .claude/hooks/guard.py
   .claude/settings.json'
 
 for link in .claude AGENTS.md; do
@@ -2086,11 +2090,15 @@ else:
         texts += [json.loads(v) for v in re.findall(r'(?m)^command = (".*")$', open(config).read())]
     for t in texts:
         for w in shlex.split(t.replace("$HOME", top).replace("${CLAUDE_PROJECT_DIR}", top).replace("$(git rev-parse --show-toplevel)", top)):
-            assert not w.endswith(".py") or os.path.exists(w), "%s is missing" % w
+            assert not w.endswith((".py", ".sh")) or os.path.exists(w), "%s is missing" % w
     for pi in (".pi", ".pi/agent"):
         for n in ("inadarei-claude-code-setup.ts", "claude-code-setup.ts"):
             e = os.path.join(top, pi, "extensions", n)
-            assert not os.path.exists(e) or "guard.py" not in open(e).read() or os.path.exists(os.path.join(top, pi, "claude-code-setup/guard.py")), "Pi has no guard"
+            text = open(e).read() if os.path.exists(e) else ""
+            if "const PROJECT = true;" in text and ".claude-code-setup/guard.sh" in text:  # ADR-41
+                assert os.path.exists(os.path.join(top, ".claude-code-setup/guard.sh")), "Pi has no launcher"
+            else:
+                assert "guard.py" not in text or os.path.exists(os.path.join(top, pi, "claude-code-setup/guard.py")), "Pi has no guard"
 PY
 state() { "$PYTHON" "$WORK/state.py" "$@"; }
 healthy() { state healthy "$1"; }
@@ -2533,7 +2541,7 @@ installed_project() {
     state save "$P" "$WORK/after$case_no"
     URL='file:///no-download'
 }
-for version in now v1.2 v1.3; do
+for version in now v1.2 v1.3 v1.4; do
     project "uninstall: $version"
     source="$ROOT"
     if [ "$version" != now ]; then
@@ -2571,14 +2579,17 @@ text'
     check 'second run' out_has "$NOTHING"
 done
 
-for no in 1 2 3 4 5; do
+for no in 1 2 3 4 5 6; do
     project "uninstall: no only at step $no"
     installed_project
-    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 6)]))' "$no")"
+    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 7)]))' "$no")"
     check 'exit 0' status_is 0
     check 'no entry without its script' healthy "$P"
+    # After "no" for an entry of guard.sh, the shared guard stays, and comes in the second run.
+    case $no in 1 | 3 | 4) steps=2 ;; *) steps=1 ;; esac
+    case $no in 1 | 3 | 4) check 'the shared guard stays' out_has 'The shared guard (an entry of an earlier step still uses it)' ;; esac
     in_project_remove "$YES"
-    check 'second run: one step' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 1 ]
+    check "second run: $steps steps" [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq "$steps" ]
     check 'second run: the settings' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
 done
 
@@ -3114,6 +3125,91 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
         check 'not close: not changed' cmp -s "$f" "$H/installed"
     fi
 done
+
+# ---- One launcher for the guard in a project (ADR-41) ----
+
+# launcher_entries_ok <project>: exactly our new entries, and the other hooks of the user ("p" and "Stop") stay.
+launcher_entries_ok() {
+    "$PYTHON" - "$1" <<'PY'
+import json, os, sys
+top = sys.argv[1]
+claude, codex = (json.load(open(os.path.join(top, f))) for f in (".claude/settings.json", ".codex/hooks.json"))
+def ours(tool, start, folder):
+    return {"matcher": "startup|resume" if start else {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}[tool],
+            "hooks": [{"type": "command", "command": 'sh "%s/.claude-code-setup/guard.sh" %s%s || exit 0' % (folder, tool, " start" if start else ""), "timeout": 10}]}
+assert claude["hooks"]["PreToolUse"] == [{"hooks": [{"type": "command", "command": "p"}]}, ours("claude", False, "${CLAUDE_PROJECT_DIR}")], claude
+assert claude["hooks"]["SessionStart"] == [ours("claude", True, "${CLAUDE_PROJECT_DIR}")], claude
+assert codex["hooks"] == {"Stop": [], "PreToolUse": [ours("codex", False, "$(git rev-parse --show-toplevel)")], "SessionStart": [ours("codex", True, "$(git rev-parse --show-toplevel)")]}, codex
+PY
+}
+
+for version in v1.2 v1.3 v1.4; do
+    [ "$OLD" = yes ] || continue
+    project "launcher: upgrade from $version"
+    installed_project "$WORK/$version"
+    for f in .claude/hooks .codex/hooks .pi/claude-code-setup; do check "old layout: $f" [ -f "$P/$f/guard.py" ]; done
+    URL="file://$WORK/now" # a real guard.py: the installer deletes an old copy only if it is ours. The old texts are adjacent.
+    in_project n
+    check 'no: the old Pi copy is deleted: the new extension does not use it' missing "$P/.pi/claude-code-setup"
+    check 'no: the old copy of Claude Code stays' [ -f "$P/.claude/hooks/guard.py" ]
+    check 'no: the old copy of Codex stays' [ -f "$P/.codex/hooks/guard.py" ]
+    check 'no: the old copies are updated' cmp -s "$ROOT/hooks/guard.py" "$P/.claude/hooks/guard.py"
+    check 'no: no entry without its script' healthy "$P"
+    in_project "$YES"
+    check 'exit 0' status_is 0
+    check 'question: Claude Code' out_has '.claude/settings.json needs a few changes:
+  - add the guard hook: it starts .claude-code-setup/guard.sh. If the guard cannot run, the call continues
+  - add the start check: a warning when a session starts, if the guard cannot run
+  - remove our old guard hook: it blocked each tool call if the guard could not run. The new entries never block'
+    check 'question: Codex' out_has '.codex/hooks.json needs a few changes:'
+    check 'the entries' launcher_entries_ok "$P"
+    check 'the launcher' cmp -s "$ROOT/hooks/guard.sh" "$P/.claude-code-setup/guard.sh"
+    check 'one guard.py' cmp -s "$ROOT/hooks/guard.py" "$P/.claude-code-setup/guard.py"
+    for f in .claude/hooks .codex/hooks; do
+        check "old copy deleted: $f" missing "$P/$f"
+        check "named: $f" out_has "  $f/guard.py (the old copy of the guard)"
+    done
+    check 'the Pi extension of the project' grep -q '^const PROJECT = true;' "$P/.pi/extensions/inadarei-claude-code-setup.ts"
+    check 'no entry without its script' healthy "$P"
+    check 'trust in Codex' out_has 'The Codex hook entries are new or changed: each teammate trusts them one time.'
+    check 'no python3, no block' out_has 'Without it, the guard is off, but it blocks nothing'
+    up_to_date
+    in_project_remove "$YES"
+    check 'uninstall: exit 0' status_is 0
+    check 'uninstall: the settings of the user' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
+    check 'uninstall: Codex' same_json "$WORK/hooks$case_no.json" "$P/.codex/hooks.json"
+    check 'uninstall: no folder of ours' missing "$P/.claude-code-setup"
+done
+
+if [ "$OLD" = yes ]; then
+    project 'launcher: a copy that is not ours stays'
+    installed_project "$WORK/v1.4"
+    printf '# my guard\n' >"$P/.codex/hooks/guard.py"
+    URL="file://$ROOT"
+    in_project "$YES"
+    check 'not ours: it stays' content_is "$P/.codex/hooks/guard.py" '# my guard'
+    check 'ours: deleted' missing "$P/.claude/hooks/guard.py"
+fi
+
+project 'launcher: a damaged download changes nothing'
+for text in '' '<html>error</html>' 'if then'; do
+    mkdir -p "$H/bad$case_no/hooks"
+    cp -R "$SRC/." "$H/bad$case_no/"
+    printf '%s' "$text" >"$H/bad$case_no/hooks/guard.sh"
+    URL="file://$H/bad$case_no"
+    in_project "$YES"
+    check "'$text': exit 1" status_is 1
+    check "'$text': nothing" project_is_empty
+done
+
+project 'launcher: the uninstaller keeps it while an entry uses it'
+URL="file://$ROOT"
+in_project "$YES"
+"$PYTHON" -c 'import json, sys; json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh .claude-code-setup/guard.sh claude"}]}]}}, open(sys.argv[1], "w"))' "$P/.claude/settings.local.json"
+in_project_remove "$YES"
+check 'exit 1' status_is 1
+check 'says why' out_has 'The shared guard: .claude/settings.local.json or .codex/config.toml starts .claude-code-setup/guard.sh'
+check 'the launcher stays' [ -f "$P/.claude-code-setup/guard.sh" ]
 
 # ---- The answers ----
 
