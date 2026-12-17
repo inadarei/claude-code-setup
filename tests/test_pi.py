@@ -203,7 +203,8 @@ class Extension(unittest.TestCase):
     def test_two_copies_ask_one_time(self):
         project = BASE + "/project"
         write(project + "/.pi/extensions/x.ts", read(EXTENSION).replace("const PROJECT = false;", "const PROJECT = true;", 1))
-        write(project + "/.pi/claude-code-setup/guard.py", read(GUARD))
+        write(project + "/.claude-code-setup/guard.py", read(GUARD))
+        write(project + "/.claude-code-setup/guard.sh", read(ROOT + "/hooks/guard.sh"))
         driver = '''
 const handlers = [], questions = [];
 for (const path of process.argv.slice(2, 4)) (await import(path)).default({ on: (name, f) => { if (name === "tool_call") handlers.push(f); } });
@@ -326,7 +327,7 @@ class RealPi(unittest.TestCase):
         self.server.calls, self.server.results = calls, []
         command = ["pi", "--provider", "false", "--model", "m", "--no-session", *options]
         env = environment(role, PI_OFFLINE="1", PATH=BASE + "/stand-ins:" + os.environ["PATH"], **more)
-        questions = []
+        questions, self.notified = [], []
         if answer is None:
             subprocess.run(command + ["-p", "go"], cwd=cwd or REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=60)
         else:
@@ -337,6 +338,8 @@ class RealPi(unittest.TestCase):
             send({"type": "prompt", "message": "go"})
             for line in p.stdout:
                 event = json.loads(line)
+                if event.get("method") == "notify":
+                    self.notified.append(event["message"])
                 if event.get("method") == "confirm":
                     questions.append(event["message"])
                     send({"type": "extension_ui_response", "id": event["id"], "confirmed": answer})
@@ -609,6 +612,33 @@ class RealPi(unittest.TestCase):
         for limit in ({"cwd": project}, {"cwd": project + "/sub", "options": ["--approve"]}):
             r, _ = self.pi([("bash", {"command": "cat '%s/.env'" % project})], PI_CODING_AGENT_DIR=empty, **limit)
             self.assertIn(SECRET, r[0])
+
+    def test_a_project_guard_that_cannot_run_does_not_block(self):
+        """ADR-41: the tool call continues, and the session starts with a warning. Also after the timeout of 10 seconds."""
+        project = BASE + "/broken project"
+        write(project + "/src/a.py")
+        subprocess.run(["git", "init", "-q", "-b", "main", project], check=True)
+        r = subprocess.run(["sh", ROOT + "/installer.sh", "--project"], cwd=project, env=environment(INSTALLER_REPO_RAW="file://" + ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        guard, empty = project + "/.claude-code-setup/guard.py", BASE + "/empty-agent-2"
+        write(empty + "/models.json", read(AGENT + "/models.json"))
+        good = read(guard)
+        for name, text in (("a merge conflict", "<<<<<<< HEAD\n" + good), ("a slow guard", "import time\ntime.sleep(30)\n" + good)):
+            with self.subTest(name):
+                write(guard, text)
+                write(project + "/src/a.py")
+                start = time.time()
+                r, _ = self.pi([("bash", {"command": "rm src/a.py && echo removed"})], answer=True, cwd=project, options=["--approve"], PI_CODING_AGENT_DIR=empty)
+                self.assertIn("removed", r[0])
+                self.assertFalse(os.path.exists(project + "/src/a.py"))
+                if name == "a merge conflict":
+                    self.assertEqual(self.notified, ["inadarei's Claude Code Setup: the guard is off, because guard.py does not work. Agents can change code and push without the usual limits."])
+                else:
+                    self.assertGreater(time.time() - start, 9)
+        write(guard, good)
+        r, _ = self.pi([("bash", {"command": "rm src/a.py"})], answer=True, cwd=project, options=["--approve"], PI_CODING_AGENT_DIR=empty)
+        self.assertIn("The lead cannot change files", r[0])
+        self.assertEqual(self.notified, [])
 
     def test_link_to_the_extension(self):
         path, target = AGENT + "/extensions/inadarei-claude-code-setup.ts", HOME + "/dotfiles/extension.ts"
