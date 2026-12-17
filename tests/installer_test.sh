@@ -125,9 +125,18 @@ PYTHON=$(command -v python3) || {
 }
 BLOCKSTART='<!-- inadarei-claude-code-setup: start -->'
 BLOCKEND='<!-- inadarei-claude-code-setup: end -->'
-BLOCK="$BLOCKSTART
+# block_of <text>: our block, with the comment that has a code of 4 characters for each line (ADR-40).
+block_of() {
+    "$PYTHON" - "$1" <<'PY'
+import base64, hashlib, sys
+codes = "".join(base64.b64encode(hashlib.sha256(line.rstrip().encode()).digest()[:3]).decode() for line in sys.argv[1].splitlines() if line.strip())
+print("<!-- inadarei-claude-code-setup: start -->\n<!-- Write your own text outside this block. Codes of our lines, for the next update: %s -->\n%s\n<!-- inadarei-claude-code-setup: end -->" % (codes, sys.argv[1]))
+PY
+}
+BLOCK=$(block_of 'new agents')
+PLAINBLOCK="$BLOCKSTART
 new agents
-$BLOCKEND"
+$BLOCKEND" # as from version 1.2 and 1.3 in a project, and without python3
 # The old versions are adjacent to the source, as the tags are adjacent to main.
 OLD=yes
 for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3; do
@@ -498,7 +507,7 @@ done
 RUN_PATH="$H/bin"
 run_notty
 check 'exit 0' status_is 0
-check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$BLOCK"
+check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$PLAINBLOCK"
 check 'no hooks folder' missing "$H/.claude/hooks"
 check 'no settings.json' missing "$H/.claude/settings.json"
 check 'says why' out_has 'need python3'
@@ -1648,7 +1657,7 @@ done
 RUN_PATH="$H/bin"
 run_notty
 check 'exit 0' status_is 0
-check 'AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$BLOCK"
+check 'AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$PLAINBLOCK"
 check 'no extension' missing "$H/.pi/agent/extensions"
 check 'says why' out_has 'The Pi extension is not installed'
 check 'not up to date' out_lacks "$UPTODATE"
@@ -1853,7 +1862,7 @@ check 'no sentence for an agent' out_lacks 'About this project'
 up_to_date
 
 project 'update: only the block changes'
-printf 'before\n%s\nold text\n%s\nafter\n' "$BLOCKSTART" "$BLOCKEND" >"$P/AGENTS.md"
+printf 'before\n%s\nafter\n' "$(block_of 'old text')" >"$P/AGENTS.md"
 in_project y
 check 'question' out_has '  - the new version of our instructions, only between the two marker comments
 All other text stays.'
@@ -2524,17 +2533,15 @@ installed_project() {
     state save "$P" "$WORK/after$case_no"
     URL='file:///no-download'
 }
-for version in now v1.2; do
+for version in now v1.2 v1.3; do
     project "uninstall: $version"
     source="$ROOT"
     if [ "$version" != now ]; then
         source="$WORK/$version"
-        if [ ! -f "$source/installer.sh" ]; then
-            printf '    (not run: this clone does not have the tag %s)\n' "$version"
-            continue
-        fi
+        [ "$OLD" = yes ] || continue
     fi
     installed_project "$source"
+    [ "$version" = now ] || URL="file://$SRC" # for the old texts
     count=$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)
     for answers in n ',,,,,,'; do
         in_project_remove "$answers"
@@ -2600,7 +2607,7 @@ $damage"
 done
 
 project 'uninstall: Windows line ends, and text after the block'
-printf 'a\r\n\r\n%s\r\nx\r\n%s\r\n\r\nb\r\n' "$BLOCKSTART" "$BLOCKEND" >"$P/AGENTS.md"
+printf 'a\n\n%s\n\nb\n' "$BLOCK" | sed "s/\$/$(printf '\r')/" >"$P/AGENTS.md"
 printf 'a\r\n\r\nb\r\n' >"$H/want.md"
 in_project_remove "$YES"
 check 'AGENTS.md' cmp -s "$H/want.md" "$P/AGENTS.md"
@@ -2803,7 +2810,7 @@ Should I make this change [N/y]'
         mkdir "$H/.grok" "$H/.gemini"
         f="$H/.grok/AGENTS.md"
         mixed make "$(old_text v1.3)" "$f" "$H/want" lf
-        reason='it is not certain which lines are ours. Delete our old lines from this file, and run the command again'
+        reason='it is not certain which lines are from claude-code-setup and which are yours. Delete our old lines from this file, and run the command again'
         # shellcheck disable=SC2016 # the code fences are text
         case "$problem" in
             download)
@@ -2878,7 +2885,7 @@ done
 
 begin 'own text: an update changes only the block'
 mkdir "$H/.grok"
-printf 'before\n%s\nold text\n%s\nafter\n' "$BLOCKSTART" "$BLOCKEND" >"$H/.grok/AGENTS.md"
+printf 'before\n%s\nafter\n' "$(block_of 'old text')" >"$H/.grok/AGENTS.md"
 run_tty y
 check 'question' out_has '  - the new version of our instructions, only between the two marker comments
 All other text stays.'
@@ -2898,10 +2905,215 @@ done
 RUN_PATH="$H/bin"
 printf 'mine\n' >"$H/.grok/AGENTS.md"
 run_tty 'y,y'
-check 'the new file' content_is "$H/.gemini/config/AGENTS.md" "$BLOCK"
+check 'the new file' content_is "$H/.gemini/config/AGENTS.md" "$PLAINBLOCK"
+run_tty n
+check 'second run: the new file does not change' content_is "$H/.gemini/config/AGENTS.md" "$PLAINBLOCK"
 check 'the file of the user stays' content_is "$H/.grok/AGENTS.md" mine
 check 'says why' out_has 'the change of an instructions file needs python3'
 check 'not up to date' out_lacks "$UPTODATE"
+
+# ---- Text of the user in our block ----
+
+# inside.py add <file> <file for the lines>: add lines of the user to our block, and change one line of ours.
+# inside.py more <file> <file for the lines>: add one line to the block, also to the file for the lines.
+# inside.py plain <old text> <file> <newline>: a file with a block without codes.
+cat >"$WORK/inside.py" <<'PY'
+import sys
+action, path, other = sys.argv[1:4]
+read = lambda p: open(p, encoding="utf-8", newline="").read()
+write = lambda p, text: open(p, "w", encoding="utf-8", newline="").write(text)
+START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
+if action == "plain":
+    write(other, "\n".join(["outside", "", START, read(path).strip(), END, ""]).replace("\n", "\r\n" if sys.argv[4] == "crlf" else "\n"))
+    sys.exit()
+text = read(path)
+newline = "\r\n" if "\r\n" in text else "\n"
+lines = text.split(newline)
+where = lambda start: next(i for i, line in enumerate(lines) if line.startswith(start))
+if action == "more":
+    lines.insert(where("- `fd` instead of"), "- one more line")
+    write(path, newline.join(lines))
+    write(other, read(other) + "\n- one more line")
+    sys.exit()
+changed = lines[where("7. **Ask if")] + " Always."
+lines[where("7. **Ask if")] = changed
+lines.insert(where(START) + 1, "the first line")
+lines.insert(where("- Support each claim"), "- MY OWN BULLET")
+lines[where("### Makefile"):where("### Makefile")] = ["## My section", "", "my text", ""]
+lines.insert(where(END), "the last line")
+write(path, newline.join(lines))
+write(other, "\n".join(["outside", "the first line", "- MY OWN BULLET", "## My section", "my text", changed, "the last line"]))
+PY
+inside() { "$PYTHON" "$WORK/inside.py" "$@"; }
+
+# Three versions of a long text. The old versions are adjacent to them.
+for version in one two three; do cp -R "$SRC" "$WORK/$version"; done
+cp "$ROOT/AGENTS.md" "$WORK/one/AGENTS.md"
+# shellcheck disable=SC2016 # the backticks are text
+sed -e '/^- `fd` instead of/a\
+- a new line of ours' -e '/^- Test the error paths/d' "$ROOT/AGENTS.md" >"$WORK/two/AGENTS.md"
+sed -e 's/^## Worker$/## The worker/' "$WORK/two/AGENTS.md" >"$WORK/three/AGENTS.md"
+for version in one two three; do block_of "$(cat "$WORK/$version/AGENTS.md")" >"$WORK/block-$version"; done
+ours_in() { grep -c '[^[:space:]]' "$1"; } # the number of our lines
+
+# place_run <answers>, place_remove <answers>: for the home folder or the project.
+place_run() { if [ "$place" = home ]; then run_tty "$1"; else in_project "$1"; fi; }
+place_remove() { if [ "$place" = home ]; then uninstall_run "$1"; else in_project_remove "$1"; fi; }
+place_begin() { # <description>: sets $f
+    if [ "$place" = home ]; then
+        begin "own text in the block: $1"
+        mkdir "$H/.grok"
+        f="$H/.grok/AGENTS.md"
+    else
+        project "own text in the block: $1"
+        f="$P/AGENTS.md"
+    fi
+    URL="file://$WORK/one"
+}
+place_install() { # <lf|crlf>: a file of the user with our block
+    if [ "$1" = crlf ]; then printf 'outside\r\n' >"$f"; else printf 'outside\n' >"$f"; fi
+    place_run 'y,y,y,y,y,y'
+}
+
+for place in home project; do
+    for format in lf crlf; do
+        for source in codes v1.3; do
+            [ "$source" = codes ] || [ "$OLD" = yes ] || continue
+            place_begin "$place, $format, $source"
+            if [ "$source" = codes ]; then
+                place_install "$format"
+                block="$WORK/block-one"
+            else
+                inside plain "$WORK/v1.3/AGENTS.md" "$f" "$format"
+                block="$WORK/v1.3/AGENTS.md"
+            fi
+            inside add "$f" "$H/want"
+            cp "$f" "$H/installed"
+            number=$(($(ours_in "$block") - 1)) # one line of ours is changed
+            [ "$source" = codes ] || number=$((number + 2)) # the two markers
+
+            place_remove "$YES"
+            check 'uninstall: exit 0' status_is 0
+            check 'uninstall: the summary is exact' out_has "    - our instructions ($number lines)
+  Your own 6 lines in our block stay:
+      the first line
+      - MY OWN BULLET
+      ## My section
+      my text
+      7. **Ask if I want to run tests to confirm completion.** Always.
+      the last line
+  Your own line outside our block stays:
+      outside
+"
+            check 'uninstall: exactly the lines of the user' mixed same "$f" "$H/want"
+            place_remove "$YES"
+            check 'uninstall: second run' out_has "$NOTHING"
+
+            cp "$H/installed" "$f"
+            URL="file://$WORK/two"
+            place_run n
+            check 'update: no changes nothing' cmp -s "$f" "$H/installed"
+            check 'update: the question' out_has '
+  - the new version of our instructions, only between the two marker comments
+  - move your own lines out of our block, directly before it
+  Your own 6 lines in our block stay:
+      the first line
+'
+            place_run 'y,y,y,y,y,y'
+            check 'update: exit 0' status_is 0
+            check 'update: the lines of the user, and then our new block' mixed same "$f" "$H/want" "$WORK/block-two"
+            place_run 'y,y,y,y,y,y'
+            check 'update: second run' out_has "$UPTODATE"
+            inside more "$f" "$H/want"
+            cp "$f" "$H/installed"
+            place_run 'y,y,y,y,y,y'
+            check 'our text is current and complete: no question' out_has "$UPTODATE"
+            check 'our text is current and complete: not changed' cmp -s "$f" "$H/installed"
+            URL="file://$WORK/three"
+            place_run 'y,y,y,y,y,y'
+            check 'two updates' mixed same "$f" "$H/want" "$WORK/block-three"
+            URL='file:///no-download'
+            place_remove "$YES"
+            check 'uninstall after two updates' mixed same "$f" "$H/want"
+        done
+    done
+
+    place_begin "$place, text before and after the block, and no empty lines"
+    printf 'before\n%s\nafter\n' "$(cat "$WORK/block-one")" | sed 's/^- Support each claim/- MINE\
+&/' >"$f"
+    cp "$f" "$H/installed"
+    place_remove "$YES"
+    check 'uninstall' content_is "$f" 'before
+
+- MINE
+
+after'
+    cp "$H/installed" "$f"
+    URL="file://$WORK/two"
+    place_run 'y,y,y,y,y,y'
+    check 'update' content_is "$f" "before
+
+- MINE
+
+$(cat "$WORK/block-two")
+after"
+
+    place_begin "$place, a line of ours is missing in the current version"
+    place_install lf
+    grep -v '^- Test the error paths' "$f" >"$H/short"
+    cp "$H/short" "$f"
+    place_run 'y,y,y,y,y,y'
+    check 'question' out_has '  - our complete instructions again, only between the two marker comments
+All other text stays.'
+    check 'complete again' content_is "$f" "outside
+
+$(cat "$WORK/block-one")"
+    place_run 'y,y,y,y,y,y'
+    check 'second run' out_has "$UPTODATE"
+
+    place_begin "$place, a code block adjacent to ours"
+    place_install lf
+    "$PYTHON" -c 'import sys
+t = open(sys.argv[1]).read(); fence = "`" * 3; i = t.index("\n%s\n" % fence) + 5
+open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:])' "$f"
+    cp "$f" "$H/installed"
+    reason='it is not certain which lines are from claude-code-setup and which are yours. Move your own lines out of the block between the two marker comments, and run the command again'
+    URL="file://$WORK/two"
+    place_run 'y,y,y,y,y,y'
+    check 'update: exit 1' status_is 1
+    check 'update: says why' out_has "$reason"
+    check 'update: not changed' cmp -s "$f" "$H/installed"
+    place_remove "$YES"
+    check 'uninstall: exit 1' status_is 1
+    check 'uninstall: says why' out_has "$reason"
+    check 'uninstall: not changed' cmp -s "$f" "$H/installed"
+
+    place_begin "$place, a block without codes"
+    URL="file://$H/web/main"
+    mkdir "$H/web"
+    cp -R "$WORK/two" "$H/web/main"
+    inside plain "$ROOT/AGENTS.md" "$f" lf
+    inside add "$f" "$H/want"
+    cp "$f" "$H/installed"
+    place_run 'y,y,y,y,y,y'
+    check 'failed download, update: exit 1' status_is 1
+    check 'failed download, update: says why' out_has 'the download of the old text for the comparison failed'
+    check 'failed download, update: not changed' cmp -s "$f" "$H/installed"
+    place_remove "$YES"
+    check 'failed download, uninstall: exit 1' status_is 1
+    check 'failed download, uninstall: says why' out_has 'the download of the old text for the comparison failed'
+    check 'failed download, uninstall: not changed' cmp -s "$f" "$H/installed"
+    if [ "$OLD" = yes ]; then
+        printf 'outside\n%s\nsome text\n%s\n' "$BLOCKSTART" "$BLOCKEND" >"$f"
+        cp "$f" "$H/installed"
+        URL="file://$WORK/two"
+        place_run 'y,y,y,y,y,y'
+        check 'not close, update: says why' out_has "$reason"
+        place_remove "$YES"
+        check 'not close, uninstall: says why' out_has "$reason"
+        check 'not close: not changed' cmp -s "$f" "$H/installed"
+    fi
+done
 
 # ---- The answers ----
 
@@ -2954,7 +3166,7 @@ chmod +x "$H/bin/wget"
 RUN_PATH="$H/bin"
 run_notty
 check 'exit 0' status_is 0
-check 'AGENTS.md' content_is "$H/.grok/AGENTS.md" "$BLOCK"
+check 'AGENTS.md' content_is "$H/.grok/AGENTS.md" "$PLAINBLOCK"
 rm "$H/bin/wget" "$H/.grok/AGENTS.md"
 run_notty
 check 'neither tool: exit 1' status_is 1

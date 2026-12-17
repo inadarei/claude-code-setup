@@ -137,7 +137,7 @@ install_file() {
 # Exit 11, only for "remove check home|old": nothing of the user is in the file.
 write_merge_script() {
     cat >"$1" <<'PY'
-import collections, difflib, itertools, json, os, re, shlex, stat, subprocess, sys, tempfile
+import base64, collections, difflib, hashlib, itertools, json, os, re, shlex, stat, subprocess, sys, tempfile
 
 ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
@@ -150,6 +150,7 @@ CODEX_ENTRY = {
     "hooks": [{"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/guard.py" codex', "timeout": 10}],
 }
 START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
+NOTE = "<!-- Write your own text outside this block. Codes of our lines, for the next update: %s -->"
 WORKTREES = ".claude/worktrees/"
 UPDATE = {
     "matcher": "startup|resume",
@@ -276,53 +277,78 @@ def test_command():
     return None if "no test specified" in script else "npm test"
 
 
-def own_text(text):
-    """The lines of the user in a file with our instructions without markers (ADR-40).
-    Only a line that is equal to a line of the closest old version is ours."""
-    lines, folder, best, share = text.splitlines(), os.path.join(os.path.dirname(sys.argv[0]), "old"), set(), 0
-    plain = [line.rstrip() for line in lines]
-    for name in sorted(os.listdir(folder)):
-        with open(os.path.join(folder, name), encoding="utf-8") as f:
-            ours = [line.rstrip() for line in f.read().splitlines()]
-        blocks = [b for b in difflib.SequenceMatcher(None, ours, plain, False).get_matching_blocks()
-                  if any(ours.count(line) == 1 for line in ours[b.a:b.a + b.size])]
+def codes(lines):
+    """A short code for each line that is not empty (ADR-40). Spaces at the end have no effect."""
+    return [base64.b64encode(hashlib.sha256(line.rstrip().encode()).digest()[:3]).decode() for line in filled(lines)]
+
+
+def own_text(text, in_block=False, installed=None):
+    """The lines of the user between our lines, and True if all our lines are there (ADR-40).
+    installed: the codes of the lines that we installed. Without them, compare with the closest old version."""
+    if not text.strip():
+        return "", False
+    known, share, best, whole = [installed], 1 if installed else 0, set(), False
+    if not installed:
+        folder = os.path.join(os.path.dirname(sys.argv[0]), "old")
+        if not os.path.isdir(folder):
+            raise ValueError("it has instructions of an earlier version, and the download of the old text for the comparison failed. Try again later, or delete our old lines from this file")
+        known = [codes(read(os.path.join(folder, name)).splitlines()) for name in sorted(os.listdir(folder))]
+    lines = text.splitlines()
+    rows, found = [i for i, line in enumerate(lines) if line.strip()], codes(lines)
+    for ours in known:
+        blocks = [b for b in difflib.SequenceMatcher(None, ours, found, False).get_matching_blocks()
+                  if any(ours.count(code) == 1 for code in ours[b.a:b.a + b.size])]
         same = {i for b in blocks for i in range(b.b, b.b + b.size)}
-        count = sum(1 for i in same if plain[i])
-        if count > sum(1 for i in best if plain[i]):
-            best, share = same, count / len(filled(ours))
-    parts = [[]]
-    for i, line in enumerate(lines):
-        if i not in best:
-            parts[-1].append(line)
-        elif parts[-1]:
-            parts.append([])
+        if len(same) > len(best):
+            best, whole, share = same, len(same) == len(ours), 1 if installed else len(same) / len(ours)
+    groups = [(own, list(group)) for own, group in itertools.groupby(range(len(rows)), lambda i: i not in best)]
     # All code fences are similar. It is not clear which ones are ours if a fence of the user is adjacent to one of ours, or if half of a code block remains.
-    fences = [(own, [fence for _, fence in group]) for own, group in itertools.groupby(
-        ((i in best, line.lstrip().startswith("```")) for i, line in enumerate(plain) if line), lambda item: item[0])]
-    unclear = any(not own and sum(group) % 2 for own, group in fences) or any(
-        (a[1][-1] and any(b[1])) if a[0] else (b[1][0] and any(a[1])) for a, b in zip(fences, fences[1:]))
+    fences = [(own, [lines[rows[i]].lstrip().startswith("```") for i in group]) for own, group in groups]
+    unclear = any(own and sum(group) % 2 for own, group in fences) or any(
+        (b[1][0] and any(a[1])) if a[0] else (a[1][-1] and any(b[1])) for a, b in zip(fences, fences[1:]))
     if share < 2 / 3 or unclear:
-        raise ValueError("it has instructions of claude-code-setup without our marker comments, and it is not certain which lines are ours. Delete our old lines from this file, and run the command again")
+        raise ValueError("it is not certain which lines are from claude-code-setup and which are yours. " + (
+            "Move your own lines out of the block between the two marker comments" if in_block else "Delete our old lines from this file") + ", and run the command again")
     newline = "\r\n" if "\r\n" in text else "\n"
-    parts = [p for p in (newline.join(p).strip("\r\n") for p in parts) if p.strip()]
-    return (newline * 2).join(parts) + newline * bool(parts)
+    parts = [newline.join(lines[rows[group[0]]:rows[group[-1]] + 1]) for own, group in groups if own]
+    return (newline * 2).join(parts) + newline * bool(parts), whole
 
 
 def filled(lines):
     return [line for line in lines if line.strip()]
 
 
-def stays(text):
+def stays(text, where=""):
     """Say which lines of the user stay."""
     lines = filled(text.splitlines())
-    title = "Your own line stays:" if len(lines) == 1 else "Your own %d lines stay%s:" % (len(lines), ". The first 10" * (len(lines) > 10))
-    return "  %s\n%s" % (title, "".join("      %s\n" % (line if len(line) <= 100 else line[:100] + "...") for line in lines[:10]))
+    title = "Your own line%s stays:" % where if len(lines) == 1 else "Your own %d lines%s stay%s:" % (len(lines), where, ". The first 10" * (len(lines) > 10))
+    return "  %s\n%s" % (title, "".join("      %s\n" % (line if len(line) <= 100 else line[:100] + "...") for line in lines[:10])) if lines else ""
+
+
+def split_block(text):
+    """The text before our block, the lines of the user in it, the text after it, the codes in it, and True if all our lines are there."""
+    lines = [line.strip() for line in text.splitlines()]
+    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
+        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+    before, rest = text.split(START)
+    body, after = rest.split(END)
+    note = re.search(re.escape(NOTE).replace("%s", "((?:[A-Za-z0-9+/]{4})+)"), body)
+    installed = re.findall("....", note[1]) if note else None
+    own, whole = own_text(body.replace(note[0], "") if note else body, True, installed)
+    return before, own, after, installed, whole
+
+
+def stays_with_block(text):
+    """As stays, for a file with our block. Name the lines in the block separately."""
+    before, own, after = split_block(text)[:3]
+    return stays(own, " in our block") + stays(before + after, " outside our block" if own else "")
 
 
 def agents(text, source, project=True):
     """Change only the block between the markers."""
     with open(source, encoding="utf-8") as f:
-        block = "%s\n%s\n%s" % (START, f.read().strip(), END)
+        ours = f.read().strip()
+    block = "\n".join((START, NOTE % "".join(codes(ours.splitlines())), ours, END))
     if text is None and not project:
         return block + "\n", ["our instructions"]
     if text is None:
@@ -331,14 +357,22 @@ def agents(text, source, project=True):
         return "# AGENTS.md\n\n## About this project\n\n%s\n%s\n" % (about, block), ["our instructions"]
     newline = "\r\n" if "\r\n" in text else "\n"
     block = block.replace("\n", newline)
-    lines = [line.strip() for line in text.splitlines()]
     if START not in text and END not in text:
         if text.strip():  # no newline at the end of the file: also none after the block. Thus remove_block can restore the file.
             block = text + newline * (1 if text.endswith("\n") else 2) + block
         return block + newline * (text.endswith("\n") or not text.strip()), ["our instructions, in one block at the end of the file"]
-    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
-        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
-    return text[:text.index(START)] + block + text[text.index(END) + len(END):], ["the new version of our instructions, only between the two marker comments"]
+    before, own, after, installed, whole = split_block(text)
+    current = installed == codes(ours.splitlines())
+    if current and whole:
+        return text, []
+    changes = ["our complete instructions again" if current else "the new version of our instructions"]
+    changes[0] += ", only between the two marker comments"
+    if own:
+        changes.append("move your own lines out of our block, directly before it")
+        if before.strip() and not re.search(r"\n\r?\n\Z", before):
+            before += newline
+        before += own + newline
+    return before + block + after, changes
 
 
 def loads_agents(path):
@@ -615,16 +649,13 @@ def remove_teams(text):
 
 def remove_block(text):
     if START not in text and END not in text:
-        return text, []
-    lines = [line.strip() for line in text.splitlines()]
-    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
-        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+        return text
     newline = "\r\n" if "\r\n" in text else "\n"
-    before, after = text[:text.index(START)], text[text.index(END) + len(END):]
-    if before.strip() and not after.strip():  # as agents() made it
-        return re.sub(r"(\r?\n){1,%d}\Z" % (1 if after else 2), "", before), ["our instructions: the block between the two marker comments, with the markers"]
-    parts = [p for p in (before.rstrip(), after.strip("\r\n")) if p.strip()]
-    return (newline * 2).join(parts) + newline * bool(parts), ["our instructions: the block between the two marker comments, with the markers"]
+    before, own, after = split_block(text)[:3]
+    if before.strip() and not own and not after.strip():  # as agents() made it
+        return re.sub(r"(\r?\n){1,%d}\Z" % (1 if after else 2), "", before)
+    parts = [p for p in (before.rstrip(), own.strip("\r\n"), after.strip("\r\n")) if p.strip()]
+    return (newline * 2).join(parts) + newline * bool(parts)
 
 
 def remove_codex(text, *scripts):
@@ -709,10 +740,9 @@ def remove(action, kind, name, *scripts):
     notes = []
     if kind == "codex":
         new, lines, notes = remove_codex(old, *scripts)
-    elif kind in ("agents", "home"):
-        new, lines = remove_block(old)
-    elif kind == "old":
-        new, lines = own_text(old), ["our instructions"]
+    elif kind in ("agents", "home", "old"):
+        new = own_text(old)[0] if kind == "old" else remove_block(old)
+        lines = ["our instructions"] if new != old else []
     else:
         data, lines = remove_hooks(old, *scripts) if kind == "hooks" else remove_teams(old) if kind == "teams" else remove_rules(old, kind)
         new = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -722,10 +752,11 @@ def remove(action, kind, name, *scripts):
         return 0
     if kind == "codex":
         codex_accepts(new, ours=False)
-    if action == "check" and kind in ("home", "old"):
-        if not new.strip():
+    if action == "check" and kind in ("agents", "home", "old"):
+        if not new.strip() and kind != "agents":
             return 11
-        print("    - our instructions (%d lines)\n%s" % (len(filled(old.splitlines())) - len(filled(new.splitlines())), stays(new)), end="")
+        print("    - our instructions (%d lines)\n%s" % (
+            len(filled(old.splitlines())) - len(filled(new.splitlines())), stays(new) if kind == "old" else stays_with_block(old)), end="")
         return 10
     if action == "check":
         print("".join("    - %s\n" % x for x in lines) + "".join("  %s.\n" % x for x in notes), end="")
@@ -754,11 +785,12 @@ def summary(kind, path, old, lines, removed):
         need, stay = "one change" if one else "a few changes", "All other %s." % ("text stays" if kind in ("agents", "home") else "settings stay")
         question = "Should I make this change" if one else "Should I make these changes"
     if kind == "old":
-        own = own_text(old)
-        stay = stays(own) if own else "The file has no text of yours. "
+        stay = stays(own_text(old)[0]) or "The file has no text of yours. "
+    elif START in old and split_block(old)[1]:
+        stay = stays_with_block(old)
     if kind in JSON_KINDS and json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
         stay = "The file also gets two-space indents: only the layout changes, not the values.\n" + stay
-    if kind != "old":
+    if stay[-1] not in " \n":
         stay += " "
     return "\n%s needs %s:\n%s%sWe make a backup first.\n%s" % (path, need, "".join("  - %s\n" % x for x in lines), stay, question)
 
@@ -790,7 +822,7 @@ def merge(action, kind, name, guard):
     elif kind in ("agents", "home"):
         new, lines = agents(old, guard, kind == "agents")
     elif kind == "old":
-        new = agents(own_text(old), guard)[0]
+        new = agents(own_text(old)[0], guard)[0]
         lines = ["remove our old instructions, and add the new ones in one block at the end of the file"]
     elif kind == "claude-md":
         new, lines = claude_md(old, name)
@@ -868,27 +900,35 @@ install_hook() {
     valid_python "$1"
 }
 
-# has_old_text <file>: our instructions from version 1.3 or earlier, without markers (ADR-40). The two sentences are in all these versions.
-has_old_text() {
-    ! grep -Fq -e 'inadarei-claude-code-setup: start' -e 'inadarei-claude-code-setup: end' "$1" 2>/dev/null &&
-        grep -Fq -e "$old_sentence" -e '1. **Analyze** — Read and understand what I'\''m asking.' "$1" 2>/dev/null
+# instructions_kind <file>: sets $kind for merge.py (ADR-40). If the file has our text without codes, download the old texts.
+# old: our text without markers (version 1.3 or earlier). The two sentences are in all these versions.
+instructions_kind() {
+    kind=home
+    if grep -Fq -e 'inadarei-claude-code-setup: start' -e 'inadarei-claude-code-setup: end' "$1" 2>/dev/null; then
+        ! grep -Fq 'Codes of our lines, for the next update: ' "$1" || return 0
+    elif grep -Fq -e "$old_sentence" -e '1. **Analyze** — Read and understand what I'\''m asking.' "$1" 2>/dev/null; then
+        kind=old
+    else
+        return 0
+    fi
+    fetch_old
 }
 
-# fetch_old: the old texts, one time, for the comparison. Versions 1.1 and 1.2 have the text of 1.3.
+# fetch_old: the old texts and the current one, one time, for the comparison. Versions 1.1 and 1.2 have the text of 1.3.
+# After a failure, there is no folder, and merge.py reports it.
 fetch_old() {
-    [ -z "$old_status" ] || return "$old_status"
-    old_status=1
-    mkdir "$tmp_dir/old" || return 1
-    for f in prototype-1/.claude/CLAUDE.md prototype-2/AGENTS.md v1.0/AGENTS.md v1.3/AGENTS.md; do
+    [ "$old_done" = no ] || return 0
+    old_done=yes
+    mkdir "$tmp_dir/old" || return 0
+    for f in prototype-1/.claude/CLAUDE.md prototype-2/AGENTS.md v1.0/AGENTS.md v1.3/AGENTS.md "${repo_raw##*/}/AGENTS.md"; do
         old_url="${repo_raw%/*}/$f" # the tag replaces the branch
-        if ! download "$old_url" "$tmp_dir/old/${f%%/*}" || ! grep -Fq "$old_sentence" "$tmp_dir/old/${f%%/*}"; then
+        if ! download "$old_url" "$tmp_dir/old/${f%%/*}" || ! [ -s "$tmp_dir/old/${f%%/*}" ] || grep -q '^<' "$tmp_dir/old/${f%%/*}"; then
             warn "Error: cannot download $old_url"
-            return 1
+            rm -rf "$tmp_dir/old"
+            return 0
         fi
     done
-    old_status=0
 }
-old_failed="it has instructions of an earlier version, and the download of the old text for the comparison failed. Try again later, or delete our old lines from this file"
 
 # install_instructions <file>: change only our block (ADR-40).
 install_instructions() {
@@ -902,12 +942,9 @@ install_instructions() {
             complete=no
             printf '\n%s is not changed: the change of an instructions file needs python3.\n' "$1"
         fi
-    elif ! has_old_text "$1"; then
-        merge_settings home "$1" "$agents"
-    elif fetch_old; then
-        merge_settings old "$1" "$agents"
     else
-        add_failed "$1 (not changed: $old_failed)"
+        instructions_kind "$1"
+        merge_settings "$kind" "$1" "$agents"
     fi
 }
 
@@ -932,7 +969,7 @@ merge_settings() {
         10) ;;
         *)
             case "$1" in
-                home | old) add_failed "$2 (cannot change it safely; file not changed)" ;;
+                agents | home | old) add_failed "$2 (cannot change it safely; file not changed)" ;;
                 *) add_failed "$2 (cannot merge the settings safely; file not changed)" ;;
             esac
             return 1
@@ -1192,6 +1229,7 @@ install_project() {
 
     new_agents=no
     [ -e AGENTS.md ] || new_agents=yes
+    instructions_kind AGENTS.md
     merge_settings agents AGENTS.md "$agents"
     claude_md=CLAUDE.md
     [ -e CLAUDE.md ] || claude_md=.claude/CLAUDE.md
@@ -1472,12 +1510,9 @@ do_step() {
 # instructions_step <tool> <file>
 instructions_step() {
     new_step
-    if has_old_text "$2" && ! fetch_old; then
-        blocked="$(short "$2"): $old_failed"
-    elif has_old_text "$2"; then
-        edit old "$2"
-    elif grep -Fq 'inadarei-claude-code-setup: ' "$2" 2>/dev/null; then
-        edit home "$2"
+    instructions_kind "$2"
+    if [ "$kind" = old ] || grep -Fq 'inadarei-claude-code-setup: ' "$2" 2>/dev/null; then
+        edit "$kind" "$2"
     elif [ -e "$2" ] || [ -L "$2" ]; then
         add_kept "$(short "$2") (it does not contain our instructions)"
     fi
@@ -1573,6 +1608,7 @@ project_steps() {
     do_step "Codex: guard and rules"
     pi_files .pi/extensions .pi/claude-code-setup ""
     new_step
+    instructions_kind AGENTS.md
     edit agents AGENTS.md
     notes='The other text stays, also the section "About this project".'
     do_step "Instructions"
@@ -1723,7 +1759,7 @@ main() {
     pi_added=no
     removed=""
     backup_dir=""
-    old_status="" # the result of fetch_old
+    old_done=no # yes: fetch_old has tried
     old_sentence='This file provides global guidance to coding agents'
 
     if [ "$uninstall" = yes ] && ! have_python; then

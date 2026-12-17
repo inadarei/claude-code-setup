@@ -200,15 +200,16 @@ The user can have their own text in the same file. Our text is thus in one block
 | The file | Installation or update | Uninstallation |
 |---|---|---|
 | Does not exist | Makes it with only our block. No question. | Nothing to do |
-| Has our two markers | Changes only the block | Removes only the block, with the markers |
+| Has our two markers | Changes only our text in the block. Lines of the user in the block move out of it, directly before it. | Removes only our text and the markers. Lines of the user in the block stay. |
 | Has no text of ours | Keeps all of it, and adds our block at the end | Stays, and the summary names it as kept |
 | Has our text without markers (version 1.3 and earlier) | Removes our lines, keeps all lines of the user in their sequence, and adds our new block at the end | Removes only our lines |
 | Has damaged markers | Changes nothing and reports it | Changes nothing and reports it |
 
-For a file without markers, the program downloads our old texts and compares the file with the closest one:
+A comment line in the block contains a code for each of our lines. The program thus knows which lines are ours. If the block has no codes (a project with version 1.2 or 1.3), or if the file has no markers, the program downloads our old texts and compares the lines with the closest one. This applies to the home folder and to `AGENTS.md` in a project:
 
-- A line is ours only if it is equal to a line of that version. Spaces at the end of a line have no effect. If the user changed one of our lines, the changed line stays.
-- If less than two thirds of the old text is in the file, if a code block of the user is adjacent to one of ours, or if a download fails, nothing in this file changes. The message gives the manual solution: delete our old lines, and run the command again. The other files continue.
+- A line is ours only if it is equal to a line that we installed. Spaces at the end of a line have no effect. If the user changed one of our lines, the changed line stays.
+- If a code block of the user is adjacent to one of ours, nothing in this file changes, because it is not certain which lines are ours. Without codes, the same applies if less than two thirds of the old text is in the file, or if a download fails. The message gives the reason and the manual solution. The other files continue.
+- If our text is the current one and complete, an update changes nothing and does not ask, also if the block contains lines of the user.
 - Some empty lines at the positions of our text can change.
 
 ### Requirements
@@ -217,7 +218,7 @@ For a file without markers, the program downloads our old texts and compares the
 |---|---|
 | I1 | The user can start the installer with `curl -fsSL <url> \| sh`. |
 | I2 | The installer keeps all other settings and hooks of the user. In Claude Code, it removes only the two `ask` rules above. In Codex, it replaces old sandbox and approval settings, and it names each one before the question. |
-| I3 | Before the question about a settings file or an instructions file, the installer shows a short list of the changes in plain words, not a diff. If it removes old lines of ours, it also shows which lines of the user stay. |
+| I3 | Before the question about a settings file or an instructions file, the installer shows a short list of the changes in plain words, not a diff. If lines of the user are between ours, it also shows which lines of the user stay. |
 | I4 | If the installer cannot ask, it skips an existing file that needs a question. |
 | I5 | A failed or damaged download does not change an installed file. If the download of the installer itself stops before the end, the installer does nothing. |
 | I6 | If the installer cannot make a backup, it does not change the file. A backup never replaces an earlier backup. |
@@ -259,7 +260,7 @@ The installer asks only if the file exists.
 | P1 | The destination is the top folder of the Git repository, also from a subfolder or a linked worktree. If there is no repository, or if the top folder is the home folder, the installer stops and changes nothing. |
 | P2 | The installer changes nothing in the home folder, and it never commits. |
 | P3 | An unknown option stops the installer with a short usage text. |
-| P4 | The installer never changes the text of the project in `AGENTS.md`. If our markers are damaged, it changes nothing in this file and reports it. |
+| P4 | The installer never removes text of the project in `AGENTS.md`. If such text is in our block, an update moves it out of the block. If our markers are damaged, it changes nothing in this file and reports it. |
 | P5 | The section "About this project" contains only facts that the installer can find with certainty: the test command from a target `test` in the `Makefile`, or from the script `test` in `package.json`. |
 | P6 | If `CLAUDE.local.md` or a `CLAUDE.md` in a folder above stops Claude Code from reading `AGENTS.md`, the installer shows a warning. The same applies to `AGENTS.override.md` for Codex and Pi. |
 | P7 | If a download fails, if `python3` is missing, or if a destination leads out of the project, the installer changes nothing. |
@@ -293,11 +294,11 @@ The installer asks only if the file exists.
 
 ## Uninstallation
 
-`installer.sh --uninstall` removes the setup from the home folder. `installer.sh --project --uninstall` removes it from the Git repository of the current folder. The sequence of the two options has no effect. The uninstaller is in `installer.sh`. It downloads other files only if an instructions file has our text without markers (see "Instructions in the home folder").
+`installer.sh --uninstall` removes the setup from the home folder. `installer.sh --project --uninstall` removes it from the Git repository of the current folder. The sequence of the two options has no effect. The uninstaller is in `installer.sh`. It downloads other files only if an instructions file has our text without codes (see "Instructions in the home folder").
 
 The user sees this sequence:
 
-1. **Summary:** For each step, the files that will be deleted, the file that will be renamed to a backup, and a short list of what is removed from a file. For an instructions file, it gives the number of our lines and of the lines of the user, and shows the first 10 lines of the user. Empty lines are not in these numbers. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and then each tool call is blocked.
+1. **Summary:** For each step, the files that will be deleted, the file that will be renamed to a backup, and a short list of what is removed from a file. For an instructions file, it gives the number of our lines and of the lines of the user, and shows the first 10 lines of the user. It shows the lines in our block separately. Empty lines are not in these numbers. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and then each tool call is blocked.
 2. **First question:** `Please confirm (you will be able to approve/deny individual steps) [Y/n]`. The default is "yes". "Yes" removes nothing, it only starts the steps. "No" ends the program.
 3. **Steps:** One question for each step. The default is "no".
 4. **Result:** The removed, kept, and failed items, with the backups, and the next steps.
@@ -319,7 +320,7 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | Project | Claude Code: "never read" rules | As above, in `.claude/settings.json` |
 | Project | Codex: guard and rules | Our entry in `.codex/hooks.json`. Then `.codex/hooks/guard.py` and `.codex/rules/claude-code-setup.rules`. |
 | Project | Pi: guard | The extension. Then the files in `.pi/claude-code-setup/`. |
-| Project | Instructions | Only our block in `AGENTS.md` |
+| Project | Instructions | Only our text in `AGENTS.md`. Lines of the project in our block stay. |
 
 ### Requirements
 
@@ -340,7 +341,7 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | X13 | In a project: it never commits, the backups go to the Git folder, and it stops if a path leads out of the project. It keeps the line in `.gitignore`, the import of `AGENTS.md`, and the section "About this project". |
 | X14 | Home folder and project are independent. The result says if the other one is also installed. |
 | X15 | It can remove the versions 1.0, 1.1, 1.2, and 1.3, and later ones. |
-| X16 | It needs `python3`. If `config.toml` must change, it also needs the `codex` command. If an instructions file has our text without markers, it also needs the network. |
+| X16 | It needs `python3`. If `config.toml` must change, it also needs the `codex` command. If an instructions file has our text without codes, it also needs the network. |
 | X17 | It never removes text of the user from an instructions file. After an installation and an uninstallation, a file of the user is equal to the original. |
 
 ### What does not come back
@@ -400,6 +401,7 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | The uninstaller asks one time after the summary (default "yes"), and then for each step (default "no"). |
 | 2026-12-16 | The uninstaller never uses a backup as an input, because a backup can be out of date. The old Codex sandbox settings thus do not come back. |
 | 2026-12-16 | In the instructions files of the home folder, the installer and the uninstaller change only our own text. The text of the user always stays. |
+| 2026-12-16 | Text that the user writes into our block also stays. An update moves it out of the block. |
 | 2026-12-16 | A question accepts only `y`, `Y`, `n`, `N`, and Enter for the default. Other input asks again. Before, all other input was "no" without a message. |
 | 2026-12-16 | If it is not certain which lines are ours, the program changes nothing in the file and gives the manual solution. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |

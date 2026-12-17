@@ -302,20 +302,30 @@ Numbers that are missing here are in "Replaced decisions".
 - **Context:** The owner added text to `~/.claude/CLAUDE.md`. The uninstaller renamed the full file, so that text also stopped operating. An update replaced the full file. The question did not make this clear.
 - **Decision:** In the five instructions files of the home folder, our text is in one block between the two marker comments of ADR-36. The same Python functions change the block in a project and in the home folder. This replaces the parts of ADR-28 and ADR-39 about instructions.
 - **The original comes back:** The installer adds only empty lines between the text of the user and our block. If the original has no newline at the end, the block also has none. The uninstaller thus knows what to remove, and the file is equal to the original.
+- **Text of the user in the block:** People and agents also add a line to one of our lists. Such a line must stay. The program thus compares the lines in the block with the lines that we installed. Each line that is not ours is a line of the user, also a line of ours that the user changed.
+  - *Uninstallation:* These lines stay in the file.
+  - *Update:* These lines move out of the block, directly before it. The next update then does not find them in the block.
+  - *Our text is already the current one, and all its lines are there:* The installer changes nothing and does not ask, also if the block contains lines of the user. They operate there, and the next real update moves them.
+  - *Our text is the current one, but a line of ours is missing or changed:* The installer asks to write our complete text again. After the answer "no", it asks again in the next run, as for all other files.
+- **Codes of our lines:** The block has a comment line after the start marker. It asks the user to write outside the block, and contains a code of 4 characters for each of our lines that is not empty: the first 24 bits of its SHA-256 in Base64. Thus the block itself says which lines we installed.
+  - *Reason:* This needs no network and no other file. It operates in the same way for a project and for all five tools, also for an installation from `main` between two releases. A version number does not do this, because `main` can have a different text with the same number.
+  - *Cost:* Approximately 400 characters in each instructions file.
+  - The start marker is the same as before. Thus version 1.3 also finds the block.
+- **A block without codes:** It is from the project installation of 1.2 or 1.3, or from an installation without `python3`. The program then uses the old texts below, and also the current text.
 - **Files without markers:** All files from version 1.3 and earlier have no markers, and all later ones have them. The list of old texts is thus complete and does not grow:
   - `prototype-1` installed its `.claude/CLAUDE.md`. Its `AGENTS.md` was never in a home folder.
   - `prototype-2` and `v1.0` installed `AGENTS.md`.
   - `v1.1`, `v1.2`, and `v1.3` have the same `AGENTS.md`, so the program downloads only the one of `v1.3`.
 - **Detection:** The shell searches the file for one of two sentences that are in all old texts. Only then does it download the old texts, one time for all files. A file without markers and without these sentences has no text of ours.
-- **Comparison:** The Python module `difflib` compares the lines with each old text. The text with the most equal lines is the closest one. Only equal lines are ours.
-  - A group of equal lines is ours only if one of its lines is there one time in the old text. If not, an empty line or a code fence of the user could look like ours.
+- **Comparison:** The Python module `difflib` compares the codes of the lines with the codes in the block, or with each old text. The text with the most equal lines is the closest one. Only equal lines are ours. Empty lines are not compared. They stay between two lines of the user, and there is one between two separate parts.
+  - A group of equal lines is ours only if one of its lines is there one time in our text. If not, a code fence of the user could look like ours.
   - All code fences are similar. If the text of the user contains a fence and is adjacent to a fence of ours, it is not clear which fence is ours. The same applies if only one half of a code block remains. The file then does not change.
-- **Limit of two thirds:** We compared each text in the Git history with the four old texts. Since `v1.0`, each text is equal to a tag. From the first `AGENTS.md` (2026-12-11) to `v1.0`, 75% or more of the closest text is in the file, and at most 5 lines of ours stay. Earlier texts of `CLAUDE.md` with 41% or less are refused. A line that stays by mistake is safe. A line of the user that goes is not.
+- **Limit of two thirds:** It applies only without codes. We compared each text in the Git history with the four old texts. Since `v1.0`, each text is equal to a tag. From the first `AGENTS.md` (2026-12-11) to `v1.0`, 75% or more of the closest text is in the file, and at most 5 lines of ours stay. Earlier texts of `CLAUDE.md` with 41% or less are refused. A line that stays by mistake is safe. A line of the user that goes is not.
 - **Address of the old texts:** The program replaces the last part of the download address with the tag: `.../claude-code-setup/main` becomes `.../claude-code-setup/v1.3`. Thus `INSTALLER_REPO_RAW` also operates for a branch, and the tests put the old texts in folders adjacent to their source. If the name of the branch contains `/`, the download fails and the file does not change.
 - **The block is at the end:** After an update of a file without markers, the text of the user is before our block, also if it was in the middle of our text.
 - **Exception to ADR-39:** This download is the only one of the uninstaller. No backup is an input here also.
-- **Without `python3`:** The shell makes a new file with the block. It does not change a file that exists.
-- **Alternatives:** Put the old texts into the repository: simple, but the files stay there always, and they are already in the tags. Rename the full file with a better message: the text of the user still stops operating.
+- **Without `python3`:** The shell makes a new file with the block, without codes. It does not change a file that exists.
+- **Alternatives:** Write only the version into the block, and download the text of this version: see "Codes of our lines". Put the old texts into the repository: simple, but the files stay there always, and they are already in the tags. Rename the full file with a better message: the text of the user still stops operating.
 
 ## Replaced decisions
 
