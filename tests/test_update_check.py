@@ -289,6 +289,23 @@ class LoudNote(Base):
         self.assertIsNone(self.told())
         self.assertEqual(self.note(hour=12, parent="claude -p", CLAUDE_CODE_SESSION_ATTENDED="1"), NOTE % ("1.1", "1.0"))
 
+    def test_a_failure_of_the_parent_check_gives_the_line_and_no_note(self):
+        bin_folder = os.path.join(self.home, "fake-bin")
+        os.makedirs(bin_folder)
+        for name, text in (("ps", "#!/bin/sh\nexit 1\n"), ("ps-slow", "#!/bin/sh\n/bin/sleep 5\n"), ("ps-bad", "#!/bin/sh\necho 'x sh -c y'\n")):
+            with open(os.path.join(bin_folder, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(bin_folder, name), 0o755)
+        for name in ("ps", "ps-slow", "ps-bad", None):  # failing, too slow (the limit is 2 seconds), a bad parent number, no ps
+            with self.subTest(name):
+                folder = os.path.join(self.home, "path-" + str(name))
+                os.makedirs(folder)
+                if name:
+                    os.symlink(os.path.join(bin_folder, name), os.path.join(folder, "ps"))
+                self.assertIsNone(self.note(hour=12, PATH=folder))  # the stand-in and the hook start with full paths
+        self.assertIsNone(self.told())
+        self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))  # with the real ps
+
     def test_codex_has_its_own_day(self):
         folder = os.path.join(self.home, ".codex", "claude-code-setup")
         os.makedirs(folder)

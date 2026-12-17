@@ -62,6 +62,14 @@ def download(result):
         pass
 
 
+def attended():
+    """As interactive(), but an error is the answer False: the line must still appear."""
+    try:
+        return interactive()
+    except Exception:
+        return False
+
+
 def interactive():
     """True only in an interactive session of Claude Code or Codex. The hook has no terminal, and the input is the same in both modes (ADR-42).
     The parent process (or the one above it, if a shell starts the hook) says which tool it is. Claude Code sets
@@ -109,7 +117,7 @@ def main():
     answer = {"systemMessage": line}
     clock = time.localtime(now)
     today = time.strftime("%Y-%m-%d", clock)
-    if clock.tm_hour >= LOUD_FROM and cache["told"] != today and interactive():
+    if clock.tm_hour >= LOUD_FROM and cache["told"] != today and attended():
         try:
             save(dict(cache, told=today))  # first: one note a day, also if the session stops now
             answer["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "Tell the owner once, at the start of your first reply: " + line}
