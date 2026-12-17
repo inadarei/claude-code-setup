@@ -147,6 +147,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Limit:** If `python3` does not find the TLS certificates of the system, each request fails and there is no line.
 - **Pi:** The extension starts the same script with one argument: the folder that contains `version` and `update-check.json`. Without an argument, the script uses the folder of Claude Code. See ADR-34.
 - **Codex:** A `SessionStart` hook starts the same script with the folder of Codex as the argument. See ADR-35.
+- **Note for the model:** Since ADR-42, an interactive session also gets a note for the model, one time a day.
 
 ### ADR-32: `make release` makes a release
 
@@ -326,6 +327,23 @@ Numbers that are missing here are in "Replaced decisions".
 - **Exception to ADR-39:** This download is the only one of the uninstaller. No backup is an input here also.
 - **Without `python3`:** The shell makes a new file with the block, without codes. It does not change a file that exists.
 - **Alternatives:** Write only the version into the block, and download the text of this version: see "Codes of our lines". Put the old texts into the repository: simple, but the files stay there always, and they are already in the tags. Rename the full file with a better message: the text of the user still stops operating.
+
+### ADR-42: The model tells the owner about a new version, one time a day
+
+- **Date:** 2026-12-16
+- **Context:** The grey line of ADR-31 is easy to miss. The owner wants a louder notice, but not in each session.
+- **Decision:** `update_check.py` also returns `additionalContext` in the same JSON object as `systemMessage`: "Tell the owner once, at the start of your first reply: " and the text of the line. The model then tells the owner in its first reply. The grey line does not change.
+- **When:** Only if a newer version is known, at a session start at 11:00 or later in the local time zone of the computer, and only one time on each local calendar day. A session before 11:00 gets only the line, and does not use up the day. Each tool has its own `update-check.json`, so each tool has its own day.
+- **The date first:** The script saves the local date as `"told"` in `update-check.json` before it prints the note. If it cannot save the date, there is no note. A damaged or missing `told` means "not told today". The script reads `next`, `latest`, and `told` separately, so a damaged value does not reset the others. If the session stops before the owner types, the note for that day is lost. The owner accepts this.
+- **Only interactive sessions:** In `claude -p` and `codex exec`, the note would go into the output of a script.
+  - Neither tool documents a field or variable for this. A hook has no terminal: the Claude Code documentation says that hooks run without a controlling terminal, and a Codex hook has no terminal in the TUI and in `codex exec` (live test). Codex also gives the same input and the same environment in both modes (live test).
+  - The script thus examines the command line of the tool: the parent process, or the one above it if a shell starts the hook. Claude Code is headless with `-p`, `--print`, `--output-format`, or `--input-format`. Codex is headless with the subcommand `exec` or `e`. If the script finds no tool, for example in Pi, there is no note.
+  - Each error makes the answer "not interactive". A word in the prompt, for example "exec", can thus stop the note, but nothing can add a note to the output of a script.
+  - Codex: the test program shows that the parent of the hook is the `codex` process, with `exec` in the command line for `codex exec`. Claude Code: this is not checked in a live session.
+- **Codex:** Its `SessionStart` hook accepts `additionalContext`. The test program shows that the note reaches the model in the TUI, and that `codex exec` gets no note and does not use up the day. The entry does not change, so the installer does not change.
+- **Pi:** No change. It already shows the line in a notice window. It gets no note, because the script does not find `claude` or `codex` as its parent.
+- **Workers:** No change. They get nothing.
+- **Alternatives:** A note in each session: too much. A note at the first session of the day at each hour: a session at 8:00 for a quick task would use up the day.
 
 ## Replaced decisions
 

@@ -132,7 +132,7 @@ To remove one rule in Claude Code, delete its line from `permissions.deny` in `~
 
 ## Update check
 
-When a Claude Code, Codex, or Pi session starts, you see one line if a newer version of this setup exists. In Codex, the line appears below your first message. The line contains the command for the update. Nothing is updated automatically.
+When a Claude Code, Codex, or Pi session starts, you see one line if a newer version of this setup exists. In Codex, the line appears below your first message. The line contains the command for the update. Nothing is updated automatically. One time a day, in the first interactive Claude Code or Codex session from 11:00 local time, the agent also tells you about the update at the start of its first reply.
 
 The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 3 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
 
