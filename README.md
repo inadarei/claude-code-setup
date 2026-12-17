@@ -64,9 +64,10 @@ If a file exists, the installer does this:
 
 - **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
 - **`settings.json` and `config.toml`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
-- **All other files:** It asks before it overwrites the file. It does not ask if the file is already identical.
+- **`CLAUDE.md` and `AGENTS.md`:** Your own text always stays. Our instructions are in one block between two marker comments, and the installer changes only our lines. If you have no block, it adds one at the end of the file. If the file has our text from version 1.3 or earlier, it removes only those lines and shows which lines of yours stay. Write your text outside the block. If you write in the block, an update keeps your lines and moves them out, directly before the block.
+- **`worker.config.toml`:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
-The default answer is "no". If you answer "y", the installer makes a backup first.
+Answer each question with `y` or `n`. Enter is the default answer "no". If you answer `y`, the installer makes a backup first.
 
 The installer does not set a permission mode. The file [`.claude/settings.local.json`](.claude/settings.local.json) sets `bypassPermissions`, but only for work in this repository. Earlier versions copied it to `~/.claude/settings.local.json`. Claude Code reads that copy only in a session that starts in the home folder. The installer does not change it. You can delete it.
 
@@ -205,12 +206,12 @@ For a project, go to its Git repository and run:
 curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh -s -- --project --uninstall
 ```
 
-It shows everything that it will remove and everything that stays, and asks you to confirm. Then it asks again for each step. The default answer for a step is "no". It makes a backup of each file that it changes or renames, and never deletes a backup. In a project, it does not commit: examine the changes and commit them.
+It shows everything that it will remove and everything that stays, and asks you to confirm. Then it asks again for each step. The default answer for a step is "no". It makes a backup of each file that it changes or renames, and never deletes a backup. From `CLAUDE.md` and `AGENTS.md`, it removes only our instructions. Your own text stays, and the summary shows it. In a project, it does not commit: examine the changes and commit them.
 
 Some things do not come back:
 
 - **Codex sandbox:** The uninstaller does not read old backups, because they can be out of date. After the removal, Codex uses its default sandbox: an agent can then change the files of a project that you trust. If you had your own `sandbox_mode` or `[sandbox_workspace_write]`, set them again in `~/.codex/config.toml`. `approval_policy`, `approvals_reviewer`, and `features.network_proxy` stay as they are now.
-- **Your old instructions:** If you had a `CLAUDE.md` or `AGENTS.md` before the installation, find it in the backups adjacent to the file, for example `~/.claude/CLAUDE.md.backup.<date>`. Examine its contents before you use it.
+- **Instructions that an earlier version replaced:** Version 1.3 and earlier replaced your `CLAUDE.md` or `AGENTS.md`. Find your old text in the backups adjacent to the file, for example `~/.claude/CLAUDE.md.backup.<date>`. Examine its contents before you use it.
 - **"Never read" rules and agent teams:** If you had some of these settings before the installation, answer "no" for this step, or add them again.
 
 **Without `python3`,** the command cannot change the settings files. Do this manually, in this sequence, because an entry without its script blocks the tools:
@@ -219,9 +220,9 @@ Some things do not come back:
 2. Codex: in `~/.codex/config.toml`, delete the entries with `guard.py` and `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables.
 3. Pi: delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` (in an early installation, `claude-code-setup.ts`).
 4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, and `~/.pi/agent`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
-5. Delete the instructions: `~/.claude/CLAUDE.md`, and `AGENTS.md` in `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, and `~/.grok`.
+5. Delete the instructions in `~/.claude/CLAUDE.md`, and in `AGENTS.md` in `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, and `~/.grok`: the block between the two marker comments, with the markers. Keep the lines that you wrote in the block. Version 1.3 and earlier have no markers: compare the file with [our old text](https://github.com/inadarei/claude-code-setup/blob/v1.3/AGENTS.md), and keep your own lines.
 
-In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, and `.pi/extensions/`, and then delete our scripts. In `AGENTS.md`, delete the block between the two marker comments, with the markers.
+In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, and `.pi/extensions/`, and then delete our scripts. In `AGENTS.md`, delete the block.
 
 ## For maintainers: make a release
 

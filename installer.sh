@@ -42,15 +42,22 @@ fetch() {
     rm -f "$2"
 }
 
-# confirm <question>: true only if the user answers yes.
+# confirm <question> [default]: true only if the answer is yes. Only Enter is the default: n, or y if it is given.
+# After a wrong answer, ask only the last line again. The end of the input is no.
 confirm() {
     [ "$have_tty" = yes ] || return 1
-    printf '%s [N/y] ' "$1" >&3
-    read -r answer <&3 || return 1
-    case "$answer" in
-        y | Y | yes) return 0 ;;
-        *) return 1 ;;
-    esac
+    choice='[N/y]'
+    [ "${2:-n}" = n ] || choice='[Y/n]'
+    printf '%s %s ' "$1" "$choice" >&3
+    while IFS= read -r answer <&3; do
+        case "${answer:-${2:-n}}" in
+            y | Y) return 0 ;;
+            n | N) return 1 ;;
+        esac
+        printf 'Please answer y or n.\n%s %s ' "${1##*"
+"}" "$choice" >&3
+    done
+    return 1
 }
 
 # make_backup <file>: sets $backup. Never writes to a file that exists.
@@ -121,14 +128,16 @@ install_file() {
 # write_merge_script <file>: the Python program that changes the settings files.
 # Use: merge.py check|write claude|codex <settings file> <hook script>
 #      merge.py check|write claude-project|codex-hooks|agents|claude-md|gitignore <file> <new AGENTS.md>
-#      merge.py remove check|write hooks|deny|ask|teams|codex|agents <file> [our script...]
+#      merge.py check|write home|old <instructions file> <new AGENTS.md>: for the home folder (ADR-40)
+#      merge.py remove check|write hooks|deny|ask|teams|codex|agents|home|old <file> [our script...]
 #      merge.py replace <new file> <destination>
 #      merge.py outside <folder> <file>...: print each file that leads out of the folder
 # "check" prints a summary and the question for a file that exists, and changes nothing.
 # Exit 0: nothing to change, or written. Exit 10: there is a change to make.
+# Exit 11, only for "remove check home|old": nothing of the user is in the file.
 write_merge_script() {
     cat >"$1" <<'PY'
-import collections, json, os, re, shlex, stat, subprocess, sys, tempfile
+import base64, collections, difflib, hashlib, itertools, json, os, re, shlex, stat, subprocess, sys, tempfile
 
 ENTRY = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
@@ -141,6 +150,7 @@ CODEX_ENTRY = {
     "hooks": [{"type": "command", "command": 'python3 "$(git rev-parse --show-toplevel)/.codex/hooks/guard.py" codex', "timeout": 10}],
 }
 START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
+NOTE = "<!-- Write your own text outside this block. Codes of our lines, for the next update: %s -->"
 WORKTREES = ".claude/worktrees/"
 UPDATE = {
     "matcher": "startup|resume",
@@ -267,22 +277,102 @@ def test_command():
     return None if "no test specified" in script else "npm test"
 
 
-def agents(text, source):
+def codes(lines):
+    """A short code for each line that is not empty (ADR-40). Spaces at the end have no effect."""
+    return [base64.b64encode(hashlib.sha256(line.rstrip().encode()).digest()[:3]).decode() for line in filled(lines)]
+
+
+def own_text(text, in_block=False, installed=None):
+    """The lines of the user between our lines, and True if all our lines are there (ADR-40).
+    installed: the codes of the lines that we installed. Without them, compare with the closest old version."""
+    if not text.strip():
+        return "", False
+    known, share, best, whole = [installed], 1 if installed else 0, set(), False
+    if not installed:
+        folder = os.path.join(os.path.dirname(sys.argv[0]), "old")
+        if not os.path.isdir(folder):
+            raise ValueError("it has instructions of an earlier version, and the download of the old text for the comparison failed. Try again later, or delete our old lines from this file")
+        known = [codes(read(os.path.join(folder, name)).splitlines()) for name in sorted(os.listdir(folder))]
+    lines = text.splitlines()
+    rows, found = [i for i, line in enumerate(lines) if line.strip()], codes(lines)
+    for ours in known:
+        blocks = [b for b in difflib.SequenceMatcher(None, ours, found, False).get_matching_blocks()
+                  if any(ours.count(code) == 1 for code in ours[b.a:b.a + b.size])]
+        same = {i for b in blocks for i in range(b.b, b.b + b.size)}
+        if len(same) > len(best):
+            best, whole, share = same, len(same) == len(ours), 1 if installed else len(same) / len(ours)
+    groups = [(own, list(group)) for own, group in itertools.groupby(range(len(rows)), lambda i: i not in best)]
+    # All code fences are similar. It is not clear which ones are ours if a fence of the user is adjacent to one of ours, or if half of a code block remains.
+    fences = [(own, [lines[rows[i]].lstrip().startswith("```") for i in group]) for own, group in groups]
+    unclear = any(own and sum(group) % 2 for own, group in fences) or any(
+        (b[1][0] and any(a[1])) if a[0] else (a[1][-1] and any(b[1])) for a, b in zip(fences, fences[1:]))
+    if share < 2 / 3 or unclear:
+        raise ValueError("it is not certain which lines are from claude-code-setup and which are yours. " + (
+            "Move your own lines out of the block between the two marker comments" if in_block else "Delete our old lines from this file") + ", and run the command again")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    parts = [newline.join(lines[rows[group[0]]:rows[group[-1]] + 1]) for own, group in groups if own]
+    return (newline * 2).join(parts) + newline * bool(parts), whole
+
+
+def filled(lines):
+    return [line for line in lines if line.strip()]
+
+
+def stays(text, where=""):
+    """Say which lines of the user stay."""
+    lines = filled(text.splitlines())
+    title = "Your own line%s stays:" % where if len(lines) == 1 else "Your own %d lines%s stay%s:" % (len(lines), where, ". The first 10" * (len(lines) > 10))
+    return "  %s\n%s" % (title, "".join("      %s\n" % (line if len(line) <= 100 else line[:100] + "...") for line in lines[:10])) if lines else ""
+
+
+def split_block(text):
+    """The text before our block, the lines of the user in it, the text after it, the codes in it, and True if all our lines are there."""
+    lines = [line.strip() for line in text.splitlines()]
+    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
+        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+    before, rest = text.split(START)
+    body, after = rest.split(END)
+    note = re.search(re.escape(NOTE).replace("%s", "((?:[A-Za-z0-9+/]{4})+)"), body)
+    installed = re.findall("....", note[1]) if note else None
+    own, whole = own_text(body.replace(note[0], "") if note else body, True, installed)
+    return before, own, after, installed, whole
+
+
+def stays_with_block(text):
+    """As stays, for a file with our block. Name the lines in the block separately."""
+    before, own, after = split_block(text)[:3]
+    return stays(own, " in our block") + stays(before + after, " outside our block" if own else "")
+
+
+def agents(text, source, project=True):
     """Change only the block between the markers."""
     with open(source, encoding="utf-8") as f:
-        block = "%s\n%s\n%s" % (START, f.read().strip(), END)
+        ours = f.read().strip()
+    block = "\n".join((START, NOTE % "".join(codes(ours.splitlines())), ours, END))
+    if text is None and not project:
+        return block + "\n", ["our instructions"]
     if text is None:
         test = test_command()
         about = "- Run the tests: `%s`\n" % test if test else "Write here what the project does, its structure, and its commands.\n"
         return "# AGENTS.md\n\n## About this project\n\n%s\n%s\n" % (about, block), ["our instructions"]
     newline = "\r\n" if "\r\n" in text else "\n"
     block = block.replace("\n", newline)
-    lines = [line.strip() for line in text.splitlines()]
     if START not in text and END not in text:
-        return text.rstrip() + newline * 2 * bool(text.strip()) + block + newline, ["our instructions, in one block at the end of the file"]
-    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
-        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
-    return text[:text.index(START)] + block + text[text.index(END) + len(END):], ["the new version of our instructions, only between the two marker comments"]
+        if text.strip():  # no newline at the end of the file: also none after the block. Thus remove_block can restore the file.
+            block = text + newline * (1 if text.endswith("\n") else 2) + block
+        return block + newline * (text.endswith("\n") or not text.strip()), ["our instructions, in one block at the end of the file"]
+    before, own, after, installed, whole = split_block(text)
+    current = installed == codes(ours.splitlines())
+    if current and whole:
+        return text, []
+    changes = ["our complete instructions again" if current else "the new version of our instructions"]
+    changes[0] += ", only between the two marker comments"
+    if own:
+        changes.append("move your own lines out of our block, directly before it")
+        if before.strip() and not re.search(r"\n\r?\n\Z", before):
+            before += newline
+        before += own + newline
+    return before + block + after, changes
 
 
 def loads_agents(path):
@@ -559,14 +649,13 @@ def remove_teams(text):
 
 def remove_block(text):
     if START not in text and END not in text:
-        return text, []
-    lines = [line.strip() for line in text.splitlines()]
-    if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
-        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+        return text
     newline = "\r\n" if "\r\n" in text else "\n"
-    before, after = text[:text.index(START)].rstrip(), text[text.index(END) + len(END):].strip("\r\n")
-    parts = [p for p in (before, after) if p.strip()]
-    return (newline * 2).join(parts) + newline * bool(parts), ["our instructions: the block between the two marker comments, with the markers"]
+    before, own, after = split_block(text)[:3]
+    if before.strip() and not own and not after.strip():  # as agents() made it
+        return re.sub(r"(\r?\n){1,%d}\Z" % (1 if after else 2), "", before)
+    parts = [p for p in (before.rstrip(), own.strip("\r\n"), after.strip("\r\n")) if p.strip()]
+    return (newline * 2).join(parts) + newline * bool(parts)
 
 
 def remove_codex(text, *scripts):
@@ -651,8 +740,9 @@ def remove(action, kind, name, *scripts):
     notes = []
     if kind == "codex":
         new, lines, notes = remove_codex(old, *scripts)
-    elif kind == "agents":
-        new, lines = remove_block(old)
+    elif kind in ("agents", "home", "old"):
+        new = own_text(old)[0] if kind == "old" else remove_block(old)
+        lines = ["our instructions"] if new != old else []
     else:
         data, lines = remove_hooks(old, *scripts) if kind == "hooks" else remove_teams(old) if kind == "teams" else remove_rules(old, kind)
         new = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -662,6 +752,12 @@ def remove(action, kind, name, *scripts):
         return 0
     if kind == "codex":
         codex_accepts(new, ours=False)
+    if action == "check" and kind in ("agents", "home", "old"):
+        if not new.strip() and kind != "agents":
+            return 11
+        print("    - our instructions (%d lines)\n%s" % (
+            len(filled(old.splitlines())) - len(filled(new.splitlines())), stays(new) if kind == "old" else stays_with_block(old)), end="")
+        return 10
     if action == "check":
         print("".join("    - %s\n" % x for x in lines) + "".join("  %s.\n" % x for x in notes), end="")
         return 10
@@ -681,16 +777,22 @@ def summary(kind, path, old, lines, removed):
         lines.append('remove the "ask first" rule%s for %s: the guard hook now asks, but only if a command really runs %s, not for text' % (
             "s" if removed[1:] else "", " and ".join(removed), "them" if removed[1:] else "it"))
     one = len(lines) == 1
-    if kind != "codex" and not removed and START not in old:
+    if kind not in ("codex", "old") and not removed and START not in old:
         need = "one addition" if one else "a few additions"
         stay = "All your existing settings stay." if kind in JSON_KINDS else "All other text stays."
         question = "Should I add it" if one else "Should I add them"
     else:
-        need, stay = "one change" if one else "a few changes", "All other %s." % ("text stays" if kind == "agents" else "settings stay")
+        need, stay = "one change" if one else "a few changes", "All other %s." % ("text stays" if kind in ("agents", "home") else "settings stay")
         question = "Should I make this change" if one else "Should I make these changes"
+    if kind == "old":
+        stay = stays(own_text(old)[0]) or "The file has no text of yours. "
+    elif START in old and split_block(old)[1]:
+        stay = stays_with_block(old)
     if kind in JSON_KINDS and json.dumps(json.loads(old), indent=2, ensure_ascii=False) != old.strip():
         stay = "The file also gets two-space indents: only the layout changes, not the values.\n" + stay
-    return "\n%s needs %s:\n%s%s We make a backup first.\n%s" % (path, need, "".join("  - %s\n" % x for x in lines), stay, question)
+    if stay[-1] not in " \n":
+        stay += " "
+    return "\n%s needs %s:\n%s%sWe make a backup first.\n%s" % (path, need, "".join("  - %s\n" % x for x in lines), stay, question)
 
 
 def is_new(guard):
@@ -717,8 +819,11 @@ def merge(action, kind, name, guard):
         lines = codex_changes(old or "", new)
     elif kind == "claude-project":
         new, lines, _ = claude(old, False, False, project=True)
-    elif kind == "agents":
-        new, lines = agents(old, guard)
+    elif kind in ("agents", "home"):
+        new, lines = agents(old, guard, kind == "agents")
+    elif kind == "old":
+        new = agents(own_text(old)[0], guard)[0]
+        lines = ["remove our old instructions, and add the new ones in one block at the end of the file"]
     elif kind == "claude-md":
         new, lines = claude_md(old, name)
     else:
@@ -795,12 +900,66 @@ install_hook() {
     valid_python "$1"
 }
 
+# instructions_kind <file>: sets $kind for merge.py (ADR-40). If the file has our text without codes, download the old texts.
+# old: our text without markers (version 1.3 or earlier). The two sentences are in all these versions.
+instructions_kind() {
+    kind=home
+    if grep -Fq -e 'inadarei-claude-code-setup: start' -e 'inadarei-claude-code-setup: end' "$1" 2>/dev/null; then
+        ! grep -Fq 'Codes of our lines, for the next update: ' "$1" || return 0
+    elif grep -Fq -e "$old_sentence" -e '1. **Analyze** — Read and understand what I'\''m asking.' "$1" 2>/dev/null; then
+        kind=old
+    else
+        return 0
+    fi
+    fetch_old
+}
+
+# fetch_old: the old texts and the current one, one time, for the comparison. Versions 1.1 and 1.2 have the text of 1.3.
+# After a failure, there is no folder, and merge.py reports it.
+fetch_old() {
+    [ "$old_done" = no ] || return 0
+    old_done=yes
+    mkdir "$tmp_dir/old" || return 0
+    for f in prototype-1/.claude/CLAUDE.md prototype-2/AGENTS.md v1.0/AGENTS.md v1.3/AGENTS.md "${repo_raw##*/}/AGENTS.md"; do
+        old_url="${repo_raw%/*}/$f" # the tag replaces the branch
+        if ! download "$old_url" "$tmp_dir/old/${f%%/*}" || ! [ -s "$tmp_dir/old/${f%%/*}" ] || grep -q '^<' "$tmp_dir/old/${f%%/*}"; then
+            warn "Error: cannot download $old_url"
+            rm -rf "$tmp_dir/old"
+            return 0
+        fi
+    done
+}
+
+# install_instructions <file>: change only our block (ADR-40).
+install_instructions() {
+    if [ ! -s "$agents" ]; then
+        add_failed "$1 (download failed)"
+    elif ! have_python; then
+        { printf '<!-- inadarei-claude-code-setup: start -->\n' && cat "$agents" && printf '<!-- inadarei-claude-code-setup: end -->\n'; } >"$tmp_dir/block"
+        if [ ! -e "$1" ] || cmp -s "$tmp_dir/block" "$1"; then
+            install_file "$tmp_dir/block" "$1"
+        else
+            complete=no
+            printf '\n%s is not changed: the change of an instructions file needs python3.\n' "$1"
+        fi
+    else
+        instructions_kind "$1"
+        merge_settings "$kind" "$1" "$agents"
+    fi
+}
+
 # merge_settings <kind> <file> <hook script or new AGENTS.md>: see write_merge_script for the kinds.
 # Exit 0: the file was changed. Exit 2: no change is necessary. Exit 1: not changed.
 merge_settings() {
     if [ -e "$2" ] && [ ! -f "$2" ]; then
         add_failed "$2 (not a regular file)"
         return 1
+    fi
+    what="settings changed"
+    case "$1" in home | old) what=changed ;; esac
+    if [ -n "$backup_dir" ] || [ "$what" = changed ]; then
+        what=changed
+        [ -e "$2" ] || what="new file"
     fi
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
@@ -809,17 +968,15 @@ merge_settings() {
         0) return 2 ;;
         10) ;;
         *)
-            add_failed "$2 (cannot merge the settings safely; file not changed)"
+            case "$1" in
+                agents | home | old) add_failed "$2 (cannot change it safely; file not changed)" ;;
+                *) add_failed "$2 (cannot merge the settings safely; file not changed)" ;;
+            esac
             return 1
             ;;
     esac
 
     note=""
-    what="settings changed"
-    if [ -n "$backup_dir" ]; then
-        what=changed
-        [ -e "$2" ] || what="new file"
-    fi
     if [ -e "$2" ]; then
         if ! confirm "$summary"; then
             add_skipped "$2"
@@ -1072,6 +1229,7 @@ install_project() {
 
     new_agents=no
     [ -e AGENTS.md ] || new_agents=yes
+    instructions_kind AGENTS.md
     merge_settings agents AGENTS.md "$agents"
     claude_md=CLAUDE.md
     [ -e CLAUDE.md ] || claude_md=.claude/CLAUDE.md
@@ -1158,7 +1316,6 @@ is_ours() {
         claude-code-setup.rules) sign='# Command rules of claude-code-setup.' ;;
         worker.config.toml) sign='# Codex settings for a worker of claude-code-setup.' ;;
         *.ts) sign='// Part of claude-code-setup.' ;;
-        AGENTS.md | CLAUDE.md) sign='This file provides global guidance to coding agents' ;;
         update-check.json*) sign='"latest"' ;;
         version)
             grep -Eqx '[0-9]+\.[0-9]+' "$1"
@@ -1177,6 +1334,8 @@ new_step() {
     scripts=""
     deletes=""
     renames=""
+    rename_title='Rename to a backup'
+    rename_note=' (with all your changes in it)'
     folder=""
     notes=""
     blocked=""
@@ -1232,6 +1391,12 @@ edit() {
     case $? in
         0) edit_text="" ;;
         10) ;;
+        11)
+            edit_text=""
+            renames="$2"
+            rename_title=Delete
+            rename_note=' (it contains only our instructions; we make a backup)'
+            ;;
         *)
             blocked="$edit_text"
             edit_text=""
@@ -1250,13 +1415,13 @@ LIST
     python3 -I "$tmp_dir/merge.py" remove "$@" </dev/null
 }
 
-# show_list <title> <files>
+# show_list <title> <files> [note]
 show_list() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         link=""
         [ ! -L "$f" ] || link=" (a symbolic link: only the link goes, its target stays)"
-        printf '  %s: %s%s\n' "$1" "$(short "$f")" "$link"
+        printf '  %s: %s%s%s\n' "$1" "$(short "$f")" "$3" "$link"
     done <<LIST
 $2
 LIST
@@ -1282,9 +1447,9 @@ rename_files() {
         if ! make_backup "$f"; then
             add_failed "$(short "$f") (cannot make a backup; file not changed)"
         elif ! rm -f "$f"; then
-            add_failed "$(short "$f") (cannot rename it; file not changed; backup: $(short "$backup"))"
+            add_failed "$(short "$f") (cannot delete it; file not changed; backup: $(short "$backup"))"
         else
-            add_removed "$(short "$f") (renamed to $(short "$backup"))"
+            add_removed "$(short "$f") (backup: $(short "$backup"))"
         fi
     done <<LIST
 $renames
@@ -1308,9 +1473,9 @@ do_step() {
     if [ -n "$edit_text" ]; then
         printf '  Change: %s. Remove from it:\n%s\n' "$(short "$edit_file")" "$edit_text"
     fi
-    show_list 'Delete' "$deletes"
+    show_list 'Delete' "$deletes" ''
     [ -z "$folder" ] || printf '  Delete: %s/ (the empty folder)\n' "$(short "$folder")"
-    show_list 'Rename to a backup' "$renames"
+    show_list "$rename_title" "$renames" "$rename_note"
     [ -z "$notes" ] || printf '  %s\n' "$notes"
     [ "$phase" = work ] || return 0
 
@@ -1345,13 +1510,16 @@ do_step() {
 # instructions_step <tool> <file>
 instructions_step() {
     new_step
-    if is_ours "$2"; then
-        renames="$2"
+    instructions_kind "$2"
+    if [ "$kind" = old ] || grep -Fq 'inadarei-claude-code-setup: ' "$2" 2>/dev/null; then
+        edit "$kind" "$2"
+    elif [ -e "$2" ] || [ -L "$2" ]; then
+        add_kept "$(short "$2") (it does not contain our instructions)"
+    fi
+    if [ -n "$edit_text$renames" ]; then
         for f in "$2".backup.*; do
             [ ! -e "$f" ] || notes="Earlier backups are adjacent to it (${2##*/}.backup.*). They can be out of date, so we do not use them."
         done
-    elif [ -e "$2" ] || [ -L "$2" ]; then
-        add_kept "$(short "$2") (not our file)"
     fi
     do_step "$1: instructions"
 }
@@ -1440,6 +1608,7 @@ project_steps() {
     do_step "Codex: guard and rules"
     pi_files .pi/extensions .pi/claude-code-setup ""
     new_step
+    instructions_kind AGENTS.md
     edit agents AGENTS.md
     notes='The other text stays, also the section "About this project".'
     do_step "Instructions"
@@ -1497,7 +1666,6 @@ uninstall() {
             warn "$out"
             exit 1
         fi
-        printf 'Project: %s\n' "$(pwd -P)"
     fi
     kept=""
     impossible=""
@@ -1505,6 +1673,7 @@ uninstall() {
     steps=0
     phase=plan
     all_steps >"$tmp_dir/summary"
+    [ "$project$steps" != yes0 ] || printf 'Project: %s\n' "$(pwd -P)"
     if [ "$steps$impossible" = 0 ]; then
         printf 'Nothing of this setup is installed here. Nothing is changed.\n'
         [ -z "$kept" ] || printf '\nNot changed:%s\n' "$kept"
@@ -1512,29 +1681,27 @@ uninstall() {
         exit 0
     fi
     always_kept
-    [ "$steps" = 0 ] || printf '\nThis will be removed. You will get a question for each step:\n%s\n' "$(cat "$tmp_dir/summary")"
+    from="your system."
+    [ "$project" = no ] || from="this project: $(pwd -P)"
+    [ "$steps" = 0 ] || printf "\nThis will remove inadarei's Claude Code Setup from %s\nBelow is the overall plan for everything staged to be removed.\nYou will get a chance to confirm individual steps.\n%s\n" "$from" "$(cat "$tmp_dir/summary")"
     [ -z "$impossible" ] || printf '\nThese steps are not possible now, and change nothing:%s\n' "$impossible"
     printf '\nThis stays:%s\n' "$kept"
     if [ "$steps" = 0 ]; then
         printf '\nNothing is changed. Correct the problems above, and run the command again.\n'
         exit 1
     fi
-    printf '\nWe make a backup of each file before we change or rename it.\n'
+    printf '\nWe make a backup of each file before we change or rename it, and of each instructions file before we delete it.\n'
     printf '\nBefore you continue, close all open Claude Code, Codex, and Pi sessions. An open session can still call a deleted script, and then each tool call is blocked.\n'
     if [ "$have_tty" = no ]; then
         warn ""
         warn "Error: there is no terminal for the questions. Nothing is changed. Run this command in a terminal."
         exit 1
     fi
-    printf '\nPlease confirm (you will be able to approve/deny individual steps) [Y/n] ' >&3
-    read -r answer <&3 || answer=n
-    case "$answer" in
-        "" | y | Y | yes) ;;
-        *)
-            printf 'Nothing is changed.\n'
-            exit 0
-            ;;
-    esac
+    if ! confirm "
+Please confirm (you will be able to approve/deny individual steps)" y; then
+        printf 'Nothing is changed.\n'
+        exit 0
+    fi
 
     phase=work
     steps=0
@@ -1592,6 +1759,8 @@ main() {
     pi_added=no
     removed=""
     backup_dir=""
+    old_done=no # yes: fetch_old has tried
+    old_sentence='This file provides global guidance to coding agents'
 
     if [ "$uninstall" = yes ] && ! have_python; then
         warn "Error: the uninstaller needs python3. Nothing is changed. The README gives the manual steps."
@@ -1632,29 +1801,29 @@ main() {
     [ "$project" = no ] || install_project
 
     if [ -d "$claude_dir" ]; then
-        install_file "$agents" "$claude_dir/CLAUDE.md"
+        install_instructions "$claude_dir/CLAUDE.md"
         install_claude_settings
     fi
     if [ -d "$codex_dir" ]; then
         failed_before="$failed"
-        install_file "$agents" "$codex_dir/AGENTS.md"
+        install_instructions "$codex_dir/AGENTS.md"
         install_codex_settings "$failed_before"
     fi
     if [ -d "$gemini_dir" ]; then
         if [ -d "$gemini_dir/config" ] || [ ! -s "$agents" ] ||
             mkdir "$gemini_dir/config"; then
-            install_file "$agents" "$gemini_dir/config/AGENTS.md"
+            install_instructions "$gemini_dir/config/AGENTS.md"
         else
             add_failed "$gemini_dir/config/AGENTS.md (cannot make the folder)"
         fi
     fi
     if [ -d "$grok_dir" ]; then
-        install_file "$agents" "$grok_dir/AGENTS.md"
+        install_instructions "$grok_dir/AGENTS.md"
     fi
 
     if [ -d "$pi_dir" ]; then
         failed_before="$failed"
-        install_file "$agents" "$pi_dir/AGENTS.md"
+        install_instructions "$pi_dir/AGENTS.md"
         install_pi_extension "$failed_before"
     fi
 

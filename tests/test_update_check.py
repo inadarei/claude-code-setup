@@ -135,7 +135,7 @@ class UpdateCheck(unittest.TestCase):
                 self.set_cache(0, "0.0")
                 self.publish(bad)
                 self.assertIsNone(self.run_hook())
-                self.assertNotIn("9.9", json.dumps(self.read_cache()))
+                self.assertNotIn("9.9", json.dumps(self.read_cache()["latest"]))  # the saved time can contain "9.9"
 
     def test_a_damaged_cache(self):
         for bad in ("", "x", "[]", '{"next": 0}', '{"next": "x", "latest": "9.9"}', '{"next": 99999999999, "latest": "$(x)"}'):
