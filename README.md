@@ -22,7 +22,7 @@ A powerful and safe Claude Code setup (with partial support for Antigravity/Code
 
 ## Key Principles / Why You Would Use It:
 
-> " When agents act across systems, trust isn’t built on blind autonomy. It’s built on system-enforced boundaries, visibility into evidence, and clear accountability." - Rachel Kobetz, EVP, Salesforce
+> " When agents act across systems, trust isn’t built on blind autonomy. It’s built on system-enforced boundaries, visibility into evidence, and clear accountability." - Rachel Kobetz, Chief Experience Officer, Salesforce
 
 or more specifically: 
 
