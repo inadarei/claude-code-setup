@@ -318,6 +318,7 @@ Numbers that are missing here are in "Replaced decisions".
   - `prototype-1` installed its `.claude/CLAUDE.md`. Its `AGENTS.md` was never in a home folder.
   - `prototype-2` and `v1.0` installed `AGENTS.md`.
   - `v1.1`, `v1.2`, and `v1.3` have the same `AGENTS.md`, so the program downloads only the one of `v1.3`.
+  - *Test of the Git history:* The test removes each unmarked `AGENTS.md` of the commits from `v1.0` to `v1.3` only, because later installations write a block with codes. An unmarked text of a later commit that is in no tag is the text of the user. A second test removes such a later text in a block with codes.
 - **Detection:** The shell searches the file for one of two sentences that are in all old texts. Only then does it download the old texts, one time for all files. A file without markers and without these sentences has no text of ours.
 - **Comparison:** The Python module `difflib` compares the codes of the lines with the codes in the block, or with each old text. The text with the most equal lines is the closest one. Only equal lines are ours. Empty lines are not compared. They stay between two lines of the user, and there is one between two separate parts.
   - A group of equal lines is ours only if one of its lines is there one time in our text. If not, a code fence of the user could look like ours.
