@@ -79,7 +79,7 @@ In Codex, use this command (`-p worker` loads the worker settings). Request esca
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-daemon -p worker -m <model> "You are a worker. <exact task and files>. Report with hc send <terminal id> when done or stuck."
 ```
 
-After a worker's PR is merged or rejected, run hc kill <name>; hc rm <name>. Never clean up before review is done.
+ After a worker's result is reviewed and confirmed (e.g. worker's PR is merged or rejected), run hc rm <name>. Never run hc kill for cleanup. If hc rm refuses, the worker is still running: leave it.
 
 In Pi, use the same command as Claude Code, with `pi --model <model>` and not `claude --model <model> --permission-mode auto`.
 
