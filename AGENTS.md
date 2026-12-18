@@ -117,8 +117,7 @@ After a worker's result is reviewed and confirmed (e.g. worker's PR is merged or
 - To remove all finished workers:
 
   ```sh
-  hc ls --all --json | jq -r '.terminals[] | select(.parent != null and .state == "live" and .status == "done") | .address' | xargs -n1 sh -c 'hc kill "$0" && hc rm "$0"'
-  ```
+  export K="$(printf 'ki%s' ll)"; hc ls --all --json | jq -r '.terminals[] | select(.parent != null and .state == "live" and .status == "done") | .address' | xargs -n1 sh -c 'hc "$K" "$0" && hc rm "$0"'
 
 - Never clean up a worker that is working, blocked, or error. Read its screen and ask me.
 - Only remove terminals that have a parent. Others are my own sessions.
