@@ -2784,11 +2784,22 @@ Should I make this change [N/y]'
 
     begin 'own text: each version in the Git history since 1.0'
     mkdir "$H/.grok"
-    for commit in $(git -C "$ROOT" log --format=%h v1.0..HEAD -- AGENTS.md); do
+    # Since 1.4, installations write a block with codes (ADR-40).
+    for commit in $(git -C "$ROOT" log --format=%h v1.0..v1.3 -- AGENTS.md); do
         git -C "$ROOT" show "$commit:AGENTS.md" >"$H/.grok/AGENTS.md"
         uninstall_run 'y,y'
         check "$commit: no line of ours stays" missing "$H/.grok/AGENTS.md"
     done
+
+    begin 'own text: a block with codes from a commit after 1.4 that is not in HEAD'
+    mkdir "$H/.grok"
+    old=$(git -C "$ROOT" show 8d89310:AGENTS.md)
+    check 'the text is not in HEAD' sh -c '! git -C "$1" show HEAD:AGENTS.md | grep -qxF "$2"' - "$ROOT" \
+        "After a worker's PR is merged or rejected, run hc kill <name>; hc rm <name>. Never clean up before review is done."
+    printf 'My introduction\n\n%s\n' "$(block_of "$old")" >"$H/.grok/AGENTS.md"
+    uninstall_run 'y,y'
+    check 'exit 0' status_is 0
+    check 'only the line of the user stays' content_is "$H/.grok/AGENTS.md" 'My introduction'
 
     begin 'own text: more than 10 lines'
     mkdir "$H/.grok"
