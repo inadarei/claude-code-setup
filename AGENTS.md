@@ -79,6 +79,8 @@ In Codex, use this command (`-p worker` loads the worker settings). Request esca
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-daemon -p worker -m <model> "You are a worker. <exact task and files>. Report with hc send <terminal id> when done or stuck."
 ```
 
+After a worker's PR is merged or rejected, run hc kill <name>; hc rm <name>. Never clean up before review is done.
+
 In Pi, use the same command as Claude Code, with `pi --model <model>` and not `claude --model <model> --permission-mode auto`.
 
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
