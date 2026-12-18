@@ -111,3 +111,17 @@ I approved your task before you started. Do not interview me and do not ask for 
 - Update the related documentation before you change the code.
 - Run the tests. Then commit, push your branch, and open a PR. Do not merge it: only I merge.
 - Report the result, the test output, and all deviations from the task.
+
+### Clean up workers
+
+After a worker's result is reviewed and confirmed (e.g. worker's PR is merged or rejected), you need to clean up worker.
+
+- To remove one worker: `hc kill <name> && hc rm <name>`.
+- To remove all finished workers:
+
+  ```sh
+  hc ls --all --json | jq -r '.terminals[] | select(.parent != null and .state == "live" and .status == "done") | .address' | xargs -n1 sh -c 'hc kill "$0" && hc rm "$0"'
+  ```
+
+- Never kill a worker that is working, blocked, or error. Read its screen and ask me.
+- Only remove terminals that have a parent. Others are my own sessions.
