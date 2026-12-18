@@ -79,8 +79,6 @@ In Codex, use this command (`-p worker` loads the worker settings). Request esca
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-daemon -p worker -m <model> "You are a worker. <exact task and files>. Report with hc send <terminal id> when done or stuck."
 ```
 
- After a worker's result is reviewed and confirmed (e.g. worker's PR is merged or rejected), run hc rm <name>. Never run hc kill for cleanup. If hc rm refuses, the worker is still running: leave it.
-
 In Pi, use the same command as Claude Code, with `pi --model <model>` and not `claude --model <model> --permission-mode auto`.
 
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
@@ -116,12 +114,11 @@ I approved your task before you started. Do not interview me and do not ask for 
 
 After a worker's result is reviewed and confirmed (e.g. worker's PR is merged or rejected), you need to clean up worker.
 
-- To remove one worker: `hc kill <name> && hc rm <name>`.
 - To remove all finished workers:
 
   ```sh
   hc ls --all --json | jq -r '.terminals[] | select(.parent != null and .state == "live" and .status == "done") | .address' | xargs -n1 sh -c 'hc kill "$0" && hc rm "$0"'
   ```
 
-- Never kill a worker that is working, blocked, or error. Read its screen and ask me.
+- Never clean up a worker that is working, blocked, or error. Read its screen and ask me.
 - Only remove terminals that have a parent. Others are my own sessions.
