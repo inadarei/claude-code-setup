@@ -189,6 +189,10 @@ class Run:
                         self.events.append(event)
                     return "branch %s merged into %s, not on %s" % (branch, into, repo.default)
                 return "branch %s not merged into %s" % (branch, repo.default)
+            for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):  # a name can be used again after an old merge
+                if not self.git(repo.top, "rev-parse", "--verify", "--quiet", ref + "^{commit}", ok=(0, 1))[0] and \
+                        self.git(repo.top, "log", "--format=%H", "-n", "1", ref, "--not", "origin/" + repo.default)[1].strip():
+                    return "%s has commits that are not on %s" % (ref, repo.default)
             tree = repo.worktrees.get(branch)
             if tree and os.path.isdir(tree):
                 if self.git(tree, "status", "--porcelain")[1].strip():

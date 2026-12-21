@@ -246,6 +246,39 @@ class Refresh(Base):
         self.assertTrue(self.removed("t1"))
         self.assertEqual(state["events"], ["Removed worker w-t1 (t1): branch feature merged into main."])
 
+    def reused(self):
+        """Branch x was merged in an old PR. A new worker uses x again: new commits, no merge, and no worktree."""
+        tree = self.branch("x")
+        self.git(tree, "commit", "-q", "--allow-empty", "-m", "new work on x")
+        return tree
+
+    def test_reused_branch_local_commit_without_worktree(self):
+        tree = self.reused()
+        self.git(self.main, "worktree", "remove", "--force", tree)
+        self.scenario([self.worker("t1", "x", self.main)])
+        self.refresh()
+        self.assertFalse(self.removed("t1"))
+        self.assertIn("kept w-t1 (t1): refs/heads/x has commits that are not on main", self.logged())
+
+    def test_reused_branch_remote_commit_without_worktree(self):
+        tree = self.reused()
+        self.git(tree, "push", "-q", "origin", "x")
+        self.git(self.main, "worktree", "remove", "--force", tree)
+        self.git(self.main, "branch", "-q", "-D", "x")
+        self.scenario([self.worker("t1", "x", self.main)])
+        self.refresh()
+        self.assertFalse(self.removed("t1"))
+        self.assertIn("kept w-t1 (t1): refs/remotes/origin/x has commits that are not on main", self.logged())
+
+    def test_merged_branch_with_no_refs_left(self):
+        tree = self.branch("x")
+        self.git(self.main, "worktree", "remove", "--force", tree)
+        self.git(self.main, "branch", "-q", "-D", "x")
+        self.git(self.main, "push", "-q", "origin", "--delete", "x")
+        self.scenario([self.worker("t1", "x", self.main)])
+        self.refresh()
+        self.assertTrue(self.removed("t1"))
+
     def test_stranded_branch_warns_and_keeps(self):
         self.branch("feature", merge="merge", into="release")
         self.scenario([self.worker("t1", "feature", self.main)])
