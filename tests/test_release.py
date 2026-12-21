@@ -5,7 +5,7 @@ The script always uses the repository that contains it. The tests start only the
 import os, pty, shutil, signal, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-LINT_FILES = ("installer.sh", "hooks/guard.py", "hooks/guard.sh", "tests/test_launcher.py", "hooks/update_check.py", "tests/installer_test.sh", "tests/test_guard.py", "tests/test_codex.py", "tests/test_claude.py", "tests/test_pi.py", "tests/test_update_check.py", "tests/test_release.py")
+LINT_FILES = ("installer.sh", "hooks/guard.py", "hooks/guard.sh", "tests/test_launcher.py", "hooks/update_check.py", "tests/installer_test.sh", "tests/test_guard.py", "tests/test_codex.py", "tests/test_claude.py", "tests/test_pi.py", "tests/test_update_check.py", "tests/test_release.py", "tests/test_agy.py")
 GH = """#!/bin/sh
 printf '%s\\n' "$*" >>"$GH_LOG"
 case "$1" in auth) exit "${GH_AUTH:-0}" ;; release) exit "${GH_RELEASE:-0}" ;; esac

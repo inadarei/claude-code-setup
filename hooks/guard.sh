@@ -1,8 +1,8 @@
 #!/bin/sh
-# Part of inadarei's Claude Code Setup. Starts guard.py for Claude Code, Codex, and Pi.
+# Part of inadarei's Claude Code Setup. Starts guard.py for Claude Code, Codex, Pi, and Antigravity.
 #
-#   guard.sh claude|codex|pi         check one tool call (the event is on standard input)
-#   guard.sh claude|codex|pi start   at the start of a session: warn if the guard does not work
+#   guard.sh claude|codex|pi|agy         check one tool call (the event is on standard input)
+#   guard.sh claude|codex|pi|agy start   at the start of a session: warn if the guard does not work
 #
 # If the guard cannot run, this script never blocks: it prints nothing and exits 0.
 
@@ -25,18 +25,25 @@ if [ "$2" = start ]; then
     # Ask a question with a known answer. A guard that works refuses this.
     case "$harness" in pi) tool=bash ;; *) tool=Bash ;; esac
     question='{"tool_name": "'$tool'", "tool_input": {"command": "cat .env"}, "cwd": "/"}'
+    [ "$harness" != agy ] || question='{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}, "cwd": "/"}'
     if has_python; then
         reason="guard.py does not work"
     else
         reason="python3 was not found"
     fi
     if ! printf '%s' "$question" | run_guard | grep -q '"deny"'; then
-        printf '{"systemMessage": "inadarei'\''s Claude Code Setup: the guard is off, because %s. Agents can change code and push without the usual limits."}\n' "$reason"
+        warning="inadarei's Claude Code Setup: the guard is off, because $reason. Agents can change code and push without the usual limits."
+        if [ "$harness" = agy ]; then
+            # Antigravity has no line for the user. The model tells the owner (ADR-43).
+            printf '{"injectSteps": [{"systemMessage": {"systemMessage": "Tell the owner at the start of your first reply: %s"}}]}\n' "$warning"
+        else
+            printf '{"systemMessage": "%s"}\n' "$warning"
+        fi
     fi
     exit 0
 fi
 
 # Only a real answer goes to the tool. Other text could look like an error to it.
 answer=$(run_guard) || exit 0
-case "$answer" in '{"hookSpecificOutput"'*) printf '%s\n' "$answer" ;; esac
+case "$answer" in '{"hookSpecificOutput"'* | '{"decision"'*) printf '%s\n' "$answer" ;; esac
 exit 0

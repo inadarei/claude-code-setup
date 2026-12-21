@@ -2085,6 +2085,10 @@ else:
         if os.path.exists(os.path.join(top, name)):
             for entries in json.load(open(os.path.join(top, name))).get("hooks", {}).values():
                 texts += [h["command"] for e in entries for h in e.get("hooks", [])]
+    for name in (".gemini/config/hooks.json", ".agents/hooks.json"):  # Antigravity: hook sets (ADR-43)
+        if os.path.exists(os.path.join(top, name)):
+            for events in json.load(open(os.path.join(top, name))).values():
+                texts += [h["command"] for entries in events.values() if isinstance(entries, list) for e in entries for h in e.get("hooks", [e])]
     config = os.path.join(top, ".codex/config.toml")
     if os.path.exists(config):
         texts += [json.loads(v) for v in re.findall(r'(?m)^command = (".*")$', open(config).read())]
@@ -2196,7 +2200,7 @@ You will get a chance to confirm individual steps.
     check 'question' out_has '
 Please confirm (you will be able to approve/deny individual steps) [Y/n] '
     check 'backups' out_has 'We make a backup of each file before we change or rename it, and of each instructions file before we delete it.'
-    check 'close the sessions' out_has 'close all open Claude Code, Codex, and Pi sessions'
+    check 'close the sessions' out_has 'close all open Claude Code, Codex, Pi, and Antigravity sessions'
     check 'kept: settings.local.json' out_has '  ~/.claude/settings.local.json (we never change it)'
     check 'kept: default.rules' out_has '  ~/.codex/rules/default.rules (we never change it)'
     check 'Codex: lost folder' out_has 'These writable folders get lost with the profile: /data/a b.'
@@ -2250,13 +2254,13 @@ check 'the summary' out_has '  Delete: ~/.claude/hooks/guard.py'
 check 'says why' out_has 'Nothing is changed. Run this command in a terminal'
 check 'no change' unchanged "$H" "$WORK/after$case_no"
 
-# 10 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
-for no in 1 2 3 4 5 6 7 8 9 10; do
+# 11 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
+for no in 1 2 3 4 5 6 7 8 9 10 11; do
     begin "uninstall: no only at step $no"
     installed_home
-    uninstall_run "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 11)]))' "$no")"
+    uninstall_run "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 12)]))' "$no")"
     check 'exit 0' status_is 0
-    check '10 questions' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 10 ]
+    check '11 questions' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 11 ]
     check 'something stays' out_has 'Kept, because you did not answer "y"'
     check 'no entry without its script' healthy "$H"
     uninstall_run "$YES"
@@ -2551,7 +2555,7 @@ for version in now v1.2 v1.3 v1.4; do
     installed_project "$source"
     [ "$version" = now ] || URL="file://$SRC" # for the old texts
     count=$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)
-    for answers in n ',,,,,,'; do
+    for answers in n ',,,,,,,'; do
         in_project_remove "$answers"
         check "'$answers': no change" unchanged "$P" "$WORK/after$case_no"
     done
@@ -2569,7 +2573,9 @@ text'
     check 'kept: the import' out_has '  CLAUDE.md: the import of AGENTS.md'
     check 'kept: .gitignore' out_has '  .gitignore: the line .claude/worktrees/'
     check 'next step' out_has 'Next step: Examine the changes and commit them.'
-    check 'four new backups in the Git folder' [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + 4)) ]
+    new=4
+    [ "$version" != now ] || new=5 # also .agents/hooks.json (ADR-43)
+    check "$new new backups in the Git folder" [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + new)) ]
     check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
     check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]
     printf '%s\n' "$OUT" | state named "$P" >"$WORK/named"
@@ -2579,15 +2585,15 @@ text'
     check 'second run' out_has "$NOTHING"
 done
 
-for no in 1 2 3 4 5 6; do
+for no in 1 2 3 4 5 6 7; do
     project "uninstall: no only at step $no"
     installed_project
-    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 7)]))' "$no")"
+    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 8)]))' "$no")"
     check 'exit 0' status_is 0
     check 'no entry without its script' healthy "$P"
     # After "no" for an entry of guard.sh, the shared guard stays, and comes in the second run.
-    case $no in 1 | 3 | 4) steps=2 ;; *) steps=1 ;; esac
-    case $no in 1 | 3 | 4) check 'the shared guard stays' out_has 'The shared guard (an entry of an earlier step still uses it)' ;; esac
+    case $no in 1 | 3 | 4 | 5) steps=2 ;; *) steps=1 ;; esac
+    case $no in 1 | 3 | 4 | 5) check 'the shared guard stays' out_has 'The shared guard (an entry of an earlier step still uses it)' ;; esac
     in_project_remove "$YES"
     check "second run: $steps steps" [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq "$steps" ]
     check 'second run: the settings' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
@@ -2600,6 +2606,7 @@ in_project_remove "$YES"
 check 'exit 0' status_is 0
 check 'settings.json' content_is "$P/.claude/settings.json" '{}'
 check 'hooks.json' content_is "$P/.codex/hooks.json" '{}'
+check 'Antigravity: the file is deleted' missing "$P/.agents/hooks.json"
 check 'the section stays' grep -q '^## About this project$' "$P/AGENTS.md"
 check 'the block is removed' [ "$(grep -c 'inadarei-claude-code-setup' "$P/AGENTS.md")" -eq 0 ]
 

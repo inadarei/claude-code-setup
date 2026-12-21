@@ -7,6 +7,7 @@ Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets n
 Codex: the secret files, and the limits of a worker (ADR-35). For the other limits of a Codex lead, the sandbox and the command rules ask.
 Pi (argument "pi"): the same limits as Claude Code, and the secret files in its file tools. Each call gets an answer (ADR-34).
 Claude Code: secret files only in shell commands (ADR-37). Its permission rules protect them in the file tools.
+Antigravity (argument "agy"): the same limits as Claude Code, and the secret files in its file tools. A sub-agent is a worker (ADR-43).
 """
 import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
 
@@ -16,7 +17,7 @@ def join(words):
     return " ".join(shlex.quote(word) for word in words)
 
 
-CODEX, PI = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"]
+CODEX, PI, AGY = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"], sys.argv[1:] == ["agy"]
 ASK_FIRST = {"sudo", "brew"}
 SUDO_VALUES = {"-u", "-g", "-p", "-h", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user", "--group"}
 STARTERS = {"arch", "caffeinate", "setsid", "stdbuf", "watch"}  # only for ASK_FIRST
@@ -567,10 +568,35 @@ def decide_pi(event):
             return "deny", "This glob can match a secret file. Use a smaller glob, or no glob"
 
 
+def agy_worker(event):
+    """AGENT_ROLE=worker, or a built-in sub-agent: its rootConversationId is a different conversation."""
+    root = event.get("rootConversationId")
+    return os.environ.get("AGENT_ROLE") == "worker" or bool(root and root != event.get("conversationId"))
+
+
+def decide_agy(event):
+    call, cwd = event["toolCall"], event.get("cwd") or (event.get("workspacePaths") or [os.getcwd()])[0]
+    tool, data = call["name"], call.get("args") or {}
+    claude = {"cwd": cwd, "agent_id": "subagent" * agy_worker(event)}  # decide() sees a sub-agent as a worker
+    if tool == "run_command":
+        return decide(dict(claude, tool_name="Bash", tool_input={"command": data["CommandLine"]}))
+    if tool in {"invoke_subagent", "define_subagent"}:
+        if agy_worker(event):
+            return "deny", "A worker cannot start an agent"
+        agents = data.get("Subagents") or [data]  # the documentation has a list; agy 1.6.1 sent one sub-agent directly
+        return "ask", " | ".join("Start sub-agent: %s | %s | model %s" % (a.get("Role") or a.get("name") or "", a.get("TypeName") or tool, a.get("Model") or "same as the lead") for a in agents)
+    paths = [data[k] for k in ("Path", "TargetFile", "AbsolutePath") if isinstance(data.get(k), str)] + list(data.get("ImagePaths") or [])
+    if any(is_secret(p, cwd) for p in paths):
+        return SECRET_REFUSED
+    if tool in {"write_file", "edit_file", "write_to_file", "replace_file_content"}:
+        return decide(dict(claude, tool_name="Edit", tool_input={"file_path": paths[0]}))
+
+
 def command_in(text):
     """Return the command of an event that the hook cannot read, without the folder or the description."""
     try:
-        return str(json.loads(text)["tool_input"]["command"])
+        event = json.loads(text)
+        return str(event["toolCall"]["args"]["CommandLine"] if AGY else event["tool_input"]["command"])
     except (ValueError, KeyError, TypeError):
         return text
 
@@ -589,14 +615,19 @@ def names_secret(text):
 if __name__ == "__main__":
     text = sys.stdin.buffer.read().decode("utf-8", "replace")
     try:
-        answer = (decide_codex if CODEX else decide_pi if PI else decide)(json.loads(text))
+        answer = (decide_codex if CODEX else decide_pi if PI else decide_agy if AGY else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
         worker = os.environ.get("AGENT_ROLE") == "worker"
+        if AGY:
+            try:
+                worker = agy_worker(json.loads(text))
+            except Exception:
+                pass
         if names_secret(text):
             answer = "deny", "The guard hook cannot read this command, and it contains the name of a secret file. Use a simple command"
         elif CODEX and not worker:
             answer = None
-        elif not worker and '"agent_id"' not in text:
+        elif not worker and (AGY or '"agent_id"' not in text):
             answer = "ask", "The guard hook cannot check this: %s" % e
         elif re.search(r"git\b.*\bpush|pr merge", text):
             answer = "deny", "The guard hook cannot read this. Run the push as a separate, simple command"
@@ -606,7 +637,10 @@ if __name__ == "__main__":
             answer = None
     if PI and not answer:
         answer = "allow", ""
-    if answer:
+    if AGY:
+        if answer and answer[0] != "allow":  # no output: the call continues, with the usual permissions of Antigravity
+            print(json.dumps({"decision": "force_ask" if answer[0] == "ask" else "deny", "reason": answer[1]}))
+    elif answer:
         output = {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}
         if answer[2:]:
             output["updatedInput"] = answer[2]
