@@ -62,12 +62,16 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Pi | `VERSION` | `~/.pi/agent/claude-code-setup/version` |
 | Pi | `pi/inadarei-claude-code-setup.ts` | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` |
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
+| Antigravity | `hooks/guard.py` | `~/.gemini/config/claude-code-setup/guard.py` |
+| Antigravity | `hooks/update_check.py` | `~/.gemini/config/claude-code-setup/update_check.py` |
+| Antigravity | `VERSION` | `~/.gemini/config/claude-code-setup/version` |
+| Antigravity | The hook set `inadarei-claude-code-setup` | Added to `~/.gemini/config/hooks.json`. All other hook sets stay. |
 | Grok | `AGENTS.md` | `~/.grok/AGENTS.md` |
 
 If a file exists, the installer does this:
 
 - **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
-- **`settings.json` and `config.toml`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
+- **`settings.json`, `config.toml`, and `hooks.json`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **`CLAUDE.md` and `AGENTS.md`:** Your own text always stays. Our instructions are in one block between two marker comments, and the installer changes only our lines. If you have no block, it adds one at the end of the file. If the file has our text from version 1.3 or earlier, it removes only those lines and shows which lines of yours stay. Write your text outside the block. If you write in the block, an update keeps your lines and moves them out, directly before the block.
 - **`worker.config.toml`:** It asks before it overwrites the file. It does not ask if the file is already identical.
 
@@ -86,10 +90,11 @@ The installer never replaces your text. In `AGENTS.md`, it writes only one block
 - **Claude Code** (2.1.295 or later): start it in the top folder of the repository, and trust the folder.
 - **Codex:** trust the project. Then select "Trust all and continue" below "Hooks need review".
 - **Pi:** start it in the top folder of the repository, and trust the project.
+- **Antigravity:** the CLI (`agy`) needs no step. The Antigravity app loads the hooks only after you trust the folder.
 
 The guard needs `python3`. If it cannot run on a computer, it does not block the agent: the teammate sees a warning when a session starts, and the guard is off for that session. After an update from version 1.4 or earlier, each teammate trusts the Codex hooks one more time.
 
-**What teammates see:** Their usual session is a lead. In Claude Code and Pi, it cannot change code and gives the work to a worker. Tell your team about this before you commit.
+**What teammates see:** Their usual session is a lead. In Claude Code, Pi, and Antigravity, it cannot change code and gives the work to a worker. Tell your team about this before you commit.
 
 **CI and cloud sessions:** They are also a lead, and thus cannot change code. If a job must write code, set the environment variable `AGENT_ROLE=worker` for it. It then cannot push to `main`.
 
@@ -97,7 +102,7 @@ The limits:
 
 - **Codex:** A project cannot contain the sandbox profiles. The lead can thus change code, and a worker needs your approval for `git commit`. The protection of secrets, the question before a worker starts, and the refusals for a worker operate. For the full function, also install the setup into your home folder.
 - **Subfolders:** Claude Code and Pi load the guard only if you start them in the top folder.
-- **Antigravity and Grok:** They read only the instructions.
+- **Grok:** It reads only the instructions.
 - **If you also have the installation in your home folder:** You get one question, not two. Update it with the usual command: an older version can ask two times in Pi. The instructions are loaded two times, which costs approximately 1,900 tokens in each session.
 
 To remove the setup from a project, see [Uninstall](#uninstall). You can also revert the commit.
@@ -225,10 +230,11 @@ Some things do not come back:
 1. Claude Code: in `~/.claude/settings.json`, delete the entries with `guard.py` and `update_check.py`, and the rules in `permissions.deny` that you do not want.
 2. Codex: in `~/.codex/config.toml`, delete the entries with `guard.py` and `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables.
 3. Pi: delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` (in an early installation, `claude-code-setup.ts`).
-4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, and `~/.pi/agent`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
+   Antigravity: in `~/.gemini/config/hooks.json`, delete the key `inadarei-claude-code-setup`.
+4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, `~/.pi/agent`, and `~/.gemini/config`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
 5. Delete the instructions in `~/.claude/CLAUDE.md`, and in `AGENTS.md` in `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, and `~/.grok`: the block between the two marker comments, with the markers. Keep the lines that you wrote in the block. Version 1.3 and earlier have no markers: compare the file with [our old text](https://github.com/inadarei/claude-code-setup/blob/v1.3/AGENTS.md), and keep your own lines.
 
-In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, and `.pi/extensions/`, and then delete our scripts: the folder `.claude-code-setup` (in version 1.4 and earlier, `guard.py` in `.claude/hooks/`, `.codex/hooks/`, and `.pi/claude-code-setup/`). In `AGENTS.md`, delete the block.
+In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`, and `.pi/extensions/`, and then delete our scripts: the folder `.claude-code-setup` (in version 1.4 and earlier, `guard.py` in `.claude/hooks/`, `.codex/hooks/`, and `.pi/claude-code-setup/`). In `AGENTS.md`, delete the block.
 
 ## For maintainers: make a release
 

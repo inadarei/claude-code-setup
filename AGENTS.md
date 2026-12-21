@@ -81,6 +81,8 @@ hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-da
 
 In Pi, use the same command as Claude Code, with `pi --model <model>` and not `claude --model <model> --permission-mode auto`.
 
+In Antigravity, use the same command as Claude Code, with `agy --mode auto --model <model> -i` and not `claude --model <model> --permission-mode auto`.
+
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
 
 ```sh

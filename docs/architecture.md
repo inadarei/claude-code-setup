@@ -9,7 +9,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `AGENTS.md` | The only source of the agent instructions. The installer copies it for each tool. |
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
 | `hooks/guard.sh` | The launcher of the guard in a project (ADR-41). Each tool starts it. It starts `guard.py`, and never blocks if the guard cannot run. |
-| `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, or Pi session starts. |
+| `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, Pi, or Antigravity session starts. |
 | `VERSION` | The version of the setup. |
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
@@ -21,7 +21,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 ## Sequence
 
 1. The owner and the lead agree on a plan.
-2. The lead starts a worker. With Herdr, it uses `hc run`. Without Herdr, it uses a built-in sub-agent in Claude Code, `codex exec` in Codex, or `pi -p` in Pi.
+2. The lead starts a worker. With Herdr, it uses `hc run`. Without Herdr, it uses a built-in sub-agent in Claude Code and Antigravity, `codex exec` in Codex, or `pi -p` in Pi.
 3. The tool asks the owner.
 4. The worker does the work in its own worktree, runs the tests, opens a PR, and reports.
 5. The lead reviews the PR. The owner merges it.
@@ -29,6 +29,8 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 ## Enforcement
 
 In Pi, `guard.py` does all of these functions, and a failure blocks the tool call (ADR-34).
+
+In Antigravity, `guard.py agy` does the same functions as in Claude Code (ADR-43).
 
 | Function | Claude Code | Codex |
 |---|---|---|
@@ -239,7 +241,8 @@ Numbers that are missing here are in "Replaced decisions".
 - **Codex, hook:** `.codex/hooks.json` contains the guard hook (since ADR-41, through `guard.sh`). The command finds the script from the top folder of the Git repository, as the vendor documentation recommends. Each user must trust the project and the hook. After an update of `guard.py`, no new trust is necessary.
 - **Codex, command rules:** The project gets only our rules with `prompt` and `forbidden`. A rule with `allow` runs a command outside the sandbox. In the home folder, the profile `lead` limits what the agent can write. In a project without this profile, an agent could write a Git hook of the repository and then start it outside the sandbox with `git commit`.
 - **Codex, no lead profile:** The values of a project have a higher priority than the file of `-p worker`. A project with `default_permissions = "lead"` would thus also limit each worker, and a worker could not write code. Codex also reads `worker.config.toml` only from the home folder. Thus a project cannot give the limits of the lead or the worker profile. We do not build a workaround. Without the installation in the home folder, `codex -p worker` starts with no error and uses the Codex settings of the user. With the default settings, the worker can write in the project and the hook limits it, but the sandbox stops `git commit`, and Codex asks for an approval. `codex exec` cannot ask, so there the commit fails (live session).
-- **Antigravity and Grok:** They read `AGENTS.md` from the project. There is no enforcement.
+- **Antigravity:** Since ADR-43, `.agents/hooks.json` starts `guard.sh agy`.
+- **Grok:** It reads `AGENTS.md` from the project. There is no enforcement.
 - **Two copies of the guard:** A user can also have the installation in the home folder. Then the two guards examine each call, and the stricter answer wins. No copy switches the other one off, because one of them can be older.
   - *Claude Code:* It combines the answers of all hooks into one decision: "deny" is stronger than "ask", and "ask" is stronger than "allow". There is thus one question. This is from the documentation, not from a live session.
   - *Codex:* The hook never asks. Two refusals are one refusal (live session).
@@ -366,6 +369,42 @@ Numbers that are missing here are in "Replaced decisions".
 - **Pi:** No change. It already shows the line in a notice window. It gets no note, because the script does not find `claude` or `codex` as its parent.
 - **Workers:** No change. They get nothing.
 - **Alternatives:** A note in each session: too much. A note at the first session of the day at each hour: a session at 8:00 for a quick task would use up the day.
+
+### ADR-43: In Antigravity, a hook gives each tool call to `guard.py`
+
+- **Date:** 2026-12-21. Live probe with the Antigravity CLI (`agy`) 1.6.1 on 2026-12-18 and 2026-12-21, and the vendor documentation (<https://antigravity.google/docs/hooks/>) of this date. The text says which facts are only from the documentation.
+- **Context:** Before this decision, Antigravity got only the instructions. The CLI has hooks that can refuse a tool call or ask the owner.
+- **Files:** `~/.gemini/config/hooks.json` (home folder) and `.agents/hooks.json` (top folder of a project). The file is an object. Each key is the name of a hook set, and its value maps events to handlers. A tool event (`PreToolUse`) has a list of `{"matcher": "*", "hooks": [<handler>]}`. Other events (`SessionStart`) have a list of handlers directly. A handler is `{"type": "command", "command": "...", "timeout": 10}`. The command runs with `sh` (live probe).
+- **Our hook set:** It has the name `inadarei-claude-code-setup`. The installer adds or replaces only this key and keeps all other keys and their sequence. A value `"enabled"` of the user in our set stays. If the file is not valid JSON, or not an object, the installer changes nothing and reports it.
+- **Input of the hook (live probe):** `conversationId`, `rootConversationId`, `cwd` (the folder of the agent), `hookEventName`, `toolCall` (`id`, `name`, `args`), `workspacePaths`, and `lastUserInput`. The hook process runs in the folder of its `hooks.json`, not in the folder of the agent. `guard.py` thus uses `cwd` from the input.
+- **Output:** `{"decision": "deny", "reason": "..."}` refuses the call. This also applies with `--dangerously-skip-permissions` (live probe). `{"decision": "force_ask", "reason": "..."}` asks the owner, also if the owner approved such a call before (live probe). No output permits the call, and the usual permission rules of Antigravity apply. `guard.py agy` thus prints nothing for "allow".
+- **Failures:** The documentation says that a hook that fails is ignored: a status that is not 0, a timeout, output that is not JSON, or an unknown decision. The call then continues.
+  - *Home folder:* The entry is `python3 "<folder>/guard.py" agy || printf '%s\n' '{"decision": "deny", ...}'`. Thus a missing `python3`, a missing `guard.py`, or a crash refuses the call, as in Claude Code (ADR-22, ADR-41). A timeout still continues. We cannot change this.
+  - *Project:* The entry starts `guard.sh agy` (ADR-41). A guard that cannot run never blocks.
+- **Lead and worker:** A worker has `AGENT_ROLE=worker`. This variable of the `agy` process reaches the hook (live probe). A built-in sub-agent has a `rootConversationId` that is different from its `conversationId` (live probe). It is a worker, as a built-in sub-agent of Claude Code. A sub-agent of a worker inherits `AGENT_ROLE=worker` (live probe).
+- **Read-only sub-agents:** The documentation names the built-in types `research`, `browser`, `image-generator`, and `self`, and custom types. It does not say that a type cannot write. The input of the hook in a sub-agent does not contain its type. Thus `guard.py` cannot give a read-only sub-agent the limits of the lead. Each sub-agent is a worker, and the owner approves the start of each sub-agent, also of the type `research`. Claude Code is different: there, a read-only sub-agent starts without a question.
+- **Tools:**
+  - `run_command` (`CommandLine`): the checks of the shell commands of Claude Code (`Bash`), with `cwd` from the input.
+  - `write_file` and `edit_file` (`Path`): the checks of the file tools of Claude Code. The lead can write only the files of L2 and L3. A worker has no limit. The retired names `write_to_file` and `replace_file_content` get the same check, with the path in `TargetFile` or `Path`.
+  - `read_file` (`Path`), `view_file` (retired name), and `generate_image` (`ImagePaths`): a secret file is refused.
+  - `invoke_subagent` and `define_subagent`: the lead gets `force_ask`. The question shows the role, the type, and the model. A worker gets a refusal. The documentation gives `invoke_subagent` a list `Subagents`. The live probe showed one sub-agent with `Prompt`, `Role`, `TypeName`, and `Model` directly in `args`. `guard.py` reads the two forms.
+  - All other tools are permitted, for example `send_message`, `manage_subagents`, `manage_task`, `schedule`, `search_web`, `ask_question`, and the MCP tools. Claude Code and Pi also do not examine MCP tools.
+  - `sudo` and `brew` in `run_command`: `force_ask` (ADR-33), also for a worker.
+- **A command that the hook cannot read:** The same rules as in Claude Code: a lead gets `force_ask`, a worker gets a refusal only for a push, a merge, or the name of a secret file.
+- **Home folder:** `~/.gemini/config/claude-code-setup/` contains `guard.py`, `update_check.py`, and `version`. Antigravity has its own copy, as Codex and Pi, because a user can have only Antigravity. The installer writes these files only if `~/.gemini` exists.
+- **Project:** `.agents/hooks.json` contains our hook set. The commands are `sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy || exit 0`, and the same with `start` for `SessionStart`. The CLI loaded the project file without a question about trust (live probe). The documentation says that the Antigravity app loads it only after the owner trusts the folder.
+- **`SessionStart`:** It runs one time, before the first model call of a conversation (live probe). It also runs for each sub-agent. The documentation names only one output, `injectSteps`. A `systemMessage` step goes to the model. An `errorMessage` step goes to the user, but in `agy -p` it makes the turn fail with a status that is not 0. There is no field for a line that only the user sees, as the `systemMessage` of Claude Code.
+  - *Start check:* `guard.sh agy start` asks `{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}, "cwd": "/"}`. If the answer is not a refusal, it gives a `systemMessage` step: "Tell the owner at the start of your first reply: " and the warning. We do not use `errorMessage`, because it would stop `agy -p`, and a guard that cannot run must never block.
+  - *Update check:* `update_check.py <folder> agy` gives only the note for the model of ADR-42, as a `systemMessage` step: in an interactive session, one time a day, from 11:00. There is no grey line. A sub-agent and `agy -p` (also `--print` and `--prompt`) get nothing. The parent process (`agy`, or the one above the `sh` of the hook) says this, as for Codex.
+- **Worker start:** `AGENTS.md` gives `env AGENT_ROLE=worker agy --mode auto --model <model> -i "<task>"`. `--mode auto` does not ask for each tool call. The documentation says that it needs the terminal sandbox and a personal account. `-i` (`--prompt-interactive`) starts the task and keeps the session open, so the owner can attach in Herdr. The guard also refuses with `--dangerously-skip-permissions` (live probe), but that mode approves all other calls.
+- **Removal:** The uninstaller removes only our key from `hooks.json`. If the file then contains no other key, it deletes the file after a backup (as an instructions file with only our text).
+- **Limits:**
+  - A timeout of the hook (10 seconds) permits the call, also in the home folder.
+  - The guard does not examine MCP tools, browser tools, and tools of plugins.
+  - A sub-agent of the type `research` needs an approval, although it possibly cannot write.
+  - The owner sees no line about a new version or a guard that is off. Only the model tells the owner.
+  - The update check and the start check are not tested in a live session.
+- **Tests:** `tests/test_agy.py` sends the input of the live probe to `guard.py agy` and to `guard.sh agy`, and runs the installer in temporary folders. No test starts `agy`, because there is no false model for it.
 
 ## Replaced decisions
 
