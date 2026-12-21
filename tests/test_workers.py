@@ -165,10 +165,10 @@ class Refresh(Base):
         state = self.refresh()
         calls = self.calls()
         self.assertLess(calls.index("kill t1"), calls.index("rm t1"))
-        self.assertEqual(calls.count("get t1 --json"), 2)  # the second check (WC10)
+        self.assertEqual(calls.count("get t1 --json"), 2)  # the second check (WC8)
         self.assertEqual(state["events"], ["Removed worker w-t1 (t1): branch feature merged into main. Its worktree stays: %s. To remove it: git worktree remove %s" % (tree, tree)])
         self.assertIn("removed w-t1 (t1), branch feature merged into main", self.logged())
-        self.assertTrue(os.path.isdir(tree))  # never removed (WC7)
+        self.assertTrue(os.path.isdir(tree))  # never removed (WC8)
         self.assertEqual((state["fails"], state["next"]), (0, 0))
 
     def test_all_branches_of_a_follow_up_must_be_merged(self):

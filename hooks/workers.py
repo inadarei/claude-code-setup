@@ -161,7 +161,7 @@ class Run:
         return self.repos[top]
 
     def check(self, address, info):
-        """None if the worker is finished (WC5). If not, the reason."""
+        """None if the worker is finished (WC4). If not, the reason."""
         labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
         status = info.get("status")
         state = status.get("state") if isinstance(status, dict) else status
@@ -207,14 +207,14 @@ class Run:
         for t in terminals:
             address = t.get("address")
             if not isinstance(address, str) or "/" in address or not t.get("parent"):
-                continue  # another computer (WC-A3), or not a worker
+                continue  # another computer (WC4), or not a worker
             name = t.get("name") or address
             reason = "status %s" % t.get("status") if t.get("status") != "done" else self.check(address, self.get(address))
             if reason:
                 self.lines.append("kept %s (%s): %s" % (name, address, reason))
             else:
                 finished.append(address)
-        for address in finished:  # WC10: examine it again directly before the removal
+        for address in finished:  # WC8: examine it again directly before the removal
             info = self.get(address)
             name = info.get("name") or address
             reason = self.check(address, info)
@@ -257,7 +257,7 @@ class Repo:
         self.others = None
 
     def stranded(self, branch):
-        """The other remote branch that has the merge commit of the branch (WC6), or None."""
+        """The other remote branch that has the merge commit of the branch (WC7), or None."""
         if self.others is None:
             self.others = []
             for line in self.run.git(self.top, "log", "--merges", "--format=%H %s", "--remotes=origin", "--not",
