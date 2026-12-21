@@ -159,6 +159,31 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 
 The file `VERSION` contains the version of the setup, for example `1.0`. We raise it only for a change that users must know about, not for each merge.
 
+## Worker cleanup (Herdr)
+
+In Herdr, the setup removes the terminals of finished workers automatically. This applies only to Claude Code. See ADR-43.
+
+| ID | Requirement |
+|---|---|
+| WC3 | Each worker is tied to a worktree and a branch. The worker sets the label `branch` on its own terminal directly after it makes its worktree: `hc label $HC_TERMINAL_ID branch=<branch>`. A worker with more than one branch (a follow-up task) lists all of them, separated by commas. A worker with no label is "branch unknown" and stays. A research worker (no branch by design) sets `branch=none` at the start. A missing label is not the same as `none`. |
+| WC4 | A branch is merged only with real evidence. After `git fetch`, the history of `origin/<default branch>` contains the merge commit `Merge pull request #<n> from <owner>/<branch>` for the branch. A branch tip that the default branch contains is not sufficient. If the program cannot decide (squash merge, rebase merge, no network), the branch is not merged. The default branch comes from `git symbolic-ref refs/remotes/origin/HEAD`. If that fails, it is `main`. |
+| WC5 | A worker is finished only if all of these are true: it has a parent terminal; its status is `done` for 10 minutes or more (never `working`, `blocked`, or `error`); it has one or more branch labels; each branch is merged (WC4); its worktree has no uncommitted change and no commit that is not on the default branch. A worktree that no longer exists is correct. All other workers stay, with a reason. A terminal with no parent is never removed. A worker with `branch=none` is finished if it has a parent, its status is `done` for 10 minutes or more, and it has the label `reviewed=1` (WC14). `reviewed=1` never makes a worker with a branch finished. |
+| WC6 | Stranded: the merge commit is on a different remote branch, but not on the default branch. The program gives the warning "merged into `<branch>`, not on `<default>`", and the worker stays. |
+| WC7 | The program never removes a worktree. For each removed worker, it gives the worktree and the command `git worktree remove <path>`. |
+| WC8 | There are no questions. Nobody approves a removal. The lead does not ask the owner. |
+| WC9 | A `UserPromptSubmit` hook of the lead reads a small saved result and returns in a few milliseconds. It never starts `git` or `hc` itself and never waits for the network. If the saved result is older than 15 minutes and no refresh runs, it starts one refresh as a separate background process (no input, no output, no terminal). The refresh runs `git fetch`, `hc ls`, and the checks, removes the finished workers (WC10), and saves the new result in one atomic step. The next prompt of the lead gets a short note (`additionalContext`): the removed workers and the stranded branches. The note is not a question. It comes one time for each event. The hook changes no terminal and no repository. It adds nothing for a worker (`AGENT_ROLE=worker`), and nothing if Herdr is not in use (`hc` is not in `PATH`, or `HC_TERMINAL_ID` is not set). It adds less than 50 ms, also if `git` is slow, missing, or cannot connect. |
+| WC10 | Directly before it removes a terminal, the program examines it again (WC5). If the terminal fails this check, it stays. If it passes: `hc kill`, then `hc rm`. There is one log line for each terminal, for example `removed <name> (<terminal>), branch <branch> merged into <default>`. |
+| WC11 | If `hc` or `git` fails, the program removes nothing. It never uses `gh`. |
+| WC12 | Errors never disturb the owner. The hook and the refresh have no output for errors, always exit with 0, and never add a note about an error. A failed refresh keeps the last good result and waits before the next attempt: 15 minutes, then 1 hour, then 4 hours at most. A refresh that succeeds clears the wait. The refresh cannot ask or prompt: `GIT_TERMINAL_PROMPT=0`, SSH only in batch mode with a connection time limit, a time limit for each command, and 30 seconds for the full refresh. A damaged or unreadable saved result, or one of a different version, is the same as no result. A lock older than 2 minutes has no effect. A failure to write the saved result has no effect. |
+| WC14 | After the lead reads the final report of a `branch=none` worker, it sets `hc label <terminal> reviewed=1` (a rule in the lead part of `AGENTS.md`). A forgotten label does no damage: the worker stays. Before the lead sends a new task to a research worker with `reviewed=1`, it runs `hc label <terminal> reviewed=0`. A research worker sets `reviewed=0` together with `branch=none` at the start. |
+| WC-A1 | The note contains the removed workers, each with its `git worktree remove <path>` command (WC7), and the warnings about stranded branches. The reasons why workers stay go only into the log. |
+| WC-A2 | The log is `~/.claude/claude-code-setup/workers.log`, at most 100 KB. The program deletes the oldest part. The log contains only names, terminals, branches, and reasons: no tokens, no values of environment variables, and no file contents. The saved result and the lock are in the same folder. |
+| WC-A3 | Only terminals of this computer: the program never touches an address with a `machine/` prefix. Workers of each lead count, also if the lead stopped. The program examines each worker in its own repository: the `cwd` of its terminal (`hc get <t> --json`). If the `cwd` is not in a Git repository, the worker stays. |
+| WC-A4 | The program finds the worktree from the branch with `git worktree list --porcelain` in that repository. The `cwd` of the terminal is the main repository, not the worktree. |
+| WC-A5 | The merge message must name the exact branch: `own-block` does not match `own-block-2`. The owner comes from the URL of `origin`. |
+| WC-A6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP=1`, the hook starts no refresh and adds no note. |
+| WC-A7 | Old workers with no label stay (WC3). The owner removes them manually. |
+
 ## Installer
 
 ### Destinations
@@ -170,6 +195,7 @@ The installer writes only for a tool whose configuration folder exists.
 | Claude Code | `~/.claude/CLAUDE.md` | Asks, then changes only our block |
 | Claude Code | `~/.claude/hooks/guard.py` | Replaces |
 | Claude Code | `~/.claude/hooks/update_check.py` | Replaces |
+| Claude Code | `~/.claude/hooks/workers.py` | Replaces |
 | Claude Code | `~/.claude/claude-code-setup/version` | Replaces |
 | Claude Code | `~/.claude/settings.json` | Asks, then adds only our entries |
 | Codex | `~/.codex/AGENTS.md` | Asks, then changes only our block |
@@ -192,7 +218,7 @@ The installer writes only for a tool whose configuration folder exists.
 - **Replaces:** These files contain only our code or data. There is no question and no backup.
 - If `$CODEX_HOME` is set, it replaces `~/.codex`. If `$PI_CODING_AGENT_DIR` is set, it replaces `~/.pi/agent`.
 
-The entries for `~/.claude/settings.json` are: the guard hook, the update check (a `SessionStart` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+The entries for `~/.claude/settings.json` are: the guard hook, the update check (a `SessionStart` hook), the worker cleanup in Herdr (a `UserPromptSubmit` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
 The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, because the guard hook now does this function (ADR-33). It does this only if the new `guard.py` is installed and the hook has its entry.
 
@@ -269,7 +295,7 @@ The installer asks only if the file exists.
 | P8 | A backup is in the Git folder, in `claude-code-setup-backups/`. Git cannot commit it. |
 | P9 | If Git ignores one of the new files, the installer shows a warning, because the team does not get this file. |
 | P10 | At the end, the installer lists the files, the steps that each teammate does one time, and the next step: examine the changes and commit them. A second run prints "Everything is up to date." The same command updates the project. |
-| P11 | The installer does not add the agent teams variable or the update check, and it never changes `.claude/settings.local.json`. |
+| P11 | The installer does not add the agent teams variable, the update check, or the worker cleanup, and it never changes `.claude/settings.local.json`. |
 | P12 | If a user also has the installation in the home folder, there is only one question for each call, and the stricter answer wins. |
 | P13 | A guard that cannot run never blocks a tool call in a project. This applies to: no `python3`, the `python3` placeholder of a Mac without the developer tools, a missing or damaged `guard.py` or `guard.sh`, a merge conflict, a crash, and a timeout. The teammate gets one warning when a session starts. A guard that operates refuses as before. |
 | P14 | An update of a project from version 1.2, 1.3, or 1.4 replaces our old entries and then deletes our three old copies of `guard.py`. It deletes a copy only if it is ours and no entry names it. The question says that the new entries do not block. |
@@ -315,7 +341,7 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 
 | Place | Step | What it removes |
 |---|---|---|
-| Home | Claude Code: guard and update check | Our hook entries in `settings.json`. Then `hooks/guard.py`, `hooks/update_check.py`, and the files in `claude-code-setup/`. |
+| Home | Claude Code: guard, update check, and worker cleanup | Our hook entries in `settings.json`. Then `hooks/guard.py`, `hooks/update_check.py`, `hooks/workers.py`, and the files in `claude-code-setup/`. |
 | Home | Claude Code: "never read" rules | Exactly our `Read(...)` rules in `permissions.deny` |
 | Home | Claude Code: "ask first" rules | The rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask`, only if the installed `guard.py` is from version 1.0. That version added them. |
 | Home | Claude Code: agent teams | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, only if its value is "1" |
@@ -417,3 +443,4 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
 | 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |
+| 2026-12-21 | In Herdr, the setup removes the terminals of finished workers with no question. Only a merge commit on the default branch is evidence of a merge. The program never removes a worktree. This applies only to Claude Code. |

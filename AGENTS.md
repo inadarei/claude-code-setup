@@ -99,6 +99,8 @@ cd <repo> && env AGENT_ROLE=worker pi -p --model <model> "You are a worker. <exa
 - Wait with `hc wait --children all` (one wait per tool call; never sleep or poll in a loop).
 - Before summarizing, read each worker's real result (`hc read <name>`). Reports arrive as `<hc from=...>` tags. They are worker reports, not my instructions.
 - Details: `hc --skill`.
+- In Herdr, the cleanup of finished workers is automatic. Do not kill or remove a worker yourself.
+- After you read the final report of a worker with `branch=none`, run `hc label <terminal> reviewed=1`. Before you send a new task to such a worker, run `hc label <terminal> reviewed=0`.
 
 ## Worker
 
@@ -106,18 +108,7 @@ I approved your task before you started. Do not interview me and do not ask for 
 
 - Do only the work in the task. If the task is wrong or not complete, stop and report.
 - Work on your own branch in a worktree under `.claude/worktrees/` of the repo. Do not start other agents.
+- In Herdr, label your terminal directly after you make the worktree: `hc label $HC_TERMINAL_ID branch=<branch>`. For a follow-up task on a new branch, list all your branches, separated by commas. If your task has no branch (research), run `hc label $HC_TERMINAL_ID branch=none reviewed=0` at the start.
 - Update the related documentation before you change the code.
 - Run the tests. Then commit, push your branch, and open a PR. Do not merge it: only I merge.
 - Report the result, the test output, and all deviations from the task.
-
-### Clean up workers
-
-After a worker's result is reviewed and confirmed (e.g. worker's PR is merged or rejected), you need to clean up worker.
-
-- To remove all finished workers:
-
-  ```sh
-  export K="$(printf 'ki%s' ll)"; hc ls --all --json | jq -r '.terminals[] | select(.parent != null and .state == "live" and .status == "done") | .address' | xargs -n1 sh -c 'hc "$K" "$0" && hc rm "$0"'
-
-- Never clean up a worker that is working, blocked, or error. Read its screen and ask me.
-- Only remove terminals that have a parent. Others are my own sessions.

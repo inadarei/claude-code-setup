@@ -10,6 +10,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
 | `hooks/guard.sh` | The launcher of the guard in a project (ADR-41). Each tool starts it. It starts `guard.py`, and never blocks if the guard cannot run. |
 | `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, or Pi session starts. |
+| `hooks/workers.py` | The worker cleanup in Herdr (ADR-43). A hook of the lead in Claude Code starts it in the background. |
 | `VERSION` | The version of the setup. |
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
@@ -25,6 +26,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 3. The tool asks the owner.
 4. The worker does the work in its own worktree, runs the tests, opens a PR, and reports.
 5. The lead reviews the PR. The owner merges it.
+6. In Herdr, the worker cleanup removes the terminal of the worker after the merge (ADR-43).
 
 ## Enforcement
 
@@ -365,6 +367,22 @@ Numbers that are missing here are in "Replaced decisions".
 - **Pi:** No change. It already shows the line in a notice window. It gets no note, because the script does not find `claude` or `codex` as its parent.
 - **Workers:** No change. They get nothing.
 - **Alternatives:** A note in each session: too much. A note at the first session of the day at each hour: a session at 8:00 for a quick task would use up the day.
+
+### ADR-43: In Herdr, a background refresh removes finished workers
+
+- **Date:** 2026-12-21
+- **Context:** The lead removed finished workers with a loop of `hc kill` and `hc rm` in `AGENTS.md`. The lead forgot it, or asked the owner each time. The loop also used only the status `done`, so it could remove a worker with work that is not merged. The requirements are WC3 to WC14 in `requirements.md`.
+- **Decision:** `hooks/workers.py` has two modes. `hook` is a `UserPromptSubmit` hook of the lead in Claude Code. `refresh` does the work in a separate background process. The installer installs the script and the entry only in the home folder. Codex and Pi do not get it in this version.
+- **The hook:** It reads `stdin` and two small files, and starts no `git` and no `hc`. It starts a refresh only if the saved result is older than 15 minutes, the wait after a failure is over, and no lock younger than 2 minutes exists. The refresh is a new session (`start_new_session`) with `/dev/null` for input, output, and errors. The hook does not wait for it. Thus a slow `git` or no network does not delay the prompt.
+- **One note for each event:** The refresh saves the events in `workers.json`: a removed worker, or a stranded branch. The text of an event is its identity. The hook adds the events that it did not give before as `additionalContext`, and writes their texts in `workers-told.json`. This file is the only file that the hook writes. A stranded branch that a later refresh finds again thus does not come again. A removed worker that the lead did not see yet stays in the next result.
+- **The refresh:** It takes the lock with `O_CREAT | O_EXCL`. It runs `hc ls --all --json`. For each terminal with a parent, on this computer, it gives a reason to keep it, or calls `hc get <t> --json` for the labels, the `cwd`, and the time of the last status change (`status_ms`). It runs `git fetch` one time for each repository. All checks are done first. Then each finished worker gets a second `hc get` and the full check again. Only then: `hc kill`, then `hc rm`.
+- **Merge evidence:** The subject of a merge commit in `git log origin/<default> --merges` must be exactly `Merge pull request #<n> from <owner>/<branch>`. The owner comes from the URL of `origin`, without the difference between capital and small letters. The branch must be equal. A squash merge or a rebase merge has no such commit, so the worker stays and the owner removes it manually. A branch tip that the default branch contains is not evidence: a new branch with no commits is also contained.
+- **Stranded:** If the merge commit is on a different remote branch but not on the default branch, the result contains the warning, and the worker stays.
+- **The worktree:** The program finds it with `git worktree list --porcelain` in the repository of the terminal `cwd`. `git status --porcelain` must be empty, also for files that Git does not track, and `git log HEAD --not origin/<default>` must show no commit. A worktree that is listed but no longer exists is correct. The program never removes a worktree. The note gives the command.
+- **Errors:** Each `hc` or `git` command has a time limit, and the full refresh has 30 seconds. `GIT_TERMINAL_PROMPT=0` and `GIT_SSH_COMMAND` with `BatchMode=yes` and `ConnectTimeout=5` prevent each question. If `hc` or `git` fails, or the time is over, before a removal, the refresh removes nothing. It keeps the last good result, and waits 15 minutes, then 1 hour, then 4 hours before the next attempt. If a `cwd` is not in a Git repository, only that worker stays. If `hc kill` or `hc rm` fails, the refresh stops there, and the result contains only the workers that it removed before.
+- **Files:** `~/.claude/claude-code-setup/workers.json` (the result, with `"version": 1`), `workers-told.json`, `workers.lock`, and `workers.log`. The log has one line for each decision and is at most 100 KB. The program writes each file in one atomic step, and ignores a failure to write.
+- **Python 3.6:** The script uses only the standard library and no function that is newer than Python 3.6.
+- **Alternatives:** Run the checks in the hook: `git fetch` can take seconds. Use `gh` for the merge state: it needs a login and the network in the hook. Accept a branch tip that the default branch contains: a branch with no new commits is also contained. Ask the owner before each removal: the owner wants no questions.
 
 ## Replaced decisions
 
