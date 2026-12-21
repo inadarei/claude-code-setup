@@ -161,28 +161,40 @@ The file `VERSION` contains the version of the setup, for example `1.0`. We rais
 
 ## Worker cleanup (Herdr)
 
-In Herdr, the setup removes the terminals of finished workers automatically. This applies only to Claude Code. See ADR-43.
+In Herdr, a hook of the lead removes the terminals of finished workers. Nobody approves a removal. This applies only to Claude Code. To stop it, set `CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP=1`. See ADR-43.
+
+### Labels
 
 | ID | Requirement |
 |---|---|
-| WC3 | Each worker is tied to a worktree and a branch. The worker sets the label `branch` on its own terminal directly after it makes its worktree: `hc label $HC_TERMINAL_ID branch=<branch>`. A worker with more than one branch (a follow-up task) lists all of them, separated by commas. A worker with no label is "branch unknown" and stays. A research worker (no branch by design) sets `branch=none` at the start. A missing label is not the same as `none`. |
-| WC4 | A branch is merged only with real evidence. After `git fetch`, the history of `origin/<default branch>` contains the merge commit `Merge pull request #<n> from <owner>/<branch>` for the branch. A branch tip that the default branch contains is not sufficient. If the program cannot decide (squash merge, rebase merge, no network), the branch is not merged. The default branch comes from `git symbolic-ref refs/remotes/origin/HEAD`. If that fails, it is `main`. |
-| WC5 | A worker is finished only if all of these are true: it has a parent terminal; its status is `done` for 10 minutes or more (never `working`, `blocked`, or `error`); it has one or more branch labels; each branch is merged (WC4); its worktree has no uncommitted change and no commit that is not on the default branch. A worktree that no longer exists is correct. A branch name can be used again, so the local branch and the remote branch `origin/<branch>`, if they exist, must have no commit that is not on the default branch. All other workers stay, with a reason. A terminal with no parent is never removed. A worker with `branch=none` is finished if it has a parent, its status is `done` for 10 minutes or more, and it has the label `reviewed=1` (WC14). `reviewed=1` never makes a worker with a branch finished. |
-| WC6 | Stranded: the merge commit is on a different remote branch, but not on the default branch. The program gives the warning "merged into `<branch>`, not on `<default>`", and the worker stays. |
-| WC7 | The program never removes a worktree. For each removed worker, it gives the worktree and the command `git worktree remove <path>`. |
-| WC8 | There are no questions. Nobody approves a removal. The lead does not ask the owner. |
-| WC9 | A `UserPromptSubmit` hook of the lead reads a small saved result and returns in a few milliseconds. It never starts `git` or `hc` itself and never waits for the network. If the saved result is older than 15 minutes and no refresh runs, it starts one refresh as a separate background process (no input, no output, no terminal). The refresh runs `git fetch`, `hc ls`, and the checks, removes the finished workers (WC10), and saves the new result in one atomic step. The next prompt of the lead gets a short note (`additionalContext`): the removed workers and the stranded branches. The note is not a question. It comes one time for each event. The hook changes no terminal and no repository. It adds nothing for a worker (`AGENT_ROLE=worker`), and nothing if Herdr is not in use (`hc` is not in `PATH`, or `HC_TERMINAL_ID` is not set). It adds less than 50 ms, also if `git` is slow, missing, or cannot connect. |
-| WC10 | Directly before it removes a terminal, the program examines it again (WC5). If the terminal fails this check, it stays. If it passes: `hc kill`, then `hc rm`. There is one log line for each terminal, for example `removed <name> (<terminal>), branch <branch> merged into <default>`. |
-| WC11 | If `hc` or `git` fails, the program removes nothing. It never uses `gh`. |
-| WC12 | Errors never disturb the owner. The hook and the refresh have no output for errors, always exit with 0, and never add a note about an error. A failed refresh keeps the last good result and waits before the next attempt: 15 minutes, then 1 hour, then 4 hours at most. A refresh that succeeds clears the wait. The refresh cannot ask or prompt: `GIT_TERMINAL_PROMPT=0`, SSH only in batch mode with a connection time limit, a time limit for each command, and 30 seconds for the full refresh. A damaged or unreadable saved result, or one of a different version, is the same as no result. A lock older than 2 minutes has no effect. A failure to write the saved result has no effect. |
-| WC14 | After the lead reads the final report of a `branch=none` worker, it sets `hc label <terminal> reviewed=1` (a rule in the lead part of `AGENTS.md`). A forgotten label does no damage: the worker stays. Before the lead sends a new task to a research worker with `reviewed=1`, it runs `hc label <terminal> reviewed=0`. A research worker sets `reviewed=0` together with `branch=none` at the start. |
-| WC-A1 | The note contains the removed workers, each with its `git worktree remove <path>` command (WC7), and the warnings about stranded branches. The reasons why workers stay go only into the log. |
-| WC-A2 | The log is `~/.claude/claude-code-setup/workers.log`, at most 100 KB. The program deletes the oldest part. The log contains only names, terminals, branches, and reasons: no tokens, no values of environment variables, and no file contents. The saved result and the lock are in the same folder. |
-| WC-A3 | Only terminals of this computer: the program never touches an address with a `machine/` prefix. Workers of each lead count, also if the lead stopped. The program examines each worker in its own repository: the `cwd` of its terminal (`hc get <t> --json`). If the `cwd` is not in a Git repository, the worker stays. |
-| WC-A4 | The program finds the worktree from the branch with `git worktree list --porcelain` in that repository. The `cwd` of the terminal is the main repository, not the worktree. |
-| WC-A5 | The merge message must name the exact branch: `own-block` does not match `own-block-2`. The owner comes from the URL of `origin`. |
-| WC-A6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP=1`, the hook starts no refresh and adds no note. |
-| WC-A7 | Old workers with no label stay (WC3). The owner removes them manually. |
+| WC1 | Directly after a worker makes its worktree, it labels its terminal: `hc label $HC_TERMINAL_ID branch=<branch>`. A worker with more than one branch separates them with commas. A research worker has no branch: at the start, it sets `branch=none reviewed=0`. |
+| WC2 | After the lead reads the final report of a `branch=none` worker, it sets `hc label <terminal> reviewed=1`. Before it sends a new task to that worker, it sets `reviewed=0`. If the lead forgets, the worker stays. |
+| WC3 | A worker with no `branch` label stays. The owner removes old workers manually. |
+
+### When a worker is finished
+
+| ID | Requirement |
+|---|---|
+| WC4 | A worker is finished only if all of these are true: it has a parent terminal; it is on this computer (its address has no `machine/` prefix); its status is `done` for 10 minutes or more. Also, one of these is true: **(a)** each branch is merged (WC5), its worktree (if it exists) has no uncommitted change, and the worktree, the local branch, and `origin/<branch>` have no commit that is not on the default branch, because a branch name can be used again; or **(b)** its labels are `branch=none` and `reviewed=1`. All other workers stay. |
+| WC5 | The only evidence of a merge: after `git fetch`, the history of `origin/<default>` contains `Merge pull request #<n> from <owner>/<branch>`. The branch must be exact (`own-block` is not `own-block-2`), and the owner comes from the URL of `origin`. A branch tip that the default branch contains is not sufficient. A squash merge, a rebase merge, or no network means "not merged". The default branch comes from `git symbolic-ref refs/remotes/origin/HEAD`, or is `main` if that fails. |
+| WC6 | The program examines each worker in its own repository: the `cwd` from `hc get <t> --json`. That is the main repository, not the worktree, so the program finds the worktree from the branch with `git worktree list --porcelain`. If the `cwd` is not in a Git repository, the worker stays. The workers of each lead count, also if that lead stopped. |
+| WC7 | Stranded: the merge commit is on a different remote branch, but not on the default branch. The worker stays, and the note warns: "merged into `<branch>`, not on `<default>`". |
+
+### Removal
+
+| ID | Requirement |
+|---|---|
+| WC8 | Directly before it removes a worker, the program examines it again (WC4). Then it runs `hc kill` and `hc rm`. It never removes a worktree: the note gives `git worktree remove <path>` for each one. It never uses `gh`. If `hc` or `git` fails, it removes nothing. |
+
+### Hook, refresh, note, and errors
+
+| ID | Requirement |
+|---|---|
+| WC9 | The hook is a `UserPromptSubmit` hook of the lead. It reads only the saved result and adds less than 50 ms. It never runs `git` or `hc` and never waits for the network. It does nothing for a worker (`AGENT_ROLE=worker`), without `hc` in `PATH` or `HC_TERMINAL_ID`, or with the off switch. If the result is older than 15 minutes and no refresh runs, it starts one refresh in the background, with no input, no output, and no terminal. |
+| WC10 | The refresh runs `git fetch`, `hc ls`, and the checks, removes the finished workers, and saves the result in one atomic step. It can never ask or wait for input: `GIT_TERMINAL_PROMPT=0`, SSH in batch mode with a connection time limit, a time limit for each command, and 30 seconds for the full refresh. A lock older than 2 minutes has no effect. |
+| WC11 | The next prompt of the lead gets a short note (`additionalContext`): the removed workers, each with its `git worktree remove` command, and the stranded branches. Each event comes one time. The note is not a question, and the lead does not ask the owner. The reasons why workers stay go only into the log. |
+| WC12 | Errors never disturb the owner. The hook and the refresh have no error output, always exit with 0, and never put an error in the note. A failed refresh keeps the last good result and waits 15 minutes, then 1 hour, then 4 hours at most. A refresh that succeeds clears the wait. A saved result that is damaged, unreadable, or of a different version is the same as no result. A failure to write the result has no effect. |
+| WC13 | The log is `~/.claude/claude-code-setup/workers.log`, at most 100 KB. The program deletes the oldest part first. There is one line for each removal, for example `removed <name> (<terminal>), branch <branch> merged into <default>`. The log contains only names, terminals, branches, and reasons: no tokens, no values of environment variables, and no file contents. The saved result and the lock are in the same folder. |
 
 ## Installer
 
