@@ -445,6 +445,26 @@ class Machines(Base):
         self.assertEqual(answer["systemMessage"], LINE % ("1.1", "1.0"))
         self.assertEqual(answer["hookSpecificOutput"]["additionalContext"], NOTE % ("1.1", "1.0") + " The setup is missing or old on these Herdr machines: vps (version 0.9). " + self.INSTALL)
 
+    def test_the_two_notes_are_independent(self):
+        """A machine note and a version note on the same day: one never stops the other."""
+        def saved(*names):
+            with open(self.saved, "w") as f:
+                json.dump({"next": DAY + 1000 * HOUR, "machines": {n: "no setup" for n in names}, "told": {}}, f)
+        note = lambda hour, day=0: (self.answer(parent="claude", hour=hour, day=day) or {}).get("hookSpecificOutput", {}).get("additionalContext")
+        first = "Tell the owner once, at the start of your first reply: "
+        machine = "The setup is missing or old on these Herdr machines: idspark (no setup). " + self.INSTALL
+        self.set_cache(DAY + 1000 * HOUR, "1.0")
+        saved("idspark")
+        self.assertEqual(note(12), first + machine)
+        self.publish("1.1")
+        self.assertEqual(note(16), NOTE % ("1.1", "1.0"))  # after the limit for requests. The machine is not in it
+        self.assertIsNone(note(17))
+        saved()
+        self.assertEqual(note(12, day=1), NOTE % ("1.1", "1.0"))
+        saved("idspark")
+        self.assertEqual(note(13, day=1), first + machine)  # the version is not in it
+        self.assertIsNone(note(14, day=1))
+
     def test_a_damaged_file(self):
         self.set_cache(DAY + 1000 * HOUR, "1.0")
         for bad in ("", "x", "[]", '{"machines": 5, "told": 5, "next": "x"}'):

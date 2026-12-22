@@ -158,24 +158,28 @@ def main():
         if result:
             cache.update(next=now + LIMIT, latest=result[0])
             save(cache)
-    answer, lines = {}, []
-    if numbers(cache["latest"]) > numbers(installed):
-        lines.append(LINE % (cache["latest"], installed, REPO))
-        answer["systemMessage"] = lines[0]
+    answer, notes = {}, []  # notes: the text, and the file that gets the new date
     clock = time.localtime(now)
     today = time.strftime("%Y-%m-%d", clock)
+    if numbers(cache["latest"]) > numbers(installed):
+        answer["systemMessage"] = LINE % (cache["latest"], installed, REPO)
+        if cache["told"] != today:
+            notes.append((answer["systemMessage"], dict(cache, told=today), CACHE))
     saved = load_machines()
     due = sorted(n for n in saved["machines"] if saved["told"].get(n) != today)
     if due:
-        lines.append(MACHINES_LINE % (", ".join("%s (%s)" % (n, saved["machines"][n]) for n in due), REPO))
-    if lines and clock.tm_hour >= LOUD_FROM and cache["told"] != today and attended():
-        try:
-            save(dict(cache, told=today))  # first: one note a day, also if the session stops now
-            if due:
-                save(dict(saved, told=dict(saved["told"], **{n: today for n in due})), MACHINES)
+        line = MACHINES_LINE % (", ".join("%s (%s)" % (n, saved["machines"][n]) for n in due), REPO)
+        notes.append((line, dict(saved, told=dict(saved["told"], **{n: today for n in due})), MACHINES))
+    if notes and clock.tm_hour >= LOUD_FROM and attended():
+        lines = []
+        for line, content, path in notes:
+            try:
+                save(content, path)  # first: one note a day, also if the session stops now
+                lines.append(line)
+            except Exception:
+                pass  # no note of this type
+        if lines:
             answer["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "Tell the owner once, at the start of your first reply: " + " ".join(lines)}
-        except Exception:
-            pass  # no note
     if answer:
         print(json.dumps(answer), flush=True)
     start_machine_check(max(installed, cache["latest"], key=numbers))

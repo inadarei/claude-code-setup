@@ -71,7 +71,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 |---|---|
 | H1 | One time a day, a background check reads the version of the setup on each connected Herdr machine. It adds no delay to the start of a session. |
 | H2 | A machine that is not connected or that fails is skipped, with no error. Without the command `hc`, there is no check. |
-| H3 | The daily note of U9 also names the machines with no setup or an old version, and gives the install command. |
+| H3 | The note at the start of a session (U9) also names the machines with no setup or an old version, and gives the install command. The version and each machine have their own date: a note about one never stops the note about another on the same day. |
 | H4 | If the lead starts a worker on such a machine, the usual question appears with no other text. The model gets a separate note with the install command, at most one time a day for each machine. A machine that is in the note of H3 gets no second note on that day. |
 | H5 | The check never installs or changes something on a different machine. The guard uses only the saved result. |
 | H6 | The off switch of U6 also stops this check. A worker does no check. |

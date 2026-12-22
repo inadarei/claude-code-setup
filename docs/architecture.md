@@ -389,7 +389,7 @@ Numbers that are missing here are in "Replaced decisions".
   - An old version is lower than the installed version or than the newest known version.
   - The result is in `machines.json`, adjacent to `update-check.json`: the time of the next check, the machines that need the setup, and the date of the last note for each one. The next time is saved first, 24 hours later. Without `hc`, there is no file.
   - The off switch of the update check and the role "worker" also stop this check.
-- **Note at the start of a session:** The note of ADR-42 also names the machines, also if there is no new version of this setup.
+- **Note at the start of a session:** The note of ADR-42 also names the machines, also if there is no new version of this setup. The two parts are independent. The date `told` in `update-check.json` is only for the version. The dates in `machines.json` are only for the machines. Thus a new version and a new machine on the same day each get their note. If one date cannot be saved, only that part is missing.
 - **Note at the start of a worker:** If the lead starts a worker on a machine in `machines.json`, the guard asks as usual. The question contains only the name of the machine. The model gets a separate note (`additionalContext`) with the install command, at most one time a day for each machine. The two notes use the same dates. The guard saves the date before it gives the note. It reads only the saved file, and never calls `hc` or the network. The owner did not want this text in the question.
   - *Pi:* The extension gives the note to the model as a message.
   - *Project:* A project has no machine check, so its guard gives no note. The guard in the home folder does it.
