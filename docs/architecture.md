@@ -158,13 +158,14 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Context:** A release has a new `VERSION`, a commit, a tag, a push, and a GitHub release. If one of them is forgotten or incorrect, all users get an incorrect notice or no notice.
-- **Decision:** `scripts/release.sh` does all steps in one sequence: checks, `make lint` and `make test`, the question, the commit and the tag, the push, and the GitHub release. The requirements are in [`requirements.md`](requirements.md#releases).
+- **Decision:** `scripts/release.sh` does all steps in one sequence: checks, `make lint`, the question, the commit and the tag, the push, and the GitHub release. The requirements are in [`requirements.md`](requirements.md#releases).
+- **No tests:** `make release` runs only `make lint`. The owner runs the tests separately (2026-12-22).
 - **Version from the command line:** The Makefile gives `VERSION` to the script only if its origin is the `make` command line.
 - **First version:** The first official version is 1.0. The earlier tags `v1` and `v2` are prototypes, not releases. On GitHub, they have the new names `prototype-1` and `prototype-2`, but a local clone can keep the old ones. If `v2` counted as 2.0, version 1.0 would not be possible.
 - **Last release:** The highest tag with the format `v<number>.<number>`. The script ignores all other tags, also `v1`, `v2`, and `prototype-*`. It uses full names such as `refs/tags/v1.0`, so Git does not confuse `v1.0` with `v1`. The fetch gets the tags of `origin`, so the check of the local tags includes them.
 - **First release:** There is no last release, so the list of changes would be the full history. The script shows only the number of commits. The GitHub release has the fixed note "First official release.", because without a start tag, GitHub selects the start of the generated notes itself.
 - **Question:** The script reads the answer from `/dev/tty`. A tool call of an agent usually has no terminal, and then the script stops.
-- **Second check:** After the answer, the script examines the repository again, because the tests and the question take time.
+- **Second check:** After the answer, the script examines the repository again, because `make lint` and the question take time.
 - **Push:** `git push --atomic` sends `main` and the tag together, or nothing.
 - **Undo:** If a step from the commit to the push fails or is interrupted, the script deletes the new tag, moves `main` back, and restores `VERSION`. It does this only if its own commit is the last one. It does not use `git reset --hard`.
 - **Lost answer:** If the push reports an error, the script first asks `origin` for the tag. If it is there, the push was successful.
