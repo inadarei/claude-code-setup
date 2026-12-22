@@ -128,7 +128,7 @@ class Live(unittest.TestCase):
         self.dir = tempfile.mkdtemp(dir=BASE)
         self.codex, self.origin = self.dir + "/codex", self.dir + "/origin.git"
         os.mkdir(self.codex)
-        write(self.dir + "/bin/hc", '#!/bin/sh\necho "$@" >"%s/hc.log"\n' % self.dir, 0o755)
+        write(self.dir + "/bin/hc", '#!/bin/sh\n[ "$1" = send ] || exit 1\necho "$@" >"%s/hc.log"\n' % self.dir, 0o755)
         subprocess.run("git init -q --bare -b main %s && git add a.txt && (git commit -q -m x || :) && (git remote remove origin || :) && git remote add origin %s" % (self.origin, self.origin),
                        shell=True, cwd=REPO, env=self.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         r = subprocess.run(["sh", ROOT + "/installer.sh"], env=self.environment(INSTALLER_REPO_RAW="file://" + ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -252,6 +252,35 @@ class Live(unittest.TestCase):
         write(guard, good)
         self.assertIn("secret file", self.run_exec([self.shell("cat .env")])[0][0])
 
+    def test_a_home_guard_that_cannot_run_does_not_block(self):
+        """ADR-43: also if all our scripts are missing. The start gives the warning, and the entry of the update check stops nothing."""
+        calls = [self.shell("cat .env"), self.shell("cat a.txt")]
+        files = [self.codex + "/hooks/guard.py", self.codex + "/claude-code-setup/guard.sh", self.codex + "/hooks/update_check.py"]
+        for number, cause in ((1, "guard.py does not work"), (3, "guard.sh is missing or damaged")):
+            with self.subTest(missing=number):
+                for path in files[:number]:
+                    if os.path.exists(path):
+                        os.rename(path, path + ".off")
+                results, _ = self.run_exec(calls)
+                self.assertIn(SECRET, results[0])
+                self.assertIn("HELLO", results[1])
+                # codex exec does not show the text of a hook. The terminal does.
+                self.server.calls[:], self.server.requests[:] = calls, []
+                screen = self.terminal(["--no-daemon", "--dangerously-bypass-hook-trust", "-m", "gpt-6.3-astra", "go"], [], "ALL-DONE")
+                self.assertIn("theguardisoff,because" + cause.replace(" ", ""), screen)
+                self.assertIn(SECRET, json.dumps(self.server.requests))
+        for path in files:
+            os.rename(path + ".off", path)
+        self.assertIn("secret file", self.run_exec(calls)[0][0])
+
+    def test_the_note_about_a_machine(self):
+        """ADR-43: Codex gives the additionalContext of the guard to the model, one time a day."""
+        with open(self.codex + "/claude-code-setup/machines.json", "w") as f:
+            json.dump({"next": time.time() + 3600, "machines": {"idspark": "no setup"}}, f)
+        for count in (1, 0):
+            self.run_exec([self.shell("hc run --on idspark --name w env AGENT_ROLE=worker codex -m x go")])
+            self.assertEqual(json.dumps(self.server.requests[-1]).count("missing or old on idspark (no setup)"), count)
+
     def test_project_and_home_folder(self):
         self.project()
         results, _ = self.run_exec([self.shell("cat .env"), self.shell("cat a.txt"), self.shell("git push origin HEAD:both")])
@@ -317,7 +346,7 @@ class Live(unittest.TestCase):
         self.assertIn(SECRET, self.run_exec(calls, trust=False)[0][0])  # a limit: no trust, no hook, and no message
         self.server.calls[:], self.server.requests[:] = calls, []
         screen = self.terminal(["--no-daemon", "-m", "gpt-6.3-astra", "go"], [("Trustallandcontinue", "2"), ("›2.Trustall", "\r")], "ALL-DONE")
-        self.assertIn("2hooksareneworchanged", screen)
+        self.assertIn("3hooksareneworchanged", screen)
         self.assertIn("inadarei'sClaudeCodeSetup999.0isavailable(youhave", screen)
         self.assertNotIn(SECRET, json.dumps(self.server.requests))
         self.assertIn("secret file", self.run_exec(calls, trust=False)[0][0])
@@ -355,7 +384,7 @@ class Live(unittest.TestCase):
         end = new.index("timeout = 10\n", start) + len("timeout = 10\n")
         write(self.codex + "/config.toml", new[:start] + new[end:])  # an installation before ADR-35
         self.server.calls[:] = []
-        self.assertIn("1hookisneworchanged", self.terminal(["--no-daemon", "-m", "gpt-6.3-astra", "go"], [("Trustallandcontinue", "2"), ("›2.Trustall", "\r")], "ALL-DONE"))
+        self.assertIn("2hooksareneworchanged", self.terminal(["--no-daemon", "-m", "gpt-6.3-astra", "go"], [("Trustallandcontinue", "2"), ("›2.Trustall", "\r")], "ALL-DONE"))
         with open(self.codex + "/config.toml", "a", encoding="utf-8") as f:
             f.write(new[start:end])
         self.assertIn("secret file", self.run_exec([self.shell("cat .env")], trust=False)[0][0])
