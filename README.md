@@ -169,7 +169,7 @@ If you run the installer again, it installs the check again.
 
 ## Worker cleanup in Herdr
 
-In Claude Code with Herdr, the setup removes the terminals of finished workers. A worker is finished if its status is `done` for 10 minutes, the default branch contains the merge commit of its pull request, and its worktree has no work that is not merged. A worker without the label `branch` stays. The lead gets a short note with the removed workers and a `git worktree remove` command for each worktree. The setup never removes a worktree. The log is `~/.claude/claude-code-setup/workers.log`.
+In Claude Code with Herdr, the setup removes the terminals of finished workers. A session removes only its own workers: the workers of other leads and of other machines stay. It also removes a finished worker of a different runtime, if a lead in Claude Code started it. A worker is finished if its status is `done` for 10 minutes, the default branch contains the merge commit of its pull request, and its worktree has no work that is not merged. A worker without the label `branch` stays. The lead gets a short note with the removed workers and a `git worktree remove` command for each worktree. The setup never removes a worktree. The log is `~/.claude/claude-code-setup/workers.log`.
 
 To turn the cleanup off, set the environment variable `CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP=1`, for example in `env` in `~/.claude/settings.json`.
 

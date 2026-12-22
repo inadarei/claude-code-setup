@@ -32,7 +32,8 @@ class Base(unittest.TestCase):
         self.tmp = os.path.realpath(folder.name)
         self.home = os.path.join(self.tmp, "home")
         self.data = os.path.join(self.home, ".claude", "claude-code-setup")
-        self.state, self.told, self.lock, self.log = (os.path.join(self.data, n) for n in ("workers.json", "workers-told.json", "workers.lock", "workers.log"))
+        self.state, self.told, self.lock = self.files("t59")
+        self.log = os.path.join(self.data, "workers.log")
         self.bin = os.path.join(self.tmp, "bin")
         self.hc = os.path.join(self.tmp, "hc")
         for d in (self.home, self.bin, self.hc):
@@ -45,6 +46,10 @@ class Base(unittest.TestCase):
                     "GIT_CONFIG_NOSYSTEM": "1", "HC_TERMINAL_ID": "t59", "TMPDIR": self.tmp}
         self.scenario([])
         self.addCleanup(self.wait_for_refresh)
+
+    def files(self, lead):
+        """The saved result, the told list, and the lock of one lead."""
+        return (os.path.join(self.data, n % lead) for n in ("workers-%s.json", "workers-told-%s.json", "workers-%s.lock"))
 
     def script(self, path, text):
         with open(path, "w") as f:
@@ -148,9 +153,9 @@ class Base(unittest.TestCase):
         self.wait_for_refresh()
 
     def wait_for_refresh(self):
-        """A refresh that the hook started: wait until its lock is gone."""
+        """A refresh that the hook started: wait until the lock of each lead is gone."""
         end = time.time() + 40
-        while os.path.exists(self.lock) and time.time() < end:
+        while os.path.isdir(self.data) and any(n.endswith(".lock") for n in os.listdir(self.data)) and time.time() < end:
             time.sleep(0.05)
 
 
@@ -328,6 +333,23 @@ class Refresh(Base):
         self.refresh()
         self.assertEqual(self.calls(), ["ls --all --json"])
 
+    def test_a_finished_worker_of_another_lead_stays(self):
+        self.branch("feature")
+        self.scenario([self.worker("t1", "feature", self.main, parent="t7")])
+        self.refresh()
+        self.assertEqual(self.calls(), ["ls --all --json"])
+        # hc ls gives this lead, but hc get gives a different lead
+        self.scenario([(self.worker("t2", "feature", self.main)[0], self.worker("t2", "feature", self.main, parent="t7")[1])])
+        self.refresh()
+        self.assertFalse(self.removed("t2"))
+        self.assertIn("kept w-t2 (t2): parent t7 is not this lead", self.logged())
+
+    def test_a_worker_with_a_remote_parent_stays(self):
+        self.branch("feature")
+        self.scenario([self.worker("t%d" % i, "feature", self.main, parent=p) for i, p in enumerate(("machine/t59", "t59/x", "t5"))])
+        self.refresh()
+        self.assertEqual(self.calls(), ["ls --all --json"])
+
     def test_no_label_stays(self):
         self.branch("feature")
         self.scenario([self.worker("t1", None, self.main), self.worker("t2", " ", self.main)])
@@ -447,6 +469,44 @@ class State(Base):
         self.refresh()
         self.assertEqual(self.calls(), ["ls --all --json"])
         self.assertFalse(os.path.exists(self.lock))
+
+    def test_two_leads_keep_separate_state_and_notes(self):
+        event = "Removed worker a (t1): research worker, reviewed."
+        self.save({"version": 1, "checked": time.time(), "next": 0, "fails": 0, "events": [event]})
+        other_state, other_told, other_lock = self.files("t60")
+        self.assertIsNone(self.hook({"HC_TERMINAL_ID": "t60"}))  # no note from the result of t59
+        self.wait_for(self.calls)  # t60 has no result: its own refresh runs, also while t59 has a lock
+        self.assertFalse(os.path.exists(other_told))
+        with open(other_state) as f:
+            self.assertEqual(json.load(f)["events"], [])
+        self.assertEqual(self.saved()["events"], [event])  # the result of t59 did not change
+        self.assertIn(event, self.hook())  # t59 gets its note
+        self.assertFalse(os.path.exists(other_told))
+        self.scenario([self.worker("t2", "none", labels={"reviewed": "1"}, parent="t60")])
+        self.wait_for_refresh()
+        self.save("", self.lock)  # a refresh of t59 runs
+        self.env["HC_TERMINAL_ID"] = "t60"
+        subprocess.run([sys.executable, SCRIPT, "refresh"], env=self.env, timeout=60)
+        self.assertTrue(self.removed("t2"))
+        with open(other_state) as f:
+            self.assertEqual(json.load(f)["events"], ["Removed worker w-t2 (t2): research worker, reviewed."])
+        self.assertEqual(self.saved()["events"], [event])
+        self.assertTrue(os.path.exists(self.lock) and not os.path.exists(other_lock))
+        os.unlink(self.lock)
+
+    def test_a_bad_lead_id_does_nothing(self):
+        self.scenario([self.worker("t2", "none", labels={"reviewed": "1"}, parent="../x")])
+        for lead in ("../x", "a/b", "t 1", "t1\n"):
+            with self.subTest(lead=lead):
+                self.assertIsNone(self.hook({"HC_TERMINAL_ID": lead}))
+                self.env["HC_TERMINAL_ID"] = lead
+                self.refresh()
+                time.sleep(0.3)
+                self.assertEqual(self.calls(), [])
+        del self.env["HC_TERMINAL_ID"]
+        self.refresh()
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(os.path.exists(self.data))  # no file for any lead
 
     def test_write_failure_has_no_effect(self):
         self.save("a file, not a folder", self.data)

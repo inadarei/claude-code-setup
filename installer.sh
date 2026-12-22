@@ -1495,9 +1495,9 @@ is_ours() {
         worker.config.toml) sign='# Codex settings for a worker of claude-code-setup.' ;;
         *.ts) sign='// Part of claude-code-setup.' ;;
         update-check.json*) sign='"latest"' ;;
-        workers.json) sign='"events"' ;;
-        workers-told.json) sign='"told"' ;;
-        workers.lock)
+        workers-told-*.json) sign='"told"' ;;
+        workers-*.json) sign='"events"' ;;
+        workers-*.lock)
             [ ! -s "$1" ]
             return
             ;;

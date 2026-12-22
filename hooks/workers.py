@@ -10,7 +10,9 @@ Both modes give no output for errors and always exit 0.
 import json, os, re, sys, time
 
 FOLDER = os.path.expanduser("~/.claude/claude-code-setup")
-STATE, TOLD, LOCK, LOG = (os.path.join(FOLDER, n) for n in ("workers.json", "workers-told.json", "workers.lock", "workers.log"))
+LOG = os.path.join(FOLDER, "workers.log")
+LEAD = os.environ.get("HC_TERMINAL_ID", "")  # the refresh gets it from the hook
+STATE, TOLD, LOCK = (os.path.join(FOLDER, n % LEAD) for n in ("workers-%s.json", "workers-told-%s.json", "workers-%s.lock"))  # one set for each lead
 VERSION = 1
 FRESH = 15 * 60  # age of a result that needs a refresh
 WAITS = (15 * 60, 3600, 4 * 3600)  # after 1, 2, 3 or more failed refreshes
@@ -85,7 +87,7 @@ def hook():
         pass
     env = os.environ
     if env.get("AGENT_ROLE") == "worker" or env.get("CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP") == "1" \
-            or not env.get("HC_TERMINAL_ID") or not on_path("hc"):
+            or not on_path("hc"):
         return
     now, s = time.time(), saved()
     if (s is None or now - s["checked"] >= FRESH and now >= s["next"]) and not running(now):
@@ -119,7 +121,7 @@ def log(lines):
 
 
 class Run:
-    def __init__(self, now):
+    def __init__(self, now):  # only the workers of LEAD
         self.now, self.deadline, self.repos, self.events, self.lines = now, time.monotonic() + BUDGET, {}, [], []
         self.env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C",
                         GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5")
@@ -165,8 +167,8 @@ class Run:
         labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
         status = info.get("status")
         state = status.get("state") if isinstance(status, dict) else status
-        if not info.get("parent"):
-            return "no parent"
+        if info.get("parent") != LEAD:
+            return "parent %s is not this lead" % info.get("parent")
         if state != "done":
             return "status %s" % state
         if not isinstance(info.get("status_ms"), (int, float)) or self.now * 1000 - info["status_ms"] < DONE_FOR * 1000:
@@ -206,8 +208,8 @@ class Run:
         finished = []
         for t in terminals:
             address = t.get("address")
-            if not isinstance(address, str) or "/" in address or not t.get("parent"):
-                continue  # another computer (WC4), or not a worker
+            if not isinstance(address, str) or "/" in address or t.get("parent") != LEAD:
+                continue  # another computer, another lead, or not a worker (WC4)
             name = t.get("name") or address
             reason = "status %s" % t.get("status") if t.get("status") != "done" else self.check(address, self.get(address))
             if reason:
@@ -330,7 +332,8 @@ def refresh():
 
 if __name__ == "__main__":
     try:
-        {"hook": hook, "refresh": refresh}[sys.argv[1]]()
+        if re.fullmatch(r"[A-Za-z0-9._-]+", LEAD):
+            {"hook": hook, "refresh": refresh}[sys.argv[1]]()
     except Exception:
         pass
     sys.exit(0)

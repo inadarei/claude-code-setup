@@ -2364,15 +2364,15 @@ check 'installation: the entry' grep -q 'hooks/workers.py' "$H/.claude/settings.
 mkdir "$H/fakehc"
 printf '#!/bin/sh\necho '\''{"terminals": [{"address": "t1", "parent": "t0", "status": "working"}]}'\''\n' >"$H/fakehc/hc"
 chmod +x "$H/fakehc/hc"
-HOME="$H" PATH="$H/fakehc:$REAL_PATH" "$PYTHON" "$H/.claude/hooks/workers.py" refresh
+HC_TERMINAL_ID=t0 HOME="$H" PATH="$H/fakehc:$REAL_PATH" "$PYTHON" "$H/.claude/hooks/workers.py" refresh
 "$PYTHON" -c 'import json, sys
 p = sys.argv[1]; d = json.load(open(p)); d["events"] = ["Removed worker a (t2): research worker, reviewed."]; json.dump(d, open(p, "w"))
 p = sys.argv[2]; d = json.load(open(p)); d["hooks"]["UserPromptSubmit"].insert(0, {"hooks": [{"type": "command", "command": "mine"}]}); json.dump(d, open(p, "w"))' \
-    "$H/.claude/claude-code-setup/workers.json" "$H/.claude/settings.json"
+    "$H/.claude/claude-code-setup/workers-t0.json" "$H/.claude/settings.json"
 printf '{}' | env AGENT_ROLE= HC_TERMINAL_ID=t0 HOME="$H" PATH="$H/fakehc:$REAL_PATH" "$PYTHON" "$H/.claude/hooks/workers.py" hook >/dev/null
-: >"$H/.claude/claude-code-setup/workers.lock"
+: >"$H/.claude/claude-code-setup/workers-t0.lock"
 # shellcheck disable=SC2012 # the test controls the file names
-check 'the files are there' [ "$(ls "$H/.claude/claude-code-setup" | tr '\n' ' ')" = 'version workers-told.json workers.json workers.lock workers.log ' ]
+check 'the files are there' [ "$(ls "$H/.claude/claude-code-setup" | tr '\n' ' ')" = 'version workers-t0.json workers-t0.lock workers-told-t0.json workers.log ' ]
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 check 'the summary' out_has '  Delete: ~/.claude/hooks/workers.py'
