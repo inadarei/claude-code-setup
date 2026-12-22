@@ -37,7 +37,7 @@ def decision(command, data, role=None, **more):
     if not r.stdout:
         return None
     answer = json.loads(r.stdout)
-    assert set(answer) == {"decision", "reason"} and answer["reason"], answer
+    assert set(answer) <= {"decision", "reason", "overwrite"} and answer["reason"], answer
     return answer["decision"]
 
 
@@ -89,6 +89,31 @@ class Guard(unittest.TestCase):
             self.check("deny", calls, **who)
         self.check(None, [("read_file", {"Path": REPO + "/.env.example"})])
 
+    def search(self, tool, args, **who):
+        """Return (decision, overwrite) for a search tool."""
+        r = subprocess.run([sys.executable, GUARD, "agy"], input=event(tool, args, **who), stdout=subprocess.PIPE, env=env(), check=True)
+        answer = json.loads(r.stdout) if r.stdout else {}
+        return answer.get("decision"), answer.get("overwrite")
+
+    def test_searches_in_secret_folders_are_refused(self):
+        ssh, home = os.path.join(HOME, ".ssh"), HOME
+        os.makedirs(ssh, exist_ok=True)
+        for tool, args in (("grep_search", {"SearchPath": ssh, "Query": "KEY"}), ("grep_search", {"SearchPath": ssh + "/keys", "Query": "KEY"}),
+                           ("grep_search", {"SearchPath": REPO + "/.env", "Query": "KEY"}), ("grep_search", {"SearchPath": REPO, "Query": "K", "Includes": [".env*"]}),
+                           ("grep_search", {"SearchPath": home, "Query": "K", "Includes": [".ssh/**"]}), ("find_by_name", {"SearchDirectory": ssh, "Pattern": "*"}),
+                           ("list_dir", {"DirectoryPath": ssh})):
+            for who in ({}, {"sub": True}):
+                with self.subTest(tool=tool, args=args, **who):
+                    self.assertEqual(self.search(tool, args, **who), ("deny", None))
+
+    def test_a_project_search_excludes_the_env_files(self):
+        excluded = ["!**/.env", "!**/.env.local", "!**/.env.production"]
+        self.assertEqual(self.search("grep_search", {"SearchPath": REPO, "Query": "KEY"}), ("allow", {"Includes": excluded}))
+        self.assertEqual(self.search("grep_search", {"SearchPath": REPO, "Query": "K", "Includes": ["*.py", "!dist"]}), ("allow", {"Includes": ["*.py", "!dist"] + excluded}))
+        self.assertEqual(self.search("grep_search", {"SearchPath": REPO + "/README.md", "Query": "K"}), (None, None))  # one file: no glob
+        self.assertEqual(self.search("find_by_name", {"SearchDirectory": REPO, "Pattern": "*"}), (None, None))  # only names
+        self.assertEqual(self.search("list_dir", {"DirectoryPath": REPO}), (None, None))
+
     def test_damaged_input(self):
         """No toolCall, or no CommandLine: a lead gets a question, a worker gets nothing."""
         for data in (b'{"cwd": "/"}', event("run_command", {}), b"not json"):
@@ -119,6 +144,7 @@ class Launcher(unittest.TestCase):
 
     def test_answers_pass(self):
         self.assertEqual(json.loads(self.run_launcher(data=event("read_file", {"Path": REPO + "/.env"})))["decision"], "deny")
+        self.assertIn("overwrite", json.loads(self.run_launcher(data=event("grep_search", {"SearchPath": REPO, "Query": "K"}))))
         self.assertEqual(self.run_launcher(data=event("read_file", {"Path": REPO + "/a.py"})), "")
         self.assertIsNone(self.warning())
 
@@ -127,6 +153,7 @@ class Launcher(unittest.TestCase):
             f.write("<<<<<<< HEAD\n")  # a merge conflict
         self.assertEqual(self.run_launcher(data=event("read_file", {"Path": REPO + "/.env"})), "")
         self.assertIn("the guard is off, because guard.py does not work", self.warning())
+        self.assertIn("Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh", self.warning())
         self.assertTrue(self.warning().startswith("Tell the owner at the start of your first reply: "))
         os.unlink(os.path.join(self.folder, "guard.py"))
         self.assertEqual(self.run_launcher(data=event("run_command", {"CommandLine": "rm -rf src"})), "")
@@ -221,15 +248,24 @@ class Installer(unittest.TestCase):
         ours = self.read()[SET]
         self.assertEqual(list(self.read()), [SET])
         command = ours["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual((ours["PreToolUse"][0]["matcher"], command.split()[:2]), ("*", ["python3", '"$HOME/.gemini/config/claude-code-setup/guard.py"']))
-        self.assertIn("update_check.py", ours["SessionStart"][0]["command"])
+        self.assertEqual((ours["PreToolUse"][0]["matcher"], command), ("*", 'sh "$HOME/.gemini/config/claude-code-setup/guard.sh" agy || exit 0'))
+        self.assertIn("update_check.py", ours["SessionStart"][1]["command"])
         for name in ("guard.py", "update_check.py", "version"):
             self.assertTrue(os.path.isfile(os.path.join(self.config, "claude-code-setup", name)))
-        # The installed command refuses a secret file, and refuses each call if guard.py is missing.
-        run = lambda: decision(["/bin/sh", "-c", command], event("read_file", {"Path": REPO + "/a.py"}), HOME=self.home)
-        self.assertIsNone(run())
-        os.unlink(os.path.join(self.config, "claude-code-setup", "guard.py"))
-        self.assertEqual(run(), "deny")
+        self.assertTrue(os.path.isfile(os.path.join(self.config, "claude-code-setup", "guard.sh")))
+        start = [h["command"] for h in ours["SessionStart"] if "start" in h["command"].split()][0]
+        # ADR-43: a working guard refuses. A guard that cannot run lets the call continue, and the session gets a warning with the repair command.
+        run = lambda: decision(["/bin/sh", "-c", command], event("read_file", {"Path": REPO + "/.env"}), HOME=self.home)
+        warning = lambda: subprocess.run(["/bin/sh", "-c", start], stdout=subprocess.PIPE, env=env(HOME=self.home), check=True).stdout.decode()
+        self.assertEqual((run(), warning()), ("deny", ""))
+        repair = "Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
+        for missing in ("guard.py", "guard.sh"):
+            os.unlink(os.path.join(self.config, "claude-code-setup", missing))
+            with self.subTest(missing=missing):
+                self.assertIsNone(run())
+                text = json.loads(warning())["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("the guard is off", text)
+                self.assertTrue(text.endswith(repair), text)
 
     def test_merge_keeps_other_hook_sets(self):
         mine = {"zeta": {"PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "./lint.sh"}]}]}, "alpha": {"enabled": False, "Stop": []}}
@@ -238,7 +274,7 @@ class Installer(unittest.TestCase):
         self.assertEqual((status, self.read()), (0, mine), out)
         status, out = installer(self.home, answers="y")
         self.assertEqual(status, 0, out)
-        self.assertIn("the hook set %s: the guard hook and the update check" % SET, out)
+        self.assertIn("the hook set %s: the guard hook, the start check and the update check" % SET, out)
         data = self.read()
         self.assertEqual(list(data), ["zeta", "alpha", SET])
         self.assertEqual({k: data[k] for k in mine}, mine)
@@ -265,7 +301,7 @@ class Installer(unittest.TestCase):
         self.assertIn("remove our old hook set", out)
         ours = self.read()[SET]
         self.assertIs(ours["enabled"], False)  # the choice of the user stays
-        self.assertIn("guard.py", ours["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertIn("guard.sh", ours["PreToolUse"][0]["hooks"][0]["command"])
 
     def test_no_gemini_folder(self):
         os.makedirs(os.path.join(self.home, ".grok"))
@@ -297,7 +333,13 @@ class Installer(unittest.TestCase):
         self.assertEqual(status, 0, out)
         ours = self.read(hooks)[SET]
         self.assertEqual(ours["PreToolUse"][0]["hooks"][0]["command"], 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy || exit 0')
-        self.assertEqual(ours["SessionStart"][0]["command"], 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy start || exit 0')
+        start = ours["SessionStart"][0]["command"]
+        self.assertTrue(start.startswith('sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy start || printf '), start)
+        # Without guard.sh, the entry gives the warning itself, with the repair command for a project.
+        os.rename(os.path.join(project, ".claude-code-setup", "guard.sh"), os.path.join(project, "guard.sh.away"))
+        r = subprocess.run(["/bin/sh", "-c", start], cwd=os.path.dirname(hooks), stdout=subprocess.PIPE, env=env(), check=True)
+        self.assertTrue(json.loads(r.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"].endswith("installer.sh | sh -s -- --project"))
+        os.rename(os.path.join(project, "guard.sh.away"), os.path.join(project, ".claude-code-setup", "guard.sh"))
         # The command operates from the folder of hooks.json, where agy starts it.
         r = subprocess.run(["/bin/sh", "-c", ours["PreToolUse"][0]["hooks"][0]["command"]], cwd=os.path.dirname(hooks), input=event("read_file", {"Path": project + "/.env"}),
                            stdout=subprocess.PIPE, env=env(), check=True)

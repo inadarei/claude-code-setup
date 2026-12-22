@@ -62,6 +62,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Pi | `VERSION` | `~/.pi/agent/claude-code-setup/version` |
 | Pi | `pi/inadarei-claude-code-setup.ts` | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` |
 | Antigravity | `AGENTS.md` | `~/.gemini/config/AGENTS.md` |
+| Antigravity | `hooks/guard.sh` | `~/.gemini/config/claude-code-setup/guard.sh` |
 | Antigravity | `hooks/guard.py` | `~/.gemini/config/claude-code-setup/guard.py` |
 | Antigravity | `hooks/update_check.py` | `~/.gemini/config/claude-code-setup/update_check.py` |
 | Antigravity | `VERSION` | `~/.gemini/config/claude-code-setup/version` |

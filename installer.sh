@@ -148,9 +148,13 @@ ENTRY = {
 LAUNCHER = {"claude": 'sh "${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh" claude%s || exit 0',
             "codex": 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" codex%s || exit 0',
             "agy": 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy%s || exit 0'}
-# Antigravity (ADR-44): one named hook set. Antigravity ignores a hook that fails, so in the home folder a failure refuses the call.
+# Antigravity (ADR-44): one named hook set. A hook that fails is ignored, so the call continues (ADR-43).
+# The start check: if guard.sh is missing, the entry itself gives the warning with the repair command.
 AGY_SET = "inadarei-claude-code-setup"
-AGY_GUARD = 'python3 "$HOME/.gemini/config/claude-code-setup/guard.py" agy || printf \'%s\\n\' \'{"decision": "deny", "reason": "The guard hook cannot run. Ask the owner"}\''
+AGY_HOME = '"$HOME/.gemini/config/claude-code-setup/guard.sh"'
+AGY_MISSING = (" || printf '%%s\\n' '{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": \"Tell the owner at the start of your first reply: "
+               "inadarei\\u0027s Claude Code Setup: the guard is off, because guard.sh is missing. Agents can change code and push without the usual limits. "
+               "Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh%s\"}}]}'")
 AGY_UPDATE = 'python3 "$HOME/.gemini/config/claude-code-setup/update_check.py" "$HOME/.gemini/config/claude-code-setup" agy'
 OLD_COPIES = {"claude": ".claude/hooks/guard.py", "codex": ".codex/hooks/guard.py"}  # versions 1.2 to 1.4
 START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
@@ -285,17 +289,18 @@ def agy_hooks(text, guard):
     """Add or replace only our hook set (ADR-44). guard: the installed guard.py, or None in a project."""
     data = agy_data(text)
     if guard:
-        command, start = AGY_GUARD, AGY_UPDATE if os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")) else None
+        command, start = "sh %s agy || exit 0" % AGY_HOME, ["sh %s agy start" % AGY_HOME + AGY_MISSING % ""]
+        if os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")):
+            start.append(AGY_UPDATE)
     else:
-        command, start = LAUNCHER["agy"] % "", LAUNCHER["agy"] % " start"
-    ours = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}
-    if start:
-        ours["SessionStart"] = [{"type": "command", "command": start, "timeout": 10}]
+        command, start = LAUNCHER["agy"] % "", [LAUNCHER["agy"].replace(" || exit 0", "") % " start" + AGY_MISSING % " -s -- --project"]
+    ours = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}],
+            "SessionStart": [{"type": "command", "command": c, "timeout": 10} for c in start]}
     if "enabled" in data.get(AGY_SET, {}):
         ours = dict({"enabled": data[AGY_SET]["enabled"]}, **ours)  # the choice of the user stays
     if data.get(AGY_SET) == ours:
         return text, []
-    name = "the hook set %s: the guard hook%s" % (AGY_SET, " and the start check" if not guard else " and the update check" if start else "")
+    name = "the hook set %s: the guard hook, the start check%s" % (AGY_SET, " and the update check" if start[1:] else "")
     lines = ["the new " + name[4:], "remove our old hook set"] if AGY_SET in data else [name]
     data[AGY_SET] = ours
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n", lines
@@ -1208,7 +1213,7 @@ install_pi_extension() {
     [ "$failed" != "$1" ] || save_version "$pi_dir"
 }
 
-# install_agy_hooks <earlier failures>: the hook set is after the guard (ADR-44). In the home folder, an entry without guard.py refuses all tools.
+# install_agy_hooks <earlier failures>: the hook set is after the guard (ADR-44). A guard that cannot run never blocks (ADR-43).
 install_agy_hooks() {
     if ! have_python; then
         complete=no
@@ -1218,8 +1223,12 @@ install_agy_hooks() {
     guard="$gemini_dir/config/claude-code-setup/guard.py"
     fetch_hook guard.py
     fetch_hook update_check.py
-    if ! install_hook "$guard"; then
-        add_failed "$gemini_dir/config/hooks.json (hooks not added: $guard is missing or damaged)"
+    fetch hooks/guard.sh "$tmp_dir/guard.sh"
+    if ! grep -q "^# Part of inadarei's Claude Code Setup. Starts guard.py" "$tmp_dir/guard.sh" 2>/dev/null || ! sh -n "$tmp_dir/guard.sh"; then
+        rm -f "$tmp_dir/guard.sh" # a damaged download
+    fi
+    if ! install_hook "$guard" || ! replace_file "$tmp_dir/guard.sh" "$gemini_dir/config/claude-code-setup/guard.sh"; then
+        add_failed "$gemini_dir/config/hooks.json (hooks not added: guard.py or guard.sh is missing or damaged)"
         return 1
     fi
     install_hook "$gemini_dir/config/claude-code-setup/update_check.py"
@@ -1699,7 +1708,7 @@ home_steps() {
 
     pi_files "$pi_dir/extensions" "$pi_dir/claude-code-setup" " and update check"
     instructions_step "Pi" "$pi_dir/AGENTS.md"
-    # The hook set first: in the home folder, an entry without guard.py refuses all tools (ADR-44).
+    # The hook set first, so no entry names a deleted script (ADR-44).
     new_step
     take_folder "$gemini_dir/config/claude-code-setup"
     edit agy "$gemini_dir/config/hooks.json"

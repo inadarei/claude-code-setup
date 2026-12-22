@@ -585,9 +585,15 @@ def decide_agy(event):
             return "deny", "A worker cannot start an agent"
         agents = data.get("Subagents") or [data]  # the documentation has a list; agy 1.6.1 sent one sub-agent directly
         return "ask", " | ".join("Start sub-agent: %s | %s | model %s" % (a.get("Role") or a.get("name") or "", a.get("TypeName") or tool, a.get("Model") or "same as the lead") for a in agents)
-    paths = [data[k] for k in ("Path", "TargetFile", "AbsolutePath") if isinstance(data.get(k), str)] + list(data.get("ImagePaths") or [])
+    paths = [data[k] for k in ("Path", "TargetFile", "AbsolutePath", "SearchPath", "SearchDirectory", "DirectoryPath") if isinstance(data.get(k), str)] + list(data.get("ImagePaths") or [])
     if any(is_secret(p, cwd) for p in paths):
         return SECRET_REFUSED
+    if tool == "grep_search" and os.path.isdir(os.path.join(cwd, os.path.expanduser(paths[0]))):  # it also reads .env files (ADR-38)
+        globs = data.get("Includes") or []
+        globs = [globs] if isinstance(globs, str) else list(globs)
+        if any(aims_at_secret(g, [os.path.join(cwd, os.path.expanduser(paths[0]))]) for g in globs):
+            return "deny", "This glob can match a secret file. Use a smaller glob, or no glob"
+        return "allow", "The guard excludes the .env files from this search", {"Includes": globs + ["!**/" + n for n in SECRET_NAMES]}
     if tool in {"write_file", "edit_file", "write_to_file", "replace_file_content"}:
         return decide(dict(claude, tool_name="Edit", tool_input={"file_path": paths[0]}))
 
@@ -638,7 +644,9 @@ if __name__ == "__main__":
     if PI and not answer:
         answer = "allow", ""
     if AGY:
-        if answer and answer[0] != "allow":  # no output: the call continues, with the usual permissions of Antigravity
+        if answer and answer[2:]:  # the call continues with changed arguments (overwrite: a shallow merge into args)
+            print(json.dumps({"decision": "allow", "reason": answer[1], "overwrite": answer[2]}))
+        elif answer and answer[0] != "allow":  # no output: the call continues, with the usual permissions of Antigravity
             print(json.dumps({"decision": "force_ask" if answer[0] == "ask" else "deny", "reason": answer[1]}))
     elif answer:
         output = {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}
