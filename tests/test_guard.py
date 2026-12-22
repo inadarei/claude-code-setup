@@ -348,6 +348,13 @@ class Machines(unittest.TestCase):
             self.assertIn("idspark (no setup)", answer["additionalContext"])
             self.assertEqual(answer.get("permissionDecision"), None if args == ["codex"] else "ask")  # in Codex, the command rule asks
 
+    def test_a_bad_entry_does_not_hide_a_different_machine(self):
+        for name, bad in (("vps", 5), ("vps", None), ("vps", ["no setup"]), ("vps", "$(x)"), ("bad name;", "no setup"), ("x" * 65, "no setup")):
+            with self.subTest(name=name, bad=bad):
+                self.save({"machines": {name: bad, "idspark": "no setup"}})
+                note = self.ask(REMOTE.replace("idspark", "'%s'" % name) + "; " + REMOTE)["additionalContext"]
+                self.assertIn("missing or old on idspark (no setup). Install", note)
+
     def test_no_note(self):
         self.save({"machines": {"idspark": "no setup"}})
         for command in ("ls", "hc run --on idspark ls", "hc run --on other env AGENT_ROLE=worker claude --model m x", "env AGENT_ROLE=worker claude --model m x", "hc run --on idspark claude x"):

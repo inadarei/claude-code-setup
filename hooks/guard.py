@@ -423,7 +423,8 @@ def machine_note(event):
     names = {option(extra, "--on") for name, args, extra in split(command if isinstance(command, str) else join(command)) if starts_agent(name, args)}
     today = time.strftime("%Y-%m-%d")
     told = saved["told"] if isinstance(saved.get("told"), dict) else {}
-    due = sorted(n for n in names & set(saved["machines"]) if re.fullmatch(r"no setup|version [0-9.]+", saved["machines"][n]) and told.get(n) != today)
+    good = {n for n, p in saved["machines"].items() if re.fullmatch(r"[\w.-]{1,64}", n) and re.fullmatch(r"no setup|version [0-9.]+", str(p))}  # as load_machines() in update_check.py
+    due = sorted(n for n in names & good if told.get(n) != today)
     if not due:
         return None
     temporary = "%s.%d" % (MACHINES, os.getpid())
