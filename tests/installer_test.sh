@@ -1117,7 +1117,7 @@ check 'exit 1' status_is 1
 check 'says why' out_has 'hooks/workers.py is not valid Python'
 check 'no script' missing "$H/.claude/hooks/workers.py"
 check 'no entry' workers_entries_are '[]'
-check 'the update check is installed' update_entries_are '[U]'
+check 'the update check is installed' update_entries_are '[S, U]'
 
 begin 'update check: the answer no, or a failed Codex part, does not stop the new version'
 mkdir "$H/.claude" "$H/.codex"
@@ -2372,7 +2372,7 @@ p = sys.argv[2]; d = json.load(open(p)); d["hooks"]["UserPromptSubmit"].insert(0
 printf '{}' | env AGENT_ROLE= HC_TERMINAL_ID=t0 HOME="$H" PATH="$H/fakehc:$REAL_PATH" "$PYTHON" "$H/.claude/hooks/workers.py" hook >/dev/null
 : >"$H/.claude/claude-code-setup/workers-t0.lock"
 # shellcheck disable=SC2012 # the test controls the file names
-check 'the files are there' [ "$(ls "$H/.claude/claude-code-setup" | tr '\n' ' ')" = 'version workers-t0.json workers-t0.lock workers-told-t0.json workers.log ' ]
+check 'the files are there' [ "$(ls "$H/.claude/claude-code-setup" | tr '\n' ' ')" = 'guard.sh version workers-t0.json workers-t0.lock workers-told-t0.json workers.log ' ]
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 check 'the summary' out_has '  Delete: ~/.claude/hooks/workers.py'
