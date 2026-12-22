@@ -48,6 +48,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
 | Claude Code | `hooks/guard.sh` | `~/.claude/claude-code-setup/guard.sh` |
 | Claude Code | `hooks/update_check.py` | `~/.claude/hooks/update_check.py` |
+| Claude Code | `hooks/workers.py` | `~/.claude/hooks/workers.py` |
 | Claude Code | `VERSION` | `~/.claude/claude-code-setup/version` |
 | Claude Code | The hook entries, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. The installer also removes two old `ask` rules (see "The guard hook"). All other settings stay. |
 | Codex | `AGENTS.md` | `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`) |
@@ -74,7 +75,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 
 If a file exists, the installer does this:
 
-- **`guard.py`, `guard.sh`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
+- **`guard.py`, `guard.sh`, `update_check.py`, `workers.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
 - **`settings.json`, `config.toml`, and `hooks.json`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **`CLAUDE.md` and `AGENTS.md`:** Your own text always stays. Our instructions are in one block between two marker comments, and the installer changes only our lines. If you have no block, it adds one at the end of the file. If the file has our text from version 1.3 or earlier, it removes only those lines and shows which lines of yours stay. Write your text outside the block. If you write in the block, an update keeps your lines and moves them out, directly before the block.
 - **`worker.config.toml`:** It asks before it overwrites the file. It does not ask if the file is already identical.
@@ -166,6 +167,12 @@ To remove only the check from Pi, delete `~/.pi/agent/claude-code-setup/update_c
 
 If you run the installer again, it installs the check again.
 
+## Worker cleanup in Herdr
+
+In Claude Code with Herdr, the setup removes the terminals of finished workers. A session removes only its own workers: the workers of other leads and of other machines stay. It also removes a finished worker of a different runtime, if a lead in Claude Code started it. A worker is finished if its status is `done` for 10 minutes, the default branch contains the merge commit of its pull request, and its worktree has no work that is not merged. A worker without the label `branch` stays. The lead gets a short note with the removed workers and a `git worktree remove` command for each worktree. The setup never removes a worktree. The log is `~/.claude/claude-code-setup/workers.log`.
+
+To turn the cleanup off, set the environment variable `CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP=1`, for example in `env` in `~/.claude/settings.json`.
+
 ## Codex
 
 Codex uses its sandbox and command rules. The installer lists the changes to `config.toml` and asks first. If you answer "no", it installs only `AGENTS.md` for Codex.
@@ -233,11 +240,11 @@ Some things do not come back:
 
 **Without `python3`,** the command cannot change the settings files. Do this manually, in this sequence, because in version 1.5 and earlier, an entry without its script blocks the tools:
 
-1. Claude Code: in `~/.claude/settings.json`, delete the entries with `guard.sh`, `guard.py`, and `update_check.py`, and the rules in `permissions.deny` that you do not want.
+1. Claude Code: in `~/.claude/settings.json`, delete the entries with `guard.sh`, `guard.py`, `update_check.py`, and `workers.py`, and the rules in `permissions.deny` that you do not want.
 2. Codex: in `~/.codex/config.toml`, delete the entries with `guard.sh`, `guard.py`, and `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables.
 3. Pi: delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` (in an early installation, `claude-code-setup.ts`).
    Antigravity: in `~/.gemini/config/hooks.json`, delete the key `inadarei-claude-code-setup`.
-4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, `~/.pi/agent`, and `~/.gemini/config`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
+4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, `~/.claude/hooks/workers.py`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, `~/.pi/agent`, and `~/.gemini/config`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.
 5. Delete the instructions in `~/.claude/CLAUDE.md`, and in `AGENTS.md` in `~/.codex`, `~/.pi/agent`, `~/.gemini/config`, and `~/.grok`: the block between the two marker comments, with the markers. Keep the lines that you wrote in the block. Version 1.3 and earlier have no markers: compare the file with [our old text](https://github.com/inadarei/claude-code-setup/blob/v1.3/AGENTS.md), and keep your own lines.
 
 In a project, do the same with `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`, and `.pi/extensions/`, and then delete our scripts: the folder `.claude-code-setup` (in version 1.4 and earlier, `guard.py` in `.claude/hooks/`, `.codex/hooks/`, and `.pi/claude-code-setup/`). In `AGENTS.md`, delete the block.

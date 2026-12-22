@@ -190,6 +190,43 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 
 The file `VERSION` contains the version of the setup, for example `1.0`. We raise it only for a change that users must know about, not for each merge.
 
+## Worker cleanup (Herdr)
+
+In Herdr, a hook of the lead removes the terminals of finished workers. Nobody approves a removal. A session removes only its own workers. The workers of all runtimes are removed, but only a lead in Claude Code starts the cleanup: the refresh reads only the data of `hc`, not the runtime. To stop it, set `CLAUDE_CODE_SETUP_NO_WORKER_CLEANUP=1`. See ADR-45.
+
+### Labels
+
+| ID | Requirement |
+|---|---|
+| WC1 | Directly after a worker makes its worktree, it labels its terminal: `hc label $HC_TERMINAL_ID branch=<branch>`. A worker with more than one branch separates them with commas. A research worker has no branch: at the start, it sets `branch=none reviewed=0`. |
+| WC2 | After the lead reads the final report of a `branch=none` worker, it sets `hc label <terminal> reviewed=1`. Before it sends a new task to that worker, it sets `reviewed=0`. If the lead forgets, the worker stays. |
+| WC3 | A worker with no `branch` label stays. A label with an empty part (for example `,`, `a,,b`, or `a,`) or a branch name that Git does not accept also keeps the worker. The owner removes old workers manually. |
+
+### When a worker is finished
+
+| ID | Requirement |
+|---|---|
+| WC4 | A worker is finished only if all of these are true: its parent is exactly the `HC_TERMINAL_ID` of the lead whose hook started the refresh; its address has no `machine/` prefix; its status is `done` for 10 minutes or more. Also, one of these is true: **(a)** each branch is merged (WC5), each worktree of the branch (if one exists) has no uncommitted change and no file that Git does not track, also if the Git settings hide them, and each worktree, the local branch, and `origin/<branch>` have no commit that is not on the default branch, because a branch name can be used again; or **(b)** its labels are `branch=none` and `reviewed=1`. All other workers stay: the workers of a different lead, and each worker whose address or parent has a `machine/` prefix. The program runs `git` only on the computer of the lead. |
+| WC5 | The only evidence of a merge: after `git fetch`, the history of `origin/<default>` contains `Merge pull request #<n> from <owner>/<branch>`. The branch must be exact (`own-block` is not `own-block-2`), and the owner comes from the URL of `origin`. A branch tip that the default branch contains is not sufficient. A squash merge, a rebase merge, or no network means "not merged". The default branch comes from `git symbolic-ref refs/remotes/origin/HEAD`, or is `main` if that fails. The fetch must include each branch of the worker, also if the fetch settings of the clone do not: if `git ls-remote origin refs/heads/<branch>` shows the branch, the program fetches `+refs/heads/<branch>:refs/remotes/origin/<branch>`. A branch that is not on the remote is correct. |
+| WC6 | The program examines each worker in its own repository: the `cwd` from `hc get <t> --json`. That is the main repository, not the worktree, so the program finds the worktree from the branch with `git worktree list --porcelain`. If the `cwd` is not in a Git repository, the worker stays. |
+| WC7 | Stranded: the merge commit is on a different remote branch, but not on the default branch. The worker stays, and the note warns: "merged into `<branch>`, not on `<default>`". |
+
+### Removal
+
+| ID | Requirement |
+|---|---|
+| WC8 | Directly before it removes a worker, the program examines it again (WC4). After these Git checks, it reads the terminal one more time. If the status, `status_ms`, the parent, the `cwd`, or the labels changed, the worker stays. Then it runs `hc kill` and `hc rm`. It never removes a worktree: the note gives `git worktree remove <path>` for each one. It never uses `gh`. If `hc` or `git` fails, it removes nothing. |
+
+### Hook, refresh, note, and errors
+
+| ID | Requirement |
+|---|---|
+| WC9 | The hook is a `UserPromptSubmit` hook of the lead. It reads only the saved result and adds less than 50 ms. It never runs `git` or `hc` and never waits for the network. It does nothing for a worker (`AGENT_ROLE=worker`), without `hc` in `PATH` or `HC_TERMINAL_ID`, or with the off switch. If the result is older than 15 minutes and no refresh runs, it starts one refresh in the background, with no input, no output, and no terminal. |
+| WC10 | The refresh runs `git fetch`, `hc ls`, and the checks, removes the finished workers, and saves the result in one atomic step. It can never ask or wait for input: `GIT_TERMINAL_PROMPT=0`, SSH in batch mode with a connection time limit, a time limit for each command, and 30 seconds for the full refresh. A lock older than 2 minutes has no effect. |
+| WC11 | The next prompt of the lead gets a short note (`additionalContext`): the removed workers, each with its `git worktree remove` command, and the stranded branches. Each event comes one time. The note is not a question, and the lead does not ask the owner. The reasons why workers stay go only into the log. Each lead has its own saved result, lock, list of given events, and note, so two leads never mix their notes. |
+| WC12 | Errors never disturb the owner. The hook and the refresh have no error output, always exit with 0, and never put an error in the note. A failed refresh keeps the last good result and waits 15 minutes, then 1 hour, then 4 hours at most. A refresh that succeeds clears the wait. A saved result that is damaged, unreadable, or of a different version is the same as no result. A failure to write the result has no effect. |
+| WC13 | The log is `~/.claude/claude-code-setup/workers.log`, at most 100 KB. The program deletes the oldest part first. There is one line for each removal, for example `removed <name> (<terminal>), branch <branch> merged into <default>`. The log contains only names, terminals, branches, and reasons: no tokens, no values of environment variables, and no file contents. The saved result (`workers-<id>.json`), the list of given events (`workers-told-<id>.json`), and the lock (`workers-<id>.lock`) are in the same folder. `<id>` is the `HC_TERMINAL_ID` of the lead. If it contains a character that is not a letter, a digit, `.`, `_`, or `-`, the hook does nothing. |
+
 ## Installer
 
 ### Destinations
@@ -202,6 +239,7 @@ The installer writes only for a tool whose configuration folder exists.
 | Claude Code | `~/.claude/hooks/guard.py` | Replaces |
 | Claude Code | `~/.claude/hooks/update_check.py` | Replaces |
 | Claude Code | `~/.claude/claude-code-setup/guard.sh` | Replaces |
+| Claude Code | `~/.claude/hooks/workers.py` | Replaces |
 | Claude Code | `~/.claude/claude-code-setup/version` | Replaces |
 | Claude Code | `~/.claude/settings.json` | Asks, then adds only our entries |
 | Codex | `~/.codex/AGENTS.md` | Asks, then changes only our block |
@@ -233,7 +271,7 @@ The installer writes only for a tool whose configuration folder exists.
 
 The hook set for `~/.gemini/config/hooks.json` contains the guard hook (`PreToolUse`), the start check, and the update check (`SessionStart`). If the file is not valid JSON, the installer changes nothing in it and reports it.
 
-The entries for `~/.claude/settings.json` are: the guard hook, the start check, the update check (a `SessionStart` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+The entries for `~/.claude/settings.json` are: the guard hook, the start check, the update check (a `SessionStart` hook), the worker cleanup in Herdr (a `UserPromptSubmit` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
 The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, because the guard hook now does this function (ADR-33). It does this only if the new `guard.py` is installed and the hook has its entry.
 
@@ -311,7 +349,7 @@ The installer asks only if the file exists.
 | P8 | A backup is in the Git folder, in `claude-code-setup-backups/`. Git cannot commit it. |
 | P9 | If Git ignores one of the new files, the installer shows a warning, because the team does not get this file. |
 | P10 | At the end, the installer lists the files, the steps that each teammate does one time, and the next step: examine the changes and commit them. A second run prints "Everything is up to date." The same command updates the project. |
-| P11 | The installer does not add the agent teams variable or the update check, and it never changes `.claude/settings.local.json`. |
+| P11 | The installer does not add the agent teams variable, the update check, or the worker cleanup, and it never changes `.claude/settings.local.json`. |
 | P12 | If a user also has the installation in the home folder, there is only one question for each call, and the stricter answer wins. |
 | P13 | A guard that cannot run never blocks a tool call in a project. This applies to: no `python3`, the `python3` placeholder of a Mac without the developer tools, a missing or damaged `guard.py` or `guard.sh`, a merge conflict, a crash, and a timeout. The teammate gets one warning when a session starts. A guard that operates refuses as before. |
 | P14 | An update of a project from version 1.2, 1.3, or 1.4 replaces our old entries and then deletes our three old copies of `guard.py`. It deletes a copy only if it is ours and no entry names it. The question says that the new entries do not block. |
@@ -357,7 +395,7 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 
 | Place | Step | What it removes |
 |---|---|---|
-| Home | Claude Code: guard and update check | Our hook entries in `settings.json`. Then `hooks/guard.py`, `hooks/update_check.py`, and the files in `claude-code-setup/`. |
+| Home | Claude Code: guard, update check, and worker cleanup | Our hook entries in `settings.json`. Then `hooks/guard.py`, `hooks/update_check.py`, `hooks/workers.py`, and the files in `claude-code-setup/`. |
 | Home | Claude Code: "never read" rules | Exactly our `Read(...)` rules in `permissions.deny` |
 | Home | Claude Code: "ask first" rules | The rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask`, only if the installed `guard.py` is from version 1.0. That version added them. |
 | Home | Claude Code: agent teams | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, only if its value is "1" |
@@ -463,4 +501,6 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-21 | The setup never stops the work of the owner. A part that is missing or cannot run gives a warning, and the tool call continues (ADR-43). |
 | 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |
+| 2026-12-21 | In Herdr, the setup removes the terminals of finished workers with no question. Only a merge commit on the default branch is evidence of a merge. The program never removes a worktree. Only a lead in Claude Code starts the cleanup. |
+| 2026-12-21 | A session removes only its own workers: the parent must be exactly the `HC_TERMINAL_ID` of the lead. The workers of other leads and of other machines stay. |
 | 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |

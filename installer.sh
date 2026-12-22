@@ -155,6 +155,7 @@ UPDATE = {
     "matcher": "startup|resume",
     "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/update_check.py"', "timeout": 10}],
 }
+WORKERS = {"hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/workers.py" hook', "timeout": 5}]}  # ADR-45
 TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 # Files that an agent must not read (ADR-30). Not .env.*, because .env.example must stay readable.
 SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
@@ -246,9 +247,9 @@ def guard_hooks(data, tool, project, *scripts):
     return data, lines
 
 
-def claude(text, update, asks, guard=None):
+def claude(text, update, asks, guard=None, workers=False):
     """Return the new text, the names of the missing entries, and the removed rules.
-    update: the script of the update check is installed. asks: the new guard.py is installed. guard: its path in the home folder, or None for a project."""
+    update, workers: the script of the update check, or of the worker cleanup, is installed. asks: the new guard.py is installed. guard: its path in the home folder, or None for a project."""
     project = guard is None
     scripts = [OLD_COPIES["claude"], ".claude-code-setup/guard.sh"] if project else [guard, launcher_of(guard)]
     data, missing = guard_hooks(json.loads(text) if text is not None else {}, "claude", project, *scripts)
@@ -256,6 +257,12 @@ def claude(text, update, asks, guard=None):
     if update and not any(".claude/hooks/update_check.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
         data["hooks"]["SessionStart"] = entries + [UPDATE]
         missing.append("the update check")
+    entries = data["hooks"].get("UserPromptSubmit", [])
+    if not isinstance(entries, list):
+        raise ValueError("UserPromptSubmit is not a list")
+    if workers and not any(".claude/hooks/workers.py" in h.get("command", "") for e in entries for h in e.get("hooks", [])):
+        data["hooks"]["UserPromptSubmit"] = entries + [WORKERS]
+        missing.append("the worker cleanup in Herdr")
     permissions = data.get("permissions", {})
     ask = permissions.get("ask", [])
     if not isinstance(ask, list):
@@ -666,7 +673,7 @@ def starts(command, script):
     return False
 
 
-LABELS = {"guard.py": "the guard hook", "guard.sh": "the guard hook", "update_check.py": "the update check"}
+LABELS = {"guard.py": "the guard hook", "guard.sh": "the guard hook", "update_check.py": "the update check", "workers.py": "the worker cleanup in Herdr"}
 
 
 def label(script, event):
@@ -900,7 +907,8 @@ def merge(action, kind, name, guard):
         old = None
     removed = []
     if kind == "claude":
-        new, lines, removed = claude(old, os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")), is_new(guard), guard)
+        installed = lambda script: os.path.isfile(os.path.join(os.path.dirname(guard), script))
+        new, lines, removed = claude(old, installed("update_check.py"), is_new(guard), guard, installed("workers.py"))
     elif kind == "codex":
         new = codex(old, guard)
         lines = codex_changes(old or "", new)
@@ -1140,6 +1148,8 @@ install_claude_settings() {
     fi
     fetch_hook update_check.py
     install_hook "$claude_dir/hooks/update_check.py"
+    fetch_hook workers.py
+    install_hook "$claude_dir/hooks/workers.py"
     if merge_settings claude "$claude_dir/settings.json" "$guard"; then
         hook_added=yes
     fi
@@ -1480,10 +1490,21 @@ is_ours() {
         guard.py) sign='It is a guard against drift, not a security boundary.' ;;
         guard.sh) sign="# Part of inadarei's Claude Code Setup. Starts guard.py" ;;
         update_check.py) sign='if a newer version of claude-code-setup exists' ;;
+        workers.py) sign='Worker cleanup in Herdr for claude-code-setup' ;;
         claude-code-setup.rules) sign='# Command rules of claude-code-setup.' ;;
         worker.config.toml) sign='# Codex settings for a worker of claude-code-setup.' ;;
         *.ts) sign='// Part of claude-code-setup.' ;;
         update-check.json*) sign='"latest"' ;;
+        workers-told-*.json) sign='"told"' ;;
+        workers-*.json) sign='"events"' ;;
+        workers-*.lock)
+            [ ! -s "$1" ]
+            return
+            ;;
+        workers.log)
+            head -n 1 "$1" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} (kept|removed|refresh failed)'
+            return
+            ;;
         machines.json*) sign='"machines"' ;;
         version)
             grep -Eqx '[0-9]+\.[0-9]+' "$1"
@@ -1720,13 +1741,15 @@ home_steps() {
     new_step
     take_script "$claude_dir/hooks/guard.py"
     take_script "$claude_dir/hooks/update_check.py"
+    take_script "$claude_dir/hooks/workers.py"
     scripts="$scripts$claude_dir/claude-code-setup/guard.sh
 " # take_folder deletes it
     take_folder "$claude_dir/claude-code-setup"
     edit hooks "$claude_dir/settings.json"
     not_changed "$claude_dir/settings.local.json" guard.py
     not_changed "$claude_dir/settings.local.json" update_check.py
-    do_step "Claude Code: guard and update check"
+    not_changed "$claude_dir/settings.local.json" workers.py
+    do_step "Claude Code: guard, update check, and worker cleanup"
     rules_step "$claude_dir/settings.json"
     new_step
     if [ "$version_1_0" = yes ]; then

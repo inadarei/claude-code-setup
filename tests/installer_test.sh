@@ -29,6 +29,7 @@ cp "$ROOT/pi/inadarei-claude-code-setup.ts" "$SRC/pi/"
 printf '# new guard\n' >"$SRC/hooks/guard.py"
 cp "$ROOT/hooks/guard.sh" "$SRC/hooks/"
 printf '# new check\n' >"$SRC/hooks/update_check.py"
+printf '# new workers\n' >"$SRC/hooks/workers.py"
 printf '1.1\n' >"$SRC/VERSION"
 printf 'new agents\n' >"$SRC/AGENTS.md"
 
@@ -163,6 +164,11 @@ export SECRETS
 UPDATE='{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/update_check.py\"", "timeout": 10}]}'
 # shellcheck disable=SC2090
 export UPDATE
+# The entry of the worker cleanup (ADR-45), as JSON.
+# shellcheck disable=SC2016,SC2089 # Claude Code expands the variable; the quotes are part of the JSON
+WORKERS='{"hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/workers.py\" hook", "timeout": 5}]}'
+# shellcheck disable=SC2090
+export WORKERS
 
 # The entries of guard.sh, as JSON: launcher_entry <path in quotes> <tool> <yes for a project> [start]
 launcher_entry() {
@@ -205,9 +211,11 @@ old, new = (json.load(open(f)) for f in sys.argv[1:])
 new["hooks"]["PreToolUse"].pop()
 if [new["hooks"]["SessionStart"].pop() for _ in range(2)] != [json.loads(os.environ[n]) for n in ("UPDATE", "START")]:
     sys.exit(1)
+if new["hooks"]["UserPromptSubmit"].pop() != json.loads(os.environ["WORKERS"]):
+    sys.exit(1)
 if new.pop("permissions") != {"deny": json.loads(os.environ["SECRETS"])} or new.pop("env") != {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}:
     sys.exit(1)
-for name in ("PreToolUse", "SessionStart"):
+for name in ("PreToolUse", "SessionStart", "UserPromptSubmit"):
     if name not in old.get("hooks", {}) and not new["hooks"][name]:
         del new["hooks"][name]
 if "hooks" not in old and not new["hooks"]:
@@ -461,6 +469,7 @@ check 'summary' out_has '
   - the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues
   - the start check: a warning when a session starts, if the guard cannot run
   - the update check
+  - the worker cleanup in Herdr
   - "never read" rules for secrets
   - the agent teams setting
 The file also gets two-space indents: only the layout changes, not the values.
@@ -564,7 +573,7 @@ ours_old() {
 only_ours() {
     for x in "$1"/* "$1"/.[!.]*; do
         case "${x##*/}" in
-            guard.py | update_check.py | claude-code-setup.rules | '*' | '.[!.]*') ;;
+            guard.py | update_check.py | workers.py | claude-code-setup.rules | '*' | '.[!.]*') ;;
             *) return 1 ;;
         esac
     done
@@ -686,7 +695,8 @@ settings_with() {
     "$PYTHON" - "$H/.claude/settings.json" "$1" <<'PY'
 import json, os, sys
 entry = dict(json.loads(os.environ["GUARD"]), matcher="Bash")
-d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ[n]) for n in ("START", "UPDATE")]}, "permissions": {"deny": json.loads(os.environ["SECRETS"])},
+d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ[n]) for n in ("START", "UPDATE")],
+     "UserPromptSubmit": [json.loads(os.environ["WORKERS"])]}, "permissions": {"deny": json.loads(os.environ["SECRETS"])},
      "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}
 exec(sys.argv[2])
 open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
@@ -717,6 +727,7 @@ Should I add it [N/y] "
 one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues'
 one_missing 'del d["hooks"]["SessionStart"][0]' 'the start check: a warning when a session starts, if the guard cannot run'
 one_missing 'del d["hooks"]["SessionStart"][1]' 'the update check'
+one_missing 'del d["hooks"]["UserPromptSubmit"]' 'the worker cleanup in Herdr'
 one_missing 'del d["env"]' 'the agent teams setting'
 
 one_missing 'del d["permissions"]["deny"]' '"never read" rules for secrets'
@@ -782,6 +793,7 @@ check 'summary' out_has '
   - add the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues
   - add the start check: a warning when a session starts, if the guard cannot run
   - add the update check
+  - add the worker cleanup in Herdr
   - add the agent teams setting
   - remove the "ask first" rules for sudo and brew: the guard hook now asks, but only if a command really runs them, not for text
 All other settings stay. We make a backup first.
@@ -1043,6 +1055,69 @@ check 'says why' out_has 'hooks/update_check.py is not valid Python'
 check 'no script' missing "$H/.claude/hooks/update_check.py"
 check 'no entry' update_entries_are '[S]'
 check 'the guard hook is installed' hook_ok "$H/.claude/settings.json"
+
+# workers_entries_are <Python list>: the UserPromptSubmit entries. W is our entry.
+workers_entries_are() {
+    "$PYTHON" -c 'import json, os, sys
+W = json.loads(os.environ["WORKERS"])
+sys.exit(json.load(open(sys.argv[1]))["hooks"].get("UserPromptSubmit", []) != eval(sys.argv[2]))' "$H/.claude/settings.json" "$1"
+}
+
+begin 'worker cleanup: fresh install'
+mkdir "$H/.claude"
+run_notty
+check 'exit 0' status_is 0
+check 'script' content_is "$H/.claude/hooks/workers.py" '# new workers'
+check 'executable' [ -x "$H/.claude/hooks/workers.py" ]
+check 'entry' workers_entries_are '[W]'
+check 'reported' out_has '/.claude/hooks/workers.py
+'
+run_notty
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'worker cleanup: an update adds the script and the entry, and keeps a hook of the user'
+settings_with 'd["hooks"]["UserPromptSubmit"] = [{"hooks": [{"type": "command", "command": "mine"}]}]'
+mkdir -p "$H/.claude/hooks"
+printf '# new guard\n' >"$H/.claude/hooks/guard.py"
+run_tty y
+check 'exit 0' status_is 0
+check 'question' out_has '
+~/.claude/settings.json needs one addition:
+  - the worker cleanup in Herdr
+'
+check 'script' content_is "$H/.claude/hooks/workers.py" '# new workers'
+check 'entries' workers_entries_are '[{"hooks": [{"type": "command", "command": "mine"}]}, W]'
+check 'one backup' backup_count "$H/.claude/settings.json" 1
+run_tty y
+check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'worker cleanup: an update replaces the script with no question'
+settings_with ''
+mkdir -p "$H/.claude/hooks"
+printf '# old\n' >"$H/.claude/hooks/workers.py"
+run_tty 'n,n,n'
+check 'no question' out_lacks '[N/y]'
+check 'script' content_is "$H/.claude/hooks/workers.py" '# new workers'
+check 'no backup' only_ours "$H/.claude/hooks"
+
+begin 'worker cleanup: UserPromptSubmit is not a list'
+settings_with 'd["hooks"]["UserPromptSubmit"] = "x"'
+run_tty y
+check 'exit 1' status_is 1
+check 'not changed' cmp -s "$H/old.json" "$H/.claude/settings.json"
+check 'says why' out_has 'UserPromptSubmit is not a list'
+
+begin 'worker cleanup: no entry without the script'
+mkdir "$H/.claude"
+cp -R "$SRC" "$H/bad"
+printf 'def broken(\n' >"$H/bad/hooks/workers.py"
+URL="file://$H/bad"
+run_notty
+check 'exit 1' status_is 1
+check 'says why' out_has 'hooks/workers.py is not valid Python'
+check 'no script' missing "$H/.claude/hooks/workers.py"
+check 'no entry' workers_entries_are '[]'
+check 'the update check is installed' update_entries_are '[S, U]'
 
 begin 'update check: the answer no, or a failed Codex part, does not stop the new version'
 mkdir "$H/.claude" "$H/.codex"
@@ -2268,7 +2343,7 @@ for answers in n N EOF 'y' ',,,,,,,,,,' 'y,n,n,n,n,n,n,n,n,n,n'; do
     check "'$answers': no backup" [ "$(all_backups "$H")" -eq "$old_backups" ]
 done
 check 'says what is kept' out_has 'Kept, because you did not answer "y":
-  Claude Code: guard and update check'
+  Claude Code: guard, update check, and worker cleanup'
 uninstall_run n
 check 'n: says it' out_has '[Y/n] n
 Nothing is changed.'
@@ -2281,6 +2356,47 @@ check 'exit 1' status_is 1
 check 'the summary' out_has '  Delete: ~/.claude/hooks/guard.py'
 check 'says why' out_has 'Nothing is changed. Run this command in a terminal'
 check 'no change' unchanged "$H" "$WORK/after$case_no"
+
+begin 'uninstall: the worker cleanup and its files'
+installed_home
+check 'installation: the entry' grep -q 'hooks/workers.py' "$H/.claude/settings.json"
+# The files of a real refresh and a real hook, with a fake hc. Then a hook entry of the user.
+mkdir "$H/fakehc"
+printf '#!/bin/sh\necho '\''{"terminals": [{"address": "t1", "parent": "t0", "status": "working"}]}'\''\n' >"$H/fakehc/hc"
+chmod +x "$H/fakehc/hc"
+HC_TERMINAL_ID=t0 HOME="$H" PATH="$H/fakehc:$REAL_PATH" "$PYTHON" "$H/.claude/hooks/workers.py" refresh
+"$PYTHON" -c 'import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["events"] = ["Removed worker a (t2): research worker, reviewed."]; json.dump(d, open(p, "w"))
+p = sys.argv[2]; d = json.load(open(p)); d["hooks"]["UserPromptSubmit"].insert(0, {"hooks": [{"type": "command", "command": "mine"}]}); json.dump(d, open(p, "w"))' \
+    "$H/.claude/claude-code-setup/workers-t0.json" "$H/.claude/settings.json"
+printf '{}' | env AGENT_ROLE= HC_TERMINAL_ID=t0 HOME="$H" PATH="$H/fakehc:$REAL_PATH" "$PYTHON" "$H/.claude/hooks/workers.py" hook >/dev/null
+: >"$H/.claude/claude-code-setup/workers-t0.lock"
+# shellcheck disable=SC2012 # the test controls the file names
+check 'the files are there' [ "$(ls "$H/.claude/claude-code-setup" | tr '\n' ' ')" = 'guard.sh version workers-t0.json workers-t0.lock workers-told-t0.json workers.log ' ]
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'the summary' out_has '  Delete: ~/.claude/hooks/workers.py'
+check 'the summary: the entry' out_has '    - the worker cleanup in Herdr (UserPromptSubmit)'
+check 'the script is removed' missing "$H/.claude/hooks/workers.py"
+check 'the folder is removed' missing "$H/.claude/claude-code-setup"
+check 'only the hook of the user stays' workers_entries_are '[{"hooks": [{"type": "command", "command": "mine"}]}]'
+check 'no entry without its script' healthy "$H"
+
+begin 'uninstall: a log of the user in our folder stays'
+installed_home
+printf 'my notes\n' >"$H/.claude/claude-code-setup/workers.log"
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+check 'the log stays' content_is "$H/.claude/claude-code-setup/workers.log" 'my notes'
+check 'reported' out_has '  ~/.claude/claude-code-setup/workers.log (not our file)'
+
+begin 'uninstall: settings.local.json starts workers.py'
+installed_home
+printf '{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/workers.py hook"}]}]}}\n' >"$H/.claude/settings.local.json"
+uninstall_run "$YES"
+# shellcheck disable=SC2088 # the text of the output
+check 'says why' out_has '~/.claude/settings.local.json names workers.py, and the uninstaller never changes this file. Delete that entry first'
+check 'the script stays' [ -f "$H/.claude/hooks/workers.py" ]
 
 # 11 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
 for no in 1 2 3 4 5 6 7 8 9 10 11; do
@@ -2302,7 +2418,7 @@ chmod 500 "$H/.claude" "$H/.codex"
 uninstall_run "$YES"
 chmod 700 "$H/.claude" "$H/.codex"
 check 'exit 1' status_is 1
-check 'reported: Claude Code' out_has 'Claude Code: guard and update check (cannot make a backup of ~/.claude/settings.json; nothing is changed in this step)'
+check 'reported: Claude Code' out_has 'Claude Code: guard, update check, and worker cleanup (cannot make a backup of ~/.claude/settings.json; nothing is changed in this step)'
 check 'reported: instructions' out_has 'Claude Code: instructions (cannot make a backup of ~/.claude/CLAUDE.md; nothing is changed in this step)'
 check 'reported: deleted instructions' out_has "$T/.codex/AGENTS.md (cannot make a backup; file not changed)"
 check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
@@ -2322,7 +2438,7 @@ chmod 500 "$H/dotfiles"
 uninstall_run "$YES"
 chmod 700 "$H/dotfiles"
 check 'exit 1' status_is 1
-check 'reported' out_has 'Claude Code: guard and update check (cannot write ~/.claude/settings.json; nothing is changed in this step)'
+check 'reported' out_has 'Claude Code: guard, update check, and worker cleanup (cannot write ~/.claude/settings.json; nothing is changed in this step)'
 check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
 check 'no entry without its script' healthy "$H"
 uninstall_run "$YES"
