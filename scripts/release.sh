@@ -105,9 +105,9 @@ main() {
     higher "$new" "$last" || die "$new is not higher than the last release ($last)."
     ! higher "$current" "$new" || die "$new is lower than the current VERSION ($current)."
 
-    # 3. The tests.
-    if ! make lint || ! make test; then
-        die "make lint or make test failed. Nothing is changed."
+    # 3. The lint. The owner runs the tests separately.
+    if ! make lint; then
+        die "make lint failed. Nothing is changed."
     fi
 
     # 4. The question.
@@ -131,7 +131,7 @@ main() {
         printf 'Please answer y or n.\n' >&3
     done
     if [ "$(git symbolic-ref -q HEAD) $(git rev-parse HEAD)" != "refs/heads/main $start" ] || ! is_clean; then
-        die "the repository changed during the tests or the question. Nothing is released."
+        die "the repository changed during the lint or the question. Nothing is released."
     fi
 
     # 5. The commit, the tag, and the push. The trap removes them after a failure.

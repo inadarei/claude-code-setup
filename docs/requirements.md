@@ -449,7 +449,7 @@ The owner makes a release with `make release`, but only for a change that users 
 | R1 | `make release` raises the second number, for example 1.0 to 1.1 or 1.9 to 1.10. `make release VERSION=2.0` selects the number. An environment variable `VERSION` has no effect. |
 | R2 | If the current `VERSION` has no tag, the default is to release it as it is. The first release is thus 1.0. |
 | R3 | The new version must be higher than the last release. |
-| R4 | A release starts only from a clean `main` that is equal to `origin/main`, with `gh` logged in. `make lint` and `make test` must pass. |
+| R4 | A release starts only from a clean `main` that is equal to `origin/main`, with `gh` logged in. `make lint` must pass. The command does not run `make test`, because the owner runs the tests separately. |
 | R5 | The command shows the versions and the changes, and asks. For the first release, it shows only the number of commits. The default answer is "no". Without a terminal, it stops. |
 | R6 | A release is a commit that changes only `VERSION`, an annotated tag such as `v1.1`, and a GitHub release with generated notes. The first release has no such commit, and a short fixed note. |
 | R7 | Before the push, each failure leaves the repository as it was. If the push fails, the command removes its own commit and tag, and no other work. It never forces a push. |

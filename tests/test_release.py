@@ -11,7 +11,7 @@ printf '%s\\n' "$*" >>"$GH_LOG"
 case "$1" in auth) exit "${GH_AUTH:-0}" ;; release) exit "${GH_RELEASE:-0}" ;; esac
 """
 # The stub of the tests. A VERSION in MAKEFLAGS would select the version also for the make commands in the tests.
-TESTS = 'case "$MAKEFLAGS" in *VERSION*) exit 1 ;; esac\necho STUB TESTS\n'
+TESTS = 'echo STUB TESTS\n'
 
 
 def state(repo):
@@ -30,7 +30,7 @@ class Release(unittest.TestCase):
         self.env = {"PATH": self.work + "/bin:" + os.environ["PATH"], "HOME": self.work, "TMPDIR": self.work, "GH_LOG": self.gh_log, "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CEILING_DIRECTORIES": self.work, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
         self.write("../bin/gh", GH, 0o755)
-        self.write("../bin/shellcheck", "#!/bin/sh\necho STUB LINT\n", 0o755)
+        self.write("../bin/shellcheck", '#!/bin/sh\ncase "$MAKEFLAGS" in *VERSION*) exit 1 ;; esac\necho STUB LINT\n', 0o755)
         self.write("../.gitconfig", "[user]\nname = t\nemail = t@example.com\n")
         self.git("init", "-q", "--bare", "-b", "main", self.origin, cwd=self.work)
         self.git("clone", "-q", self.origin, self.repo, cwd=self.work)
@@ -135,8 +135,7 @@ class Release(unittest.TestCase):
         self.released("1.0", None, commit=False)
         self.assertIn("Last release: none\nCurrent VERSION: 1.0\nNew release: 1.0\n\nThis is the first release. It contains 2 commits.\n", self.out)
         self.assertNotIn("Change before", self.out)  # no history
-        self.assertLess(self.out.index("STUB LINT"), self.out.index("STUB TESTS"))
-        self.assertLess(self.out.index("STUB TESTS"), self.out.index("Release 1.0? [N/y]"))
+        self.assertLess(self.out.index("STUB LINT"), self.out.index("Release 1.0? [N/y]"))
 
     def test_next_minor_number(self):
         self.version("1.0", "v1.0")
@@ -239,14 +238,16 @@ class Release(unittest.TestCase):
             os.symlink(shutil.which(name), os.path.join(tools, name))
         self.refused("gh command is not found", PATH=tools)
 
-    def test_failed_lint_or_tests(self):
-        self.write("tests/installer_test.sh", "exit 1\n")
+    def test_make_test_does_not_run(self):
+        self.write("tests/installer_test.sh", TESTS + "exit 1\n")
         self.version("1.0")
-        self.refused("make lint or make test failed")
-        self.assertNotIn("[N/y]", self.out)
-        self.write("../bin/shellcheck", "#!/bin/sh\nexit 1\n", 0o755)
-        self.refused("make lint or make test failed")
+        self.assertEqual(self.release(), 0, self.out)
         self.assertNotIn("STUB TESTS", self.out)
+
+    def test_failed_lint(self):
+        self.write("../bin/shellcheck", "#!/bin/sh\nexit 1\n", 0o755)
+        self.refused("make lint failed")
+        self.assertNotIn("[N/y]", self.out)
 
     def test_answer_no(self):
         for answer in ("", "n", "N", "\x04", "x\nyes\n \nn", "YES\n", "x\n\x04"):
