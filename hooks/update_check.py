@@ -5,6 +5,7 @@ Once a local calendar day, from 11:00, an interactive session also gets a note f
 One time a day, it also checks the setup on the connected Herdr machines, in a separate process (ADR-43).
 
 The Codex hook (ADR-35) and the Pi extension (ADR-34) give their own folder for the saved files as the argument.
+Antigravity (ADR-44) also gives the argument "agy": there is no line, only the note for the model, and a sub-agent gets nothing.
 
 It never updates, and it never fails a session: each error gives no output and exit 0.
 """
@@ -12,6 +13,7 @@ import json, os, re, shutil, subprocess, sys, threading, time
 
 REPO = "https://raw.githubusercontent.com/inadarei/claude-code-setup/main"
 FOLDER = sys.argv[1] if sys.argv[1:] else os.path.expanduser("~/.claude/claude-code-setup")
+AGY = sys.argv[2:] == ["agy"]
 CACHE = os.path.join(FOLDER, "update-check.json")  # {"next": time of the next request, "latest": version, "told": local date of the last note}
 MACHINES = os.path.join(FOLDER, "machines.json")  # {"next": time of the next check, "machines": {name: "no setup" or "version 1.0"}, "told": {name: local date of the last note}}
 HOUR = 3600
@@ -136,6 +138,8 @@ def interactive():
                 return not any(w in ("-p", "--print") or w.startswith(("--print=", "--output-format", "--input-format")) for w in words[i + 1:])
             if name == "codex":
                 return not {"exec", "e"} & set(words[i + 1:])
+            if name == "agy" and AGY:
+                return not any(w in ("-p", "--print", "--prompt") or w.startswith(("--print=", "--prompt=")) for w in words[i + 1:])
         pid = int(out[0])
     return False
 
@@ -143,6 +147,10 @@ def interactive():
 def main():
     if os.environ.get("AGENT_ROLE") == "worker" or os.environ.get("CLAUDE_CODE_SETUP_NO_UPDATE_CHECK") == "1":
         return
+    if AGY:
+        event = json.load(sys.stdin)
+        if event.get("rootConversationId", event.get("conversationId")) != event.get("conversationId"):
+            return  # a built-in sub-agent
     with open(os.path.join(FOLDER, "version"), encoding="ascii") as f:
         installed = f.read().strip()
     numbers(installed)
@@ -180,6 +188,9 @@ def main():
                 pass  # no note of this type
         if lines:
             answer["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "Tell the owner once, at the start of your first reply: " + " ".join(lines)}
+    if AGY:  # Antigravity has no line for the user, only steps for the model
+        note = answer.get("hookSpecificOutput", {}).get("additionalContext")
+        answer = {"injectSteps": [{"systemMessage": {"systemMessage": note}}]} if note else {}
     if answer:
         print(json.dumps(answer), flush=True)
     start_machine_check(max(installed, cache["latest"], key=numbers))

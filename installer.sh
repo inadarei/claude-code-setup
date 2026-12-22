@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs AGENTS.md, the hooks, and the Claude Code, Codex, and Pi settings for
+# Installs AGENTS.md, the hooks, and the Claude Code, Codex, Pi, and Antigravity settings for
 # the tools on this computer.
 # Usage: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
 # For one Git repository, not the home folder (ADR-36): ... | sh -s -- --project
@@ -126,10 +126,10 @@ install_file() {
 }
 
 # write_merge_script <file>: the Python program that changes the settings files.
-# Use: merge.py check|write claude|codex <settings file> <hook script>
-#      merge.py check|write claude-project|codex-hooks|agents|claude-md|gitignore <file> <new AGENTS.md>
+# Use: merge.py check|write claude|codex|agy <settings file> <hook script>
+#      merge.py check|write claude-project|codex-hooks|agy-project|agents|claude-md|gitignore <file> <new AGENTS.md>
 #      merge.py check|write home|old <instructions file> <new AGENTS.md>: for the home folder (ADR-40)
-#      merge.py remove check|write hooks|deny|ask|teams|codex|agents|home|old <file> [our script...]
+#      merge.py remove check|write hooks|deny|ask|teams|codex|agy|agents|home|old <file> [our script...]
 #      merge.py replace <new file> <destination>
 #      merge.py outside <folder> <file>...: print each file that leads out of the folder
 # "check" prints a summary and the question for a file that exists, and changes nothing.
@@ -142,7 +142,11 @@ import base64, collections, difflib, hashlib, itertools, json, os, re, shlex, st
 MATCHER = {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
 # One launcher starts the guard (ADR-41, ADR-43). A guard that cannot run does not block: no onFailure.
 # The folder: Claude Code reads the project settings only where the session starts. Codex can start in a subfolder.
-LAUNCHER = {"claude": '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"', "codex": '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"', "home": '"$HOME/.claude/claude-code-setup/guard.sh"'}
+LAUNCHER = {"claude": '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"', "codex": '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"', "home": '"$HOME/.claude/claude-code-setup/guard.sh"',
+            "agy": '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"', "agy-home": '"$HOME/.gemini/config/claude-code-setup/guard.sh"'}
+# Antigravity (ADR-44): our entries are one named hook set in hooks.json. The hook process runs in the folder of that file.
+AGY_SET = "inadarei-claude-code-setup"
+AGY_UPDATE = 'python3 "$HOME/.gemini/config/claude-code-setup/update_check.py" "$HOME/.gemini/config/claude-code-setup" agy'
 OLD_COPIES = {"claude": ".claude/hooks/guard.py", "codex": ".codex/hooks/guard.py"}  # in a project: versions 1.2 to 1.4
 START, END = "<!-- inadarei-claude-code-setup: start -->", "<!-- inadarei-claude-code-setup: end -->"
 NOTE = "<!-- Write your own text outside this block. Codes of our lines, for the next update: %s -->"
@@ -219,6 +223,8 @@ def commands(launcher, tool, project):
     At the start, guard.sh always prints something. If not, it is missing or damaged, and the entry gives the warning."""
     warning = ('{"systemMessage": "inadarei\\u0027s Claude Code Setup: the guard is off, because guard.sh is missing or damaged. Agents can change code and push without the usual limits. '
                'Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh%s"}' % (" -s -- --project" if project else ""))
+    if tool == "agy":  # Antigravity has no line for the user: the model tells the owner (ADR-44)
+        warning = '{"injectSteps": [{"systemMessage": {"systemMessage": "Tell the owner at the start of your first reply: %s}}]}' % warning[len('{"systemMessage": "'):-1]
     return "sh %s %s || exit 0" % (launcher, tool), "sh %s %s start | grep . || printf '%%s\\n' '%s'" % (launcher, tool, warning)
 
 
@@ -274,6 +280,30 @@ def claude(text, update, asks, guard=None):
 def codex_hooks(text):
     data, lines = guard_hooks(json.loads(text) if text is not None else {}, "codex", True, OLD_COPIES["codex"], ".claude-code-setup/guard.sh")
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n", lines) if lines else (text, [])
+
+
+def agy_data(text):
+    data = json.loads(text) if text is not None else {}
+    if not isinstance(data, dict) or not isinstance(data.get(AGY_SET, {}), dict):
+        raise ValueError("the file is not a JSON object of hook sets")
+    return data
+
+
+def agy_hooks(text, guard):
+    """Add or replace only our hook set (ADR-44). guard: the installed guard.py in the home folder, or None in a project."""
+    data = agy_data(text)
+    command, start = commands(LAUNCHER["agy-home" if guard else "agy"], "agy", not guard)
+    start = [start] + [AGY_UPDATE] * bool(guard and os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")))
+    ours = {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}],
+            "SessionStart": [{"type": "command", "command": c, "timeout": 10} for c in start]}
+    if "enabled" in data.get(AGY_SET, {}):
+        ours = dict({"enabled": data[AGY_SET]["enabled"]}, **ours)  # the choice of the user stays
+    if data.get(AGY_SET) == ours:
+        return text, []
+    name = "the hook set %s: the guard hook, the start check%s" % (AGY_SET, " and the update check" if start[1:] else "")
+    lines = ["the new " + name[4:], "remove our old hook set"] if AGY_SET in data else [name]
+    data[AGY_SET] = ours
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", lines
 
 
 def launcher_of(guard):
@@ -785,7 +815,13 @@ def remove(action, kind, name, *scripts):
     except FileNotFoundError:
         return 0
     notes = []
-    if kind == "codex":
+    if kind == "agy":
+        data = agy_data(old)
+        lines = ["our hook set %s" % AGY_SET] if data.pop(AGY_SET, None) is not None else []
+        new = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if lines and not data:
+            notes.append("No other hook set stays, so the file is deleted")
+    elif kind == "codex":
         new, lines, notes = remove_codex(old, *scripts)
     elif kind in ("agents", "home", "old"):
         new = own_text(old)[0] if kind == "old" else remove_block(old)
@@ -808,11 +844,14 @@ def remove(action, kind, name, *scripts):
     if action == "check":
         print("".join("    - %s\n" % x for x in lines) + "".join("  %s.\n" % x for x in notes), end="")
         return 10
+    if kind == "agy" and new == "{}\n" and not os.path.islink(name):
+        os.unlink(path)  # the shell made the backup
+        return 0
     save(path, new.encode("utf-8"), mode_of(path))
     return 0
 
 
-JSON_KINDS = {"claude", "claude-project", "codex-hooks"}
+JSON_KINDS = {"claude", "claude-project", "codex-hooks", "agy", "agy-project"}
 
 
 def summary(kind, path, old, lines, removed):
@@ -867,6 +906,8 @@ def merge(action, kind, name, guard):
         lines = codex_changes(old or "", new)
     elif kind == "claude-project":
         new, lines, _ = claude(old, False, False)
+    elif kind in ("agy", "agy-project"):
+        new, lines = agy_hooks(old, guard if kind == "agy" else None)
     elif kind in ("agents", "home"):
         new, lines = agents(old, guard, kind == "agents")
     elif kind == "old":
@@ -1224,6 +1265,29 @@ install_pi_extension() {
     [ "$failed" != "$1" ] || save_version "$pi_dir"
 }
 
+# install_agy_hooks <earlier failures>: the hook set is after guard.py and guard.sh (ADR-44). A guard that cannot run never blocks (ADR-43).
+install_agy_hooks() {
+    if ! have_python; then
+        complete=no
+        printf '\nThe Antigravity hooks are not installed: they need python3. Antigravity gets only AGENTS.md.\n'
+        return 0
+    fi
+    folder="$gemini_dir/config/claude-code-setup"
+    fetch_hook guard.py
+    fetch_hook update_check.py
+    fetch_launcher
+    if ! install_hook "$folder/guard.py" || ! install_launcher "$folder/guard.sh"; then
+        add_failed "$gemini_dir/config/hooks.json (hooks not added: guard.py or guard.sh is missing or damaged)"
+        return 1
+    fi
+    install_hook "$folder/update_check.py"
+    if merge_settings agy "$gemini_dir/config/hooks.json" "$folder/guard.py"; then
+        agy_added=yes
+    fi
+    # $1: the failures before the Antigravity part. They have no effect on the version of Antigravity.
+    [ "$failed" != "$1" ] || save_version "$gemini_dir/config"
+}
+
 usage() {
     warn "Error: unknown option: $1"
     warn "Usage: installer.sh                        Install into the home folder."
@@ -1276,7 +1340,7 @@ install_project() {
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
     # shellcheck disable=SC2086 # our file names have no spaces
-    out=$(python3 -I "$merge" outside . $ours $old_copies AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json .gitignore </dev/null)
+    out=$(python3 -I "$merge" outside . $ours $old_copies AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json .agents/hooks.json .gitignore </dev/null)
     if [ -n "$out" ]; then
         warn "Error: these files lead out of the project. Nothing is changed."
         warn "$out"
@@ -1296,7 +1360,7 @@ install_project() {
         warn "Error: a download failed. Nothing is changed."
         exit 1
     fi
-    if ! mkdir -p .claude-code-setup .claude .codex/rules .pi/extensions; then
+    if ! mkdir -p .claude-code-setup .claude .codex/rules .pi/extensions .agents; then
         warn "Error: cannot make the folders in $(pwd -P)."
         exit 1
     fi
@@ -1315,6 +1379,7 @@ install_project() {
     if install_launcher .claude-code-setup/guard.sh && install_hook .claude-code-setup/guard.py; then
         merge_settings claude-project .claude/settings.json "$agents"
         merge_settings codex-hooks .codex/hooks.json "$agents" && codex_changed=yes
+        merge_settings agy-project .agents/hooks.json "$agents"
         replace_file "$tmp_dir/inadarei-claude-code-setup.ts" "$extension"
     fi
     replace_file "$tmp_dir/claude-code-setup.rules" "$rules"
@@ -1327,7 +1392,7 @@ install_project() {
     printf 'Project: %s\n' "$(pwd -P)"
     show_results
     ignored=""
-    for f in $ours AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json; do
+    for f in $ours AGENTS.md CLAUDE.md .claude/CLAUDE.md .claude/settings.json .codex/hooks.json .agents/hooks.json; do
         [ ! -e "$f" ] || ! git check-ignore -q "$f" || ignored="$ignored
   $f"
     done
@@ -1342,7 +1407,8 @@ Each teammate does this one time:
   - Claude Code: start it in the top folder of the repository, and trust the folder.
   - Codex: trust the project. Then select "Trust all and continue" below "Hooks need review".
   - Pi: start it in the top folder of the repository, and trust the project.
-In Claude Code and Pi, a usual session now cannot change code: it gives the work to a worker.
+  - Antigravity: the CLI (agy) needs no step. The Antigravity app loads the hooks only after you trust the folder.
+In Claude Code, Pi, and Antigravity, a usual session now cannot change code: it gives the work to a worker.
 A CI job or a cloud session that must write code needs the environment variable AGENT_ROLE=worker.
 TEXT
         if [ "$codex_changed" = yes ]; then
@@ -1695,6 +1761,11 @@ home_steps() {
 
     pi_files "$pi_dir/extensions" "$pi_dir/claude-code-setup" " and update check"
     instructions_step "Pi" "$pi_dir/AGENTS.md"
+    # The hook set first, so no entry names a deleted script (ADR-44).
+    new_step
+    take_folder "$gemini_dir/config/claude-code-setup"
+    edit agy "$gemini_dir/config/hooks.json"
+    do_step "Antigravity: guard and update check"
     instructions_step "Antigravity" "$gemini_dir/config/AGENTS.md"
     instructions_step "Grok" "$grok_dir/AGENTS.md"
 }
@@ -1721,10 +1792,13 @@ project_steps() {
     do_step "Codex: guard and rules"
     pi_files .pi/extensions .pi/claude-code-setup ""
     new_step
+    edit agy .agents/hooks.json
+    do_step "Antigravity: guard"
+    new_step
     take_folder .claude-code-setup
     if launcher_used .claude/settings.local.json .codex/config.toml; then
         blocked=".claude/settings.local.json or .codex/config.toml starts .claude-code-setup/guard.sh, and the uninstaller never changes these files. Delete that entry first"
-    elif [ "$phase" = work ] && launcher_used .claude/settings.json .codex/hooks.json .pi/extensions/*.ts; then
+    elif [ "$phase" = work ] && launcher_used .claude/settings.json .codex/hooks.json .agents/hooks.json .pi/extensions/*.ts; then
         [ -z "$deletes" ] || skipped="$skipped
   The shared guard (an entry of an earlier step still uses it)"
         deletes=""
@@ -1743,7 +1817,7 @@ all_steps() { if [ "$project" = yes ]; then project_steps; else home_steps; fi; 
 # other_place: say if the setup is also in the other place. Nothing is changed there.
 other_place() {
     if [ "$project" = yes ]; then
-        for f in "$claude_dir/hooks/guard.py" "$codex_dir/hooks/guard.py" "$pi_dir/claude-code-setup/guard.py"; do
+        for f in "$claude_dir/hooks/guard.py" "$codex_dir/hooks/guard.py" "$pi_dir/claude-code-setup/guard.py" "$gemini_dir/config/claude-code-setup/guard.py"; do
             if is_ours "$f"; then
                 printf '\nThe setup is also in your home folder. It is not changed. To remove it, use --uninstall without --project.\n'
                 return
@@ -1784,7 +1858,7 @@ uninstall() {
     write_merge_script "$tmp_dir/merge.py"
     if [ "$project" = yes ]; then
         out=$(python3 -I "$tmp_dir/merge.py" outside . .claude-code-setup/guard.sh .claude-code-setup/guard.py .claude/hooks/guard.py .claude/settings.json .codex/hooks/guard.py .codex/hooks.json \
-            .codex/rules/claude-code-setup.rules .pi/claude-code-setup/guard.py .pi/extensions/inadarei-claude-code-setup.ts AGENTS.md </dev/null)
+            .codex/rules/claude-code-setup.rules .pi/claude-code-setup/guard.py .pi/extensions/inadarei-claude-code-setup.ts .agents/hooks.json AGENTS.md </dev/null)
         if [ -n "$out" ]; then
             warn "Error: these files lead out of the project. Nothing is changed."
             warn "$out"
@@ -1815,7 +1889,7 @@ uninstall() {
         exit 1
     fi
     printf '\nWe make a backup of each file before we change or rename it, and of each instructions file before we delete it.\n'
-    printf '\nBefore you continue, close all open Claude Code, Codex, and Pi sessions. An open session can still call a deleted script. With an entry of version 1.5 or earlier, each tool call is then blocked.\n'
+    printf '\nBefore you continue, close all open Claude Code, Codex, Pi, and Antigravity sessions. An open session can still call a deleted script. With an entry of version 1.5 or earlier, each tool call is then blocked.\n'
     if [ "$have_tty" = no ]; then
         warn ""
         warn "Error: there is no terminal for the questions. Nothing is changed. Run this command in a terminal."
@@ -1838,7 +1912,7 @@ Please confirm (you will be able to approve/deny individual steps)" y; then
         if [ "$project" = yes ]; then
             printf '\nNext step: Examine the changes and commit them.\n'
         else
-            printf '\nNext step: Start Claude Code, Codex, and Pi again.\n'
+            printf '\nNext step: Start Claude Code, Codex, Pi, and Antigravity again.\n'
         fi
     fi
     [ -z "$failed$skipped" ] || printf '\nTo remove the remaining parts, run the same command again.\n'
@@ -1881,6 +1955,7 @@ main() {
     codex_added=no
     codex_trust=no
     pi_added=no
+    agy_added=no
     removed=""
     backup_dir=""
     old_done=no # yes: fetch_old has tried
@@ -1936,7 +2011,9 @@ main() {
     if [ -d "$gemini_dir" ]; then
         if [ -d "$gemini_dir/config" ] || [ ! -s "$agents" ] ||
             mkdir "$gemini_dir/config"; then
+            failed_before="$failed"
             install_instructions "$gemini_dir/config/AGENTS.md"
+            install_agy_hooks "$failed_before"
         else
             add_failed "$gemini_dir/config/AGENTS.md (cannot make the folder)"
         fi
@@ -1969,6 +2046,9 @@ main() {
     fi
     if [ "$pi_added" = yes ]; then
         printf '\nManual step for Pi: start pi again, or enter /reload in each open session. To remove the extension, run the installer with --uninstall.\n'
+    fi
+    if [ "$agy_added" = yes ]; then
+        printf '\nStart Antigravity again to use the hooks. To remove them, run the installer with --uninstall.\n'
     fi
     if [ -e "$pi_dir/AGENTS.override.md" ]; then
         printf '\nWarning: Pi reads %s and ignores our AGENTS.md. The installer does not change that file.\n' "$pi_dir/AGENTS.override.md"

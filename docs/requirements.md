@@ -23,19 +23,19 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 
 - **Owner:** the human who uses the setup.
 - **Lead:** the agent session that talks with the owner. It discusses, does research, and plans.
-- **Worker:** an agent that does one approved task. It is a separate process with `AGENT_ROLE=worker`, or a built-in sub-agent of Claude Code.
+- **Worker:** an agent that does one approved task. It is a separate process with `AGENT_ROLE=worker`, or a built-in sub-agent of Claude Code or Antigravity.
 
 ## What each tool enforces
 
 | Function | Claude Code | Codex | Pi | Antigravity | Grok |
 |---|---|---|---|---|---|
 | Instructions (`AGENTS.md`) | Yes | Yes | Yes | Yes | Yes |
-| The lead cannot change code | Yes, refused | Yes, but the owner can approve a change | Yes, refused | No | No |
-| The owner approves the start of a worker | Yes | Yes | Yes | No | No |
-| Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | No | No |
-| Agents do not read secrets | Yes | Yes, after the owner trusts the hook | Yes | No | No |
-| The owner approves `sudo` and `brew` | Yes | No rule of ours (see ADR-33) | Yes | No | No |
-| Notice about a new version | Yes | Yes, after the owner trusts the hook | Yes | No | No |
+| The lead cannot change code | Yes, refused | Yes, but the owner can approve a change | Yes, refused | Yes, refused | No |
+| The owner approves the start of a worker | Yes | Yes | Yes | Yes, also each built-in sub-agent | No |
+| Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | Yes | No |
+| Agents do not read secrets | Yes | Yes, after the owner trusts the hook | Yes | Yes | No |
+| The owner approves `sudo` and `brew` | Yes | No rule of ours (see ADR-33) | Yes | Yes | No |
+| Notice about a new version | Yes | Yes, after the owner trusts the hook | Yes | Only the note of the model (ADR-44) | No |
 
 ## Lead
 
@@ -43,10 +43,10 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 |---|---|
 | L1 | Each session is a lead, unless it is started as a worker. |
 | L2 | The lead can change all files in `docs/`, `tmp/`, and the temporary folders, and the file `README.md`. |
-| L3 | In Claude Code and Pi, the lead can also create and edit each Markdown file (`*.md`) in a Git repository, but not `AGENTS.md` or `CLAUDE.md`. It cannot delete or move a Markdown file outside `docs/` and the temporary folders. In Codex, such a file needs an approval. |
-| L4 | The lead cannot change other files. Claude Code and Pi refuse the change, and the reason tells the lead to use a worker. Codex asks the owner. This applies to the edit tools and to shell commands. |
-| L4a | In Claude Code and Pi, L4 also applies to usual commands that download, unpack, or copy files: `curl -o`, `wget`, `tar`, `unzip`, `rsync`, `scp`, and `awk -i inplace`. The lead can use them to write in the folders of L2, and to print to the terminal. |
-| L4b | In Claude Code and Pi, the lead can run a command that only shows what it would do: `git clean -n`, `git apply --check`, `--stat`, `--numstat`, or `--summary`, and a command with `--help` or `--version` as its only argument. |
+| L3 | In Claude Code, Pi, and Antigravity, the lead can also create and edit each Markdown file (`*.md`) in a Git repository, but not `AGENTS.md` or `CLAUDE.md`. It cannot delete or move a Markdown file outside `docs/` and the temporary folders. In Codex, such a file needs an approval. |
+| L4 | The lead cannot change other files. Claude Code, Pi, and Antigravity refuse the change, and the reason tells the lead to use a worker. Codex asks the owner. This applies to the edit tools and to shell commands. |
+| L4a | In Claude Code, Pi, and Antigravity, L4 also applies to usual commands that download, unpack, or copy files: `curl -o`, `wget`, `tar`, `unzip`, `rsync`, `scp`, and `awk -i inplace`. The lead can use them to write in the folders of L2, and to print to the terminal. |
+| L4b | In Claude Code, Pi, and Antigravity, the lead can run a command that only shows what it would do: `git clean -n`, `git apply --check`, `--stat`, `--numstat`, or `--summary`, and a command with `--help` or `--version` as its only argument. |
 | L5 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. The secret files below are an exception. |
 | L6 | The owner must approve the start of each worker. The prompt shows the name and the model. If the worker starts on a different Herdr machine (`hc run --on`), the prompt also shows the machine. |
 | L7 | The lead can commit and push without a prompt, also to `main`. Documentation goes directly to `main`, with no branch and no PR. |
@@ -56,10 +56,10 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 
 | ID | Requirement |
 |---|---|
-| W1 | A worker does not ask the owner for permission for its usual work. The commands `sudo` and `brew` are the only exception, and only in Claude Code and Pi (see below). |
+| W1 | A worker does not ask the owner for permission for its usual work. The commands `sudo` and `brew` are the only exception, and only in Claude Code, Pi, and Antigravity (see below). |
 | W2 | A worker cannot push to `main` or `master`, force a push, delete a remote branch, merge a PR, or start an agent. |
 | W2a | If the hook cannot read a command of a worker, it refuses the command if the text contains a push, a merge, or the name of a secret file. |
-| W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code or Pi. |
+| W3 | `AGENTS.md` tells a worker to use its own branch and worktree in `.claude/worktrees/`, to run the tests, and to open a PR. No program enforces this in Claude Code, Pi, or Antigravity. |
 | W4 | A worker uses the same tool as its lead. |
 | W5 | Only the owner merges a PR. |
 | W6 | All requirements apply with and without Herdr. With Herdr, the owner can see, attach to, and steer the worker. |
@@ -78,7 +78,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 
 ## Commands that need an approval: `sudo` and `brew`
 
-These requirements apply in Claude Code and Pi to the lead and to the workers.
+These requirements apply in Claude Code, Pi, and Antigravity to the lead and to the workers.
 
 | ID | Requirement |
 |---|---|
@@ -86,14 +86,14 @@ These requirements apply in Claude Code and Pi to the lead and to the workers.
 | A2 | There is no question if the words are only text, for example in a heredoc, in quotes, in a commit message, in a search pattern, or in a file name. |
 | A3 | The command after `sudo` gets all other checks. A refusal is stronger than the question. |
 | A4 | If the hook cannot read a command that contains one of the two words, it asks. |
-| A5 | If the user has `Bash(sudo *)` or `Bash(brew *)` in `permissions.allow` in `~/.claude/settings.json`, the hook does not ask for that command. This applies also in Pi. Without this file, the hook always asks. |
+| A5 | If the user has `Bash(sudo *)` or `Bash(brew *)` in `permissions.allow` in `~/.claude/settings.json`, the hook does not ask for that command. This applies also in Pi and Antigravity. Without this file, the hook always asks. |
 | A6 | In print mode and JSON mode, Pi cannot ask. It then blocks the command. |
 
 The limit: an unusual form of a command can pass without a question. Examples are a script file that contains `sudo`, and a command for a different computer (`ssh host 'sudo ...'`).
 
 ## Secret files that agents cannot read
 
-In Claude Code, Codex, and Pi, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex and Pi. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
+In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex, Pi, and Antigravity. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
 
 | Location | Blocked | Contents |
 |---|---|---|
@@ -118,7 +118,7 @@ In Claude Code, Codex, and Pi, the lead and the workers cannot read these files.
 
 Searches:
 
-- A recursive search (`rg`, `grep -r`, or the tool `grep` of Pi) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it.
+- A recursive search (`rg`, `grep -r`, the tool `grep` of Pi, or the tool `grep_search` of Antigravity) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it.
 - A search of a project is permitted, also if the project contains a `.env` file.
 - A search is refused if it names a `.env` file, or has a glob for such files, for example `rg -g '.env*'`. A glob for all files (`*`, `**/*`) and a glob that only excludes files (`!dist`) are permitted.
 - A search that starts above a secret folder or file of the home folder is refused if its glob aims at it, for example `rg -g '.ssh/**' KEY ~`. The same glob is permitted in a project, because the project does not contain this folder.
@@ -126,11 +126,11 @@ Searches:
 The limits:
 
 - The rules apply to the file tools, and to usual shell commands, such as `cat`. A script can still read the files.
-- A permitted search can show lines of a secret file: `grep -r KEY .` shows lines of `.env`, and `grep -r KEY ~` shows lines of files in `~/.ssh`. In Pi, the tool `grep` excludes the `.env` files only if the model gives no glob. A glob that does not clearly aim at a secret folder is permitted, for example `.config/**` or `id_*` from `~` (ADR-38).
+- A permitted search can show lines of a secret file: `grep -r KEY .` shows lines of `.env`, and `grep -r KEY ~` shows lines of files in `~/.ssh`. In Pi, the tool `grep` excludes the `.env` files only if the model gives no glob. In Antigravity, the tool `grep_search` always excludes them. A glob that does not clearly aim at a secret folder is permitted, for example `.config/**` or `id_*` from `~` (ADR-38).
 - The rules also block the tools that edit and write files. The owner must make a `.env` file.
 - Programs can still use their own files. For example, `git` can use the SSH keys, and the app of the owner can read `.env`.
 - In Codex, the protection operates only after the owner trusts the hook. `codex exec` gives no message if the hook is not trusted. Text that an agent types into an open shell is not examined.
-- In Codex and Pi, the arguments of MCP tools are not examined.
+- In Codex, Pi, and Antigravity, the arguments of MCP tools are not examined.
 - In Pi, the owner can still give a file to the model with `@<file>` or a `!` command.
 
 ## Limits of the check of shell commands
@@ -156,9 +156,18 @@ The hook also does not know if a `cd` fails.
 - The guard refuses the `powershell` tool, because it cannot read such commands.
 - If the guard cannot run, there are no limits. The session gets a warning (M2).
 
+## Limits in Antigravity
+
+- The guard operates in the Antigravity CLI (`agy`) 1.6.1 and later. The Antigravity app and IDE read the same files, but we did not test them.
+- Each built-in sub-agent is a worker. The owner approves its start, also for a sub-agent that only does research, because the hook does not know the type of a sub-agent.
+- If the hook needs more than 10 seconds, or if the guard cannot run, Antigravity permits the call (ADR-43). The model gets a warning at the start of the session, with the command that repairs the setup.
+- The search tools `grep_search`, `find_by_name`, and `list_dir` are not in the documentation of Antigravity. The guard uses the names and arguments from the program `agy` 1.6.1. A different search tool of `agy`, with no argument that excludes files, is not examined (ADR-44).
+- The guard does not examine MCP tools, browser tools, and tools of plugins.
+- Antigravity has no line for the user at the start of a session. The model tells the owner about a new version (see U12) and about a guard that does not operate.
+
 ## Update check
 
-When a Claude Code, Codex, or Pi session starts, the user sees one line if a newer version of this setup exists. In Codex, the line appears below the first message of the user.
+When a Claude Code, Codex, or Pi session starts, the user sees one line if a newer version of this setup exists. In Codex, the line appears below the first message of the user. Antigravity has no such line (U12).
 
 ```
 inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh
@@ -173,10 +182,11 @@ inadarei's Claude Code Setup 1.1 is available (you have 1.0). Update: curl -fsSL
 | U5 | **Privacy:** The request is a plain GET of the file `VERSION` on GitHub, with a generic `User-Agent`. It contains no data about the user, the project, or the installed version. As with each request, GitHub sees the IP address. |
 | U6 | **Off switch:** With the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, there is no request and no line. In Pi, the same applies to `pi --offline` and `PI_OFFLINE=1`. |
 | U7 | A worker (`AGENT_ROLE=worker`) does no check. Pi also does no check in print mode and JSON mode, because it cannot show the line. |
-| U8 | Claude Code, Codex, and Pi each have their own installed version, saved result, and request limit. Each one operates without the other. |
+| U8 | Claude Code, Codex, Pi, and Antigravity each have their own installed version, saved result, and request limit. Each one operates without the other. |
 | U9 | In an interactive Claude Code or Codex session, the model also gets a note: "Tell the owner once, at the start of your first reply: " and the text of the line. It gets this note at most one time on each local calendar day, and only at a session start at 11:00 local time or later. A session before 11:00 does not use up the day. |
 | U10 | The check saves the date of the note before it gives the note. If it cannot save the date, it gives no note. A damaged date means "not told today", and it does not reset the saved result or the request limit. |
-| U11 | `claude -p`, `codex exec`, Pi, and workers get no note. If the check is not certain that a session is interactive, it gives no note. |
+| U11 | `claude -p`, `codex exec`, `agy -p`, Pi, and workers get no note. If the check is not certain that a session is interactive, it gives no note. |
+| U12 | In Antigravity, there is no line. An interactive session gets only the note of U9, with the same limits. A built-in sub-agent gets nothing. |
 
 The file `VERSION` contains the version of the setup, for example `1.0`. We raise it only for a change that users must know about, not for each merge.
 
@@ -209,12 +219,19 @@ The installer writes only for a tool whose configuration folder exists.
 | Pi | `~/.pi/agent/claude-code-setup/version` | Replaces |
 | Pi | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` | Replaces |
 | Antigravity | `~/.gemini/config/AGENTS.md` | Asks, then changes only our block |
+| Antigravity | `~/.gemini/config/claude-code-setup/guard.sh` | Replaces |
+| Antigravity | `~/.gemini/config/claude-code-setup/guard.py` | Replaces |
+| Antigravity | `~/.gemini/config/claude-code-setup/update_check.py` | Replaces |
+| Antigravity | `~/.gemini/config/claude-code-setup/version` | Replaces |
+| Antigravity | `~/.gemini/config/hooks.json` | Asks, then adds or replaces only our hook set `inadarei-claude-code-setup` |
 | Grok | `~/.grok/AGENTS.md` | Asks, then changes only our block |
 
 - **Asks:** The default answer is "no". After "yes", the installer makes a backup first. It asks only if the file exists and is different.
 - **Changes only our block:** See "Instructions in the home folder".
 - **Replaces:** These files contain only our code or data. There is no question and no backup.
 - If `$CODEX_HOME` is set, it replaces `~/.codex`. If `$PI_CODING_AGENT_DIR` is set, it replaces `~/.pi/agent`.
+
+The hook set for `~/.gemini/config/hooks.json` contains the guard hook (`PreToolUse`), the start check, and the update check (`SessionStart`). If the file is not valid JSON, the installer changes nothing in it and reports it.
 
 The entries for `~/.claude/settings.json` are: the guard hook, the start check, the update check (a `SessionStart` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
@@ -256,12 +273,12 @@ A comment line in the block contains a code for each of our lines. The program t
 | I11 | The installer tells the user about each manual step. It shows the step for the trust in Codex only if it added a hook entry. |
 | I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
 | I13 | The user can remove the setup with `--uninstall`. See "Uninstallation". |
-| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, and Pi. |
+| I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, Pi, and Antigravity. |
 | I15 | The first name of the Pi extension was `claude-code-setup.ts`. The installer removes this old file only if it is ours and the new file is installed correctly. If the old file is a symbolic link, the installer removes only the link. It names the removed file at the end. |
 | I16 | Without `python3`, the installer can make a new instructions file, but it does not change one that exists. It says this. |
 | I17 | A question accepts only `y`, `Y`, `n`, and `N`. Only Enter is the default, which is the capital letter in the prompt: `[N/y]` or `[Y/n]`. After all other input, also `yes` and `no`, the program prints "Please answer y or n." and asks the short question again. Before a correct answer, nothing changes. The end of the input is "no". This applies to the installation, the uninstallation, and `make release`. |
 
-The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part needs `python3`.
+The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs `python3` and the `codex` command. The Pi part and the Antigravity hooks need `python3`.
 
 ## Installation into a project
 
@@ -277,6 +294,7 @@ The hooks need `python3` and Claude Code 2.1.295 or later. The Codex part needs 
 | `.codex/hooks.json` | The guard hook and the start check | Asks, then adds only our entries |
 | `.codex/rules/claude-code-setup.rules` | Our command rules that ask or forbid | Replaces |
 | `.pi/extensions/inadarei-claude-code-setup.ts` | The extension | Replaces |
+| `.agents/hooks.json` | Our hook set for Antigravity: the guard hook and the start check | Asks, then adds or replaces only our hook set |
 | `.gitignore` | The line `.claude/worktrees/` | Only if Git does not ignore this folder: asks, then adds the line |
 
 The installer asks only if the file exists.
@@ -302,15 +320,15 @@ The installer asks only if the file exists.
 
 ### What operates from a project
 
-| Function | Claude Code | Codex | Pi | Antigravity, Grok |
-|---|---|---|---|---|
-| Instructions | Yes | Yes | Yes | Yes |
-| The lead cannot change code | Yes | **No** | Yes | No |
-| The owner approves the start of a worker | Yes | Yes, for a direct command | Yes | No |
-| Limits of a worker | Yes | Yes, but the sandbox is the one of the user (see below) | Yes | No |
-| Agents do not read secrets | Yes | Yes | Yes | No |
-| The user must trust first | The folder | The project and the hook | The project | - |
-| Also from a subfolder | **No**, only the instructions | Yes | **No**, only the instructions | Yes |
+| Function | Claude Code | Codex | Pi | Antigravity | Grok |
+|---|---|---|---|---|---|
+| Instructions | Yes | Yes | Yes | Yes | Yes |
+| The lead cannot change code | Yes | **No** | Yes | Yes | No |
+| The owner approves the start of a worker | Yes | Yes, for a direct command | Yes | Yes | No |
+| Limits of a worker | Yes | Yes, but the sandbox is the one of the user (see below) | Yes | Yes | No |
+| Agents do not read secrets | Yes | Yes | Yes | Yes | No |
+| The user must trust first | The folder | The project and the hook | The project | Nothing in the CLI. The app: the folder | - |
+| Also from a subfolder | **No**, only the instructions | Yes | **No**, only the instructions | Not checked | Yes |
 
 ### Limits of a project installation
 
@@ -345,11 +363,13 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | Home | Claude Code: agent teams | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, only if its value is "1" |
 | Home | Codex: lead profile, guard, update check, rules, and worker settings | In `config.toml`: our hook entries, `default_permissions = "lead"`, and the profile `lead`. Then `hooks/guard.py`, `hooks/update_check.py`, `rules/claude-code-setup.rules`, the files in `claude-code-setup/`. `worker.config.toml` is renamed to a backup, with all changes of the user in it. |
 | Home | Pi: guard and update check | The extension, also with its old name. Then the files in `claude-code-setup/`. |
+| Home | Antigravity: guard and update check | Our hook set in `~/.gemini/config/hooks.json`. If no other key stays, the file is deleted after a backup. Then the files in `~/.gemini/config/claude-code-setup/`. |
 | Home | Instructions, one step for each tool | Only our text in `CLAUDE.md` or `AGENTS.md`. If nothing of the user is in the file, the file is deleted. |
 | Project | Claude Code: guard | Our hook entries in `.claude/settings.json`. Then `.claude/hooks/guard.py` of version 1.2 to 1.4. |
 | Project | Claude Code: "never read" rules | As above, in `.claude/settings.json` |
 | Project | Codex: guard and rules | Our entries in `.codex/hooks.json`. Then `.codex/rules/claude-code-setup.rules`, and `.codex/hooks/guard.py` of version 1.2 to 1.4. |
 | Project | Pi: guard | The extension. Then the files in `.pi/claude-code-setup/` of version 1.2 to 1.4. |
+| Project | Antigravity: guard | Our hook set in `.agents/hooks.json`. If no other key stays, the file is deleted after a backup. |
 | Project | The shared guard | `.claude-code-setup/guard.sh` and `guard.py`, only if no entry and no extension uses them any more |
 | Project | Instructions | Only our text in `AGENTS.md`. Lines of the project in our block stay. |
 
@@ -365,7 +385,7 @@ Parts that depend on each other are one step. If the user answers "no", or if th
 | X6 | If it deletes or renames a symbolic link, only the link goes, and the target stays. If it changes a file, it writes to the target and keeps the link. |
 | X7 | It deletes a folder only if it is one of our `claude-code-setup` folders and it is empty. |
 | X8 | All other settings, hooks, and rules of the user stay, also changes after the installation. It never changes `settings.local.json` or `rules/default.rules`. |
-| X9 | It removes a list or an object from a JSON file only if our removal made it empty. The file itself stays. |
+| X9 | It removes a list or an object from a JSON file only if our removal made it empty. The file itself stays. The exception is a `hooks.json` of Antigravity that contains no other hook set: it is deleted after a backup. |
 | X10 | If one step fails, the other steps continue. The exit status is then nonzero. A second run completes the work. |
 | X11 | After each step, also after "no" or a failure, no entry of our setup points to a missing script. |
 | X12 | If a file that it does not change can start one of our scripts, for example `settings.local.json`, the scripts stay and the step fails. The message names the file. |
@@ -400,7 +420,7 @@ The owner makes a release with `make release`, but only for a change that users 
 ## Out of scope
 
 - Use in CI.
-- Enforcement in Antigravity and Grok.
+- Enforcement in Grok.
 
 ## Product decisions
 
@@ -443,3 +463,4 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-21 | The setup never stops the work of the owner. A part that is missing or cannot run gives a warning, and the tool call continues (ADR-43). |
 | 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |
+| 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |
