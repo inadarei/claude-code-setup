@@ -1,4 +1,4 @@
-"""Tests for Antigravity (ADR-43): guard.py agy, guard.sh agy, update_check.py agy, and the installer.
+"""Tests for Antigravity (ADR-44): guard.py agy, guard.sh agy, update_check.py agy, and the installer.
 The input is the one of the live probe with agy 1.6.1. No test starts agy: there is no false model for it."""
 import json, os, pty, shutil, subprocess, sys, tempfile, unittest
 

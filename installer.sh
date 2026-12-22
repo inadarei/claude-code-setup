@@ -148,7 +148,7 @@ ENTRY = {
 LAUNCHER = {"claude": 'sh "${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh" claude%s || exit 0',
             "codex": 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" codex%s || exit 0',
             "agy": 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy%s || exit 0'}
-# Antigravity (ADR-43): one named hook set. Antigravity ignores a hook that fails, so in the home folder a failure refuses the call.
+# Antigravity (ADR-44): one named hook set. Antigravity ignores a hook that fails, so in the home folder a failure refuses the call.
 AGY_SET = "inadarei-claude-code-setup"
 AGY_GUARD = 'python3 "$HOME/.gemini/config/claude-code-setup/guard.py" agy || printf \'%s\\n\' \'{"decision": "deny", "reason": "The guard hook cannot run. Ask the owner"}\''
 AGY_UPDATE = 'python3 "$HOME/.gemini/config/claude-code-setup/update_check.py" "$HOME/.gemini/config/claude-code-setup" agy'
@@ -282,7 +282,7 @@ def agy_data(text):
 
 
 def agy_hooks(text, guard):
-    """Add or replace only our hook set (ADR-43). guard: the installed guard.py, or None in a project."""
+    """Add or replace only our hook set (ADR-44). guard: the installed guard.py, or None in a project."""
     data = agy_data(text)
     if guard:
         command, start = AGY_GUARD, AGY_UPDATE if os.path.isfile(os.path.join(os.path.dirname(guard), "update_check.py")) else None
@@ -1208,7 +1208,7 @@ install_pi_extension() {
     [ "$failed" != "$1" ] || save_version "$pi_dir"
 }
 
-# install_agy_hooks <earlier failures>: the hook set is after the guard (ADR-43). In the home folder, an entry without guard.py refuses all tools.
+# install_agy_hooks <earlier failures>: the hook set is after the guard (ADR-44). In the home folder, an entry without guard.py refuses all tools.
 install_agy_hooks() {
     if ! have_python; then
         complete=no
@@ -1699,7 +1699,7 @@ home_steps() {
 
     pi_files "$pi_dir/extensions" "$pi_dir/claude-code-setup" " and update check"
     instructions_step "Pi" "$pi_dir/AGENTS.md"
-    # The hook set first: in the home folder, an entry without guard.py refuses all tools (ADR-43).
+    # The hook set first: in the home folder, an entry without guard.py refuses all tools (ADR-44).
     new_step
     take_folder "$gemini_dir/config/claude-code-setup"
     edit agy "$gemini_dir/config/hooks.json"

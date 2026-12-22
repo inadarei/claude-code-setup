@@ -7,7 +7,7 @@ Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets n
 Codex: the secret files, and the limits of a worker (ADR-35). For the other limits of a Codex lead, the sandbox and the command rules ask.
 Pi (argument "pi"): the same limits as Claude Code, and the secret files in its file tools. Each call gets an answer (ADR-34).
 Claude Code: secret files only in shell commands (ADR-37). Its permission rules protect them in the file tools.
-Antigravity (argument "agy"): the same limits as Claude Code, and the secret files in its file tools. A sub-agent is a worker (ADR-43).
+Antigravity (argument "agy"): the same limits as Claude Code, and the secret files in its file tools. A sub-agent is a worker (ADR-44).
 """
 import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
 

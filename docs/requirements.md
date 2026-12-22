@@ -11,6 +11,8 @@ Agents can ignore text. This setup thus has two parts:
 
 The setup prevents mistakes by an agent. It is not a security boundary against a malicious agent.
 
+**Main principle: the setup never stops the work of the owner.** The setup is useful, but it is not necessary. If a part of the setup is missing, damaged, or cannot run, the tool call continues and the owner gets a warning. Only a guard that operates can refuse a call or ask a question. This principle has a higher priority than each other requirement (ADR-43).
+
 ## Terms
 
 - **Owner:** the human who uses the setup.
@@ -27,7 +29,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | Limits of a worker | Yes | Yes, after the owner trusts the hook | Yes | Yes | No |
 | Agents do not read secrets | Yes | Yes, after the owner trusts the hook | Yes | Yes | No |
 | The owner approves `sudo` and `brew` | Yes | No rule of ours (see ADR-33) | Yes | Yes | No |
-| Notice about a new version | Yes | Yes, after the owner trusts the hook | Yes | Only the note of the model (ADR-43) | No |
+| Notice about a new version | Yes | Yes, after the owner trusts the hook | Yes | Only the note of the model (ADR-44) | No |
 
 ## Lead
 
@@ -433,6 +435,7 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | In a project, a guard that cannot run never blocks. Blocking is the worst result. The teammate gets one warning when a session starts. |
 | 2026-12-16 | A project has one launcher `guard.sh` and one `guard.py` for all tools. We do not support Windows. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
+| 2026-12-21 | The setup never stops the work of the owner. A part that is missing or cannot run gives a warning, and the tool call continues (ADR-43). |
 | 2026-12-16 | `make test` can start the real Claude Code, with the same limits as Codex: temporary folders, a false model, a false key, no login, and no other network access. |
 | 2026-12-15 | `make test` can start the real Codex, but only with temporary folders, a false model, no login, and no other network access. |
 | 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |

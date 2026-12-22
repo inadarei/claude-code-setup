@@ -30,7 +30,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 
 In Pi, `guard.py` does all of these functions, and a failure blocks the tool call (ADR-34).
 
-In Antigravity, `guard.py agy` does the same functions as in Claude Code (ADR-43).
+In Antigravity, `guard.py agy` does the same functions as in Claude Code (ADR-44).
 
 | Function | Claude Code | Codex |
 |---|---|---|
@@ -241,7 +241,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Codex, hook:** `.codex/hooks.json` contains the guard hook (since ADR-41, through `guard.sh`). The command finds the script from the top folder of the Git repository, as the vendor documentation recommends. Each user must trust the project and the hook. After an update of `guard.py`, no new trust is necessary.
 - **Codex, command rules:** The project gets only our rules with `prompt` and `forbidden`. A rule with `allow` runs a command outside the sandbox. In the home folder, the profile `lead` limits what the agent can write. In a project without this profile, an agent could write a Git hook of the repository and then start it outside the sandbox with `git commit`.
 - **Codex, no lead profile:** The values of a project have a higher priority than the file of `-p worker`. A project with `default_permissions = "lead"` would thus also limit each worker, and a worker could not write code. Codex also reads `worker.config.toml` only from the home folder. Thus a project cannot give the limits of the lead or the worker profile. We do not build a workaround. Without the installation in the home folder, `codex -p worker` starts with no error and uses the Codex settings of the user. With the default settings, the worker can write in the project and the hook limits it, but the sandbox stops `git commit`, and Codex asks for an approval. `codex exec` cannot ask, so there the commit fails (live session).
-- **Antigravity:** Since ADR-43, `.agents/hooks.json` starts `guard.sh agy`.
+- **Antigravity:** Since ADR-44, `.agents/hooks.json` starts `guard.sh agy`.
 - **Grok:** It reads `AGENTS.md` from the project. There is no enforcement.
 - **Two copies of the guard:** A user can also have the installation in the home folder. Then the two guards examine each call, and the stricter answer wins. No copy switches the other one off, because one of them can be older.
   - *Claude Code:* It combines the answers of all hooks into one decision: "deny" is stronger than "ask", and "ask" is stronger than "allow". There is thus one question. This is from the documentation, not from a live session.
@@ -370,7 +370,17 @@ Numbers that are missing here are in "Replaced decisions".
 - **Workers:** No change. They get nothing.
 - **Alternatives:** A note in each session: too much. A note at the first session of the day at each hour: a session at 8:00 for a quick task would use up the day.
 
-### ADR-43: In Antigravity, a hook gives each tool call to `guard.py`
+### ADR-43: The setup never stops the work of the owner
+
+- **Date:** 2026-12-21
+- **Status:** Accepted. The implementation is the work of issue #26.
+- **Context:** The owner set a main principle: the setup is useful, but not necessary. A spike on a Herdr machine without the setup ([`spikes/remote-without-setup.md`](spikes/remote-without-setup.md)) found: a home installation with no `guard.py` blocks each guarded tool call (exit 2 and `onFailure: "block"`). A project installation with no `guard.sh` gives no warning. A worker on a different machine does not start with the standard command, and it has no protection.
+- **Decision:** If a part of the setup is missing, damaged, or cannot run (no file, no `python3`, a crash, a timeout), the tool call continues. The session gets one warning at its start, with the command that installs or repairs the setup. This applies to Claude Code, Codex, Pi, and Antigravity, in the home folder and in a project. Only a guard that operates refuses a call or asks a question.
+- **Workers on a different machine:** The documented command sets `PATH`, and the task gives the full address of the lead (`<machine>/<terminal>`). The question of the guard for a worker start names the machine. A daily check in the background finds the machines with no setup or an old version. The lead then gets a note one time a day for each such machine, with the install command.
+- **Replaces:** the fail-closed part of ADR-35 (Codex, home) and of ADR-37 (`onFailure: "block"` in Claude Code, and the Pi extension). The other parts of these ADRs stay in force.
+- **Accepted risk:** A broken guard allows calls that a working guard refuses. The warning at the session start tells the owner.
+
+### ADR-44: In Antigravity, a hook gives each tool call to `guard.py`
 
 - **Date:** 2026-12-21. Live probe with the Antigravity CLI (`agy`) 1.6.1 on 2026-12-18 and 2026-12-21, and the vendor documentation (<https://antigravity.google/docs/hooks/>) of this date. The text says which facts are only from the documentation.
 - **Context:** Before this decision, Antigravity got only the instructions. The CLI has hooks that can refuse a tool call or ask the owner.

@@ -3,7 +3,7 @@
 Once a local calendar day, from 11:00, an interactive session also gets a note for the model: it tells the owner (ADR-42).
 
 The Codex hook (ADR-35) and the Pi extension (ADR-34) give their own folder for the saved files as the argument.
-Antigravity (ADR-43) also gives the argument "agy": there is no line, only the note for the model, and a sub-agent gets nothing.
+Antigravity (ADR-44) also gives the argument "agy": there is no line, only the note for the model, and a sub-agent gets nothing.
 
 It never updates, and it never fails a session: each error gives no output and exit 0.
 """

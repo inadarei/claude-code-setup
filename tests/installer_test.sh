@@ -2085,7 +2085,7 @@ else:
         if os.path.exists(os.path.join(top, name)):
             for entries in json.load(open(os.path.join(top, name))).get("hooks", {}).values():
                 texts += [h["command"] for e in entries for h in e.get("hooks", [])]
-    for name in (".gemini/config/hooks.json", ".agents/hooks.json"):  # Antigravity: hook sets (ADR-43)
+    for name in (".gemini/config/hooks.json", ".agents/hooks.json"):  # Antigravity: hook sets (ADR-44)
         if os.path.exists(os.path.join(top, name)):
             for events in json.load(open(os.path.join(top, name))).values():
                 texts += [h["command"] for entries in events.values() if isinstance(entries, list) for e in entries for h in e.get("hooks", [e])]
@@ -2574,7 +2574,7 @@ text'
     check 'kept: .gitignore' out_has '  .gitignore: the line .claude/worktrees/'
     check 'next step' out_has 'Next step: Examine the changes and commit them.'
     new=4
-    [ "$version" != now ] || new=5 # also .agents/hooks.json (ADR-43)
+    [ "$version" != now ] || new=5 # also .agents/hooks.json (ADR-44)
     check "$new new backups in the Git folder" [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + new)) ]
     check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
     check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]

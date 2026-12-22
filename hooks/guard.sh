@@ -34,7 +34,7 @@ if [ "$2" = start ]; then
     if ! printf '%s' "$question" | run_guard | grep -q '"deny"'; then
         warning="inadarei's Claude Code Setup: the guard is off, because $reason. Agents can change code and push without the usual limits."
         if [ "$harness" = agy ]; then
-            # Antigravity has no line for the user. The model tells the owner (ADR-43).
+            # Antigravity has no line for the user. The model tells the owner (ADR-44).
             printf '{"injectSteps": [{"systemMessage": {"systemMessage": "Tell the owner at the start of your first reply: %s"}}]}\n' "$warning"
         else
             printf '{"systemMessage": "%s"}\n' "$warning"
