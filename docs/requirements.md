@@ -200,14 +200,14 @@ In Herdr, a hook of the lead removes the terminals of finished workers. Nobody a
 |---|---|
 | WC1 | Directly after a worker makes its worktree, it labels its terminal: `hc label $HC_TERMINAL_ID branch=<branch>`. A worker with more than one branch separates them with commas. A research worker has no branch: at the start, it sets `branch=none reviewed=0`. |
 | WC2 | After the lead reads the final report of a `branch=none` worker, it sets `hc label <terminal> reviewed=1`. Before it sends a new task to that worker, it sets `reviewed=0`. If the lead forgets, the worker stays. |
-| WC3 | A worker with no `branch` label stays. The owner removes old workers manually. |
+| WC3 | A worker with no `branch` label stays. A label with an empty part (for example `,`, `a,,b`, or `a,`) or a branch name that Git does not accept also keeps the worker. The owner removes old workers manually. |
 
 ### When a worker is finished
 
 | ID | Requirement |
 |---|---|
-| WC4 | A worker is finished only if all of these are true: its parent is exactly the `HC_TERMINAL_ID` of the lead whose hook started the refresh; its address has no `machine/` prefix; its status is `done` for 10 minutes or more. Also, one of these is true: **(a)** each branch is merged (WC5), its worktree (if it exists) has no uncommitted change, and the worktree, the local branch, and `origin/<branch>` have no commit that is not on the default branch, because a branch name can be used again; or **(b)** its labels are `branch=none` and `reviewed=1`. All other workers stay: the workers of a different lead, and each worker whose address or parent has a `machine/` prefix. The program runs `git` only on the computer of the lead. |
-| WC5 | The only evidence of a merge: after `git fetch`, the history of `origin/<default>` contains `Merge pull request #<n> from <owner>/<branch>`. The branch must be exact (`own-block` is not `own-block-2`), and the owner comes from the URL of `origin`. A branch tip that the default branch contains is not sufficient. A squash merge, a rebase merge, or no network means "not merged". The default branch comes from `git symbolic-ref refs/remotes/origin/HEAD`, or is `main` if that fails. |
+| WC4 | A worker is finished only if all of these are true: its parent is exactly the `HC_TERMINAL_ID` of the lead whose hook started the refresh; its address has no `machine/` prefix; its status is `done` for 10 minutes or more. Also, one of these is true: **(a)** each branch is merged (WC5), each worktree of the branch (if one exists) has no uncommitted change and no file that Git does not track, also if the Git settings hide them, and each worktree, the local branch, and `origin/<branch>` have no commit that is not on the default branch, because a branch name can be used again; or **(b)** its labels are `branch=none` and `reviewed=1`. All other workers stay: the workers of a different lead, and each worker whose address or parent has a `machine/` prefix. The program runs `git` only on the computer of the lead. |
+| WC5 | The only evidence of a merge: after `git fetch`, the history of `origin/<default>` contains `Merge pull request #<n> from <owner>/<branch>`. The branch must be exact (`own-block` is not `own-block-2`), and the owner comes from the URL of `origin`. A branch tip that the default branch contains is not sufficient. A squash merge, a rebase merge, or no network means "not merged". The default branch comes from `git symbolic-ref refs/remotes/origin/HEAD`, or is `main` if that fails. The fetch must include each branch of the worker, also if the fetch settings of the clone do not: if `git ls-remote origin refs/heads/<branch>` shows the branch, the program fetches `+refs/heads/<branch>:refs/remotes/origin/<branch>`. A branch that is not on the remote is correct. |
 | WC6 | The program examines each worker in its own repository: the `cwd` from `hc get <t> --json`. That is the main repository, not the worktree, so the program finds the worktree from the branch with `git worktree list --porcelain`. If the `cwd` is not in a Git repository, the worker stays. |
 | WC7 | Stranded: the merge commit is on a different remote branch, but not on the default branch. The worker stays, and the note warns: "merged into `<branch>`, not on `<default>`". |
 
@@ -215,7 +215,7 @@ In Herdr, a hook of the lead removes the terminals of finished workers. Nobody a
 
 | ID | Requirement |
 |---|---|
-| WC8 | Directly before it removes a worker, the program examines it again (WC4). Then it runs `hc kill` and `hc rm`. It never removes a worktree: the note gives `git worktree remove <path>` for each one. It never uses `gh`. If `hc` or `git` fails, it removes nothing. |
+| WC8 | Directly before it removes a worker, the program examines it again (WC4). After these Git checks, it reads the terminal one more time. If the status, `status_ms`, the parent, the `cwd`, or the labels changed, the worker stays. Then it runs `hc kill` and `hc rm`. It never removes a worktree: the note gives `git worktree remove <path>` for each one. It never uses `gh`. If `hc` or `git` fails, it removes nothing. |
 
 ### Hook, refresh, note, and errors
 

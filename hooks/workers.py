@@ -178,10 +178,14 @@ class Run:
             return "branch unknown"
         if label.strip() == "none":
             return None if labels.get("reviewed") == "1" else "research worker without reviewed=1"
+        if not all(b.strip() for b in label.split(",")):
+            return "branch label has an empty part"
         repo = self.repo(info.get("cwd"))
         if repo is None:
             return "cwd is not in a Git repository"
         for branch in branches(label):
+            if self.git(repo.top, "check-ref-format", "refs/heads/" + branch, ok=(0, 1))[0]:
+                return "branch name %s is not valid" % branch
             if (repo.owner, branch) not in repo.merges:
                 into = repo.stranded(branch)
                 if into:
@@ -191,13 +195,13 @@ class Run:
                         self.events.append(event)
                     return "branch %s merged into %s, not on %s" % (branch, into, repo.default)
                 return "branch %s not merged into %s" % (branch, repo.default)
+            repo.fetch(branch)
             for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):  # a name can be used again after an old merge
                 if not self.git(repo.top, "rev-parse", "--verify", "--quiet", ref + "^{commit}", ok=(0, 1))[0] and \
                         self.git(repo.top, "log", "--format=%H", "-n", "1", ref, "--not", "origin/" + repo.default)[1].strip():
                     return "%s has commits that are not on %s" % (ref, repo.default)
-            tree = repo.worktrees.get(branch)
-            if tree and os.path.isdir(tree):
-                if self.git(tree, "status", "--porcelain")[1].strip():
+            for tree in filter(os.path.isdir, repo.worktrees.get(branch, [])):
+                if self.git(tree, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")[1].strip():
                     return "worktree %s has uncommitted changes" % tree
                 if self.git(tree, "log", "--format=%H", "-n", "1", "HEAD", "--not", "origin/" + repo.default)[1].strip():
                     return "worktree %s has commits that are not on %s" % (tree, repo.default)
@@ -223,6 +227,10 @@ class Run:
             if reason:
                 self.lines.append("kept %s (%s): %s (changed before the removal)" % (name, address, reason))
                 continue
+            last = self.get(address)  # the Git checks take time: the worker can start again
+            if any(last.get(k) != info.get(k) for k in ("status", "status_ms", "parent", "cwd", "labels")):
+                self.lines.append("kept %s (%s): the terminal changed during the checks" % (name, address))
+                continue
             self.command(["hc", "kill", address])
             self.command(["hc", "rm", address])
             label = info["labels"]["branch"].strip()
@@ -232,7 +240,7 @@ class Run:
                 continue
             repo = self.repo(info["cwd"])
             self.lines.append("removed %s (%s), branch %s merged into %s" % (name, address, label, repo.default))
-            trees = [repo.worktrees[b] for b in branches(label) if os.path.isdir(repo.worktrees.get(b, ""))]
+            trees = [tree for b in branches(label) for tree in repo.worktrees.get(b, []) if os.path.isdir(tree)]
             self.events.append("%s%s (%s): branch %s merged into %s.%s" % (REMOVED, name, address, label, repo.default, "".join(
                 " Its worktree stays: %s. To remove it: git worktree remove %s" % (tree, quote(tree)) for tree in trees)))
 
@@ -255,8 +263,15 @@ class Repo:
             if line.startswith("worktree "):
                 path = line[len("worktree "):]
             elif line.startswith("branch refs/heads/") and path:
-                self.worktrees[line[len("branch refs/heads/"):]] = path
-        self.others = None
+                self.worktrees.setdefault(line[len("branch refs/heads/"):], []).append(path)  # --force: more than one
+        self.others, self.fetched = None, set()
+
+    def fetch(self, branch):
+        """Fetch the branch also if the fetch settings of the clone do not include it. A branch that is not on the remote is correct."""
+        if branch not in self.fetched:
+            if self.run.git(self.top, "ls-remote", "origin", "refs/heads/" + branch)[1].strip():
+                self.run.git(self.top, "fetch", "--quiet", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch))
+            self.fetched.add(branch)
 
     def stranded(self, branch):
         """The other remote branch that has the merge commit of the branch (WC7), or None."""

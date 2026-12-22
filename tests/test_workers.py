@@ -65,11 +65,13 @@ class Base(unittest.TestCase):
         with open(os.path.join(self.hc, "calls")) as f:
             return f.read().splitlines()
 
-    def worker(self, address, branch=None, cwd=None, status="done", age=11 * MIN, parent="t59", labels=None, later=None):
+    def worker(self, address, branch=None, cwd=None, status="done", age=11 * MIN, parent="t59", labels=None, later=None, final=None):
         labels = dict({} if branch is None else {"branch": branch}, **(labels or {}))
         info = {"address": address, "name": "w-" + address, "parent": parent, "cwd": cwd or self.tmp, "labels": labels,
                 "status": {"app": "claude-code", "state": status}, "status_ms": int((time.time() - age) * 1000), "state": "live"}
         answers = [info] + ([dict(info, **later)] if later else [])
+        if final:  # the third hc get, after the Git checks
+            answers = [info, answers[-1], dict(info, **final)]
         return {"address": address, "name": info["name"], "parent": parent, "cwd": info["cwd"], "status": status, "state": "live"}, answers
 
     def git(self, folder, *words):
@@ -170,7 +172,7 @@ class Refresh(Base):
         state = self.refresh()
         calls = self.calls()
         self.assertLess(calls.index("kill t1"), calls.index("rm t1"))
-        self.assertEqual(calls.count("get t1 --json"), 2)  # the second check (WC8)
+        self.assertEqual(calls.count("get t1 --json"), 3)  # the second check, and the last read after the Git checks (WC8)
         self.assertEqual(state["events"], ["Removed worker w-t1 (t1): branch feature merged into main. Its worktree stays: %s. To remove it: git worktree remove %s" % (tree, tree)])
         self.assertIn("removed w-t1 (t1), branch feature merged into main", self.logged())
         self.assertTrue(os.path.isdir(tree))  # never removed (WC8)
@@ -412,6 +414,62 @@ class Refresh(Base):
         self.assertEqual(self.calls().count("get t1 --json"), 2)
         self.assertIn("kept w-t1 (t1): status working (changed before the removal)", self.logged())
         self.assertEqual(state["events"], [])
+
+    def test_worker_resumes_during_the_final_git_check(self):
+        self.branch("feature")
+        for change in ({"status": {"app": "claude-code", "state": "working"}}, {"status_ms": int(time.time() * 1000)},
+                       {"parent": "t7"}, {"cwd": self.tmp}, {"labels": {"branch": "other"}}):
+            with self.subTest(change=change):
+                self.scenario([self.worker("t1", "feature", self.main, final=change)])
+                self.refresh()
+                self.assertFalse(self.removed("t1"))
+                self.assertEqual(self.calls()[-1], "get t1 --json")
+                self.assertIn("kept w-t1 (t1): the terminal changed during the checks", self.logged())
+
+    def test_fetch_covers_the_branch_of_the_worker(self):
+        """A clone that fetches only main, and a reused branch name with new commits only on the remote."""
+        tree = self.branch("x")
+        self.git(tree, "commit", "-q", "--allow-empty", "-m", "new work on x")
+        self.git(tree, "push", "-q", "origin", "x")
+        self.git(self.main, "worktree", "remove", "--force", tree)
+        self.git(self.main, "branch", "-q", "-D", "x")
+        self.git(self.main, "update-ref", "-d", "refs/remotes/origin/x")
+        self.git(self.main, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        self.scenario([self.worker("t1", "x", self.main)])
+        self.refresh()
+        self.assertFalse(self.removed("t1"))
+        self.assertIn("kept w-t1 (t1): refs/remotes/origin/x has commits that are not on main", self.logged())
+
+    def test_hidden_untracked_file_keeps_the_worker(self):
+        tree = self.branch("feature")
+        self.git(self.main, "config", "status.showUntrackedFiles", "no")
+        with open(os.path.join(tree, "new.txt"), "w") as f:
+            f.write("not committed")
+        self.scenario([self.worker("t1", "feature", self.main)])
+        self.refresh()
+        self.assertFalse(self.removed("t1"))
+        self.assertIn("worktree %s has uncommitted changes" % tree, self.logged())
+
+    def test_a_label_with_an_empty_part_keeps_the_worker(self):
+        self.branch("a")
+        self.branch("b")
+        labels = (",", "a,,b", "a,", " , ")
+        self.scenario([self.worker("t%d" % i, label, self.main) for i, label in enumerate(labels)])
+        self.refresh()
+        for i in range(len(labels)):
+            self.assertFalse(self.removed("t%d" % i))
+            self.assertIn("kept w-t%d (t%d): branch label has an empty part" % (i, i), self.logged())
+
+    def test_every_worktree_of_a_branch_counts(self):
+        first = self.branch("feature")
+        second = os.path.join(self.tmp, "second")
+        self.git(self.main, "worktree", "add", "-q", "--force", second, "feature")
+        with open(os.path.join(first, "new.txt"), "w") as f:
+            f.write("not committed")
+        self.scenario([self.worker("t1", "feature", self.main)])
+        self.refresh()
+        self.assertFalse(self.removed("t1"))
+        self.assertIn("worktree %s has uncommitted changes" % first, self.logged())
 
     def test_default_branch_from_origin_head(self):
         self.git(self.main, "remote", "set-head", "origin", "-d")
