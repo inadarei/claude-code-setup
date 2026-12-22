@@ -1,5 +1,5 @@
 """Tests for hooks/update_check.py. Each test runs the hook as Claude Code does, with a temporary HOME and a server on this computer."""
-import http.server, json, os, subprocess, sys, tempfile, threading, time, unittest
+import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "update_check.py")
 HOUR = 3600
@@ -46,6 +46,11 @@ class Base(unittest.TestCase):
         self.addCleanup(self.server.stop.set)
         self.install("1.0")
         self.publish("1.1\n")
+        # Never the real hc of this computer: PATH has only the tools that the hook uses, and a false hc if a test adds it.
+        self.path = os.path.join(self.home, "tools")
+        os.makedirs(self.path)
+        for tool in ("ps", "sh", "cat", "sleep"):
+            os.symlink(shutil.which(tool), os.path.join(self.path, tool))
 
     def install(self, version):
         with open(os.path.join(self.folder, "version"), "w") as f:
@@ -74,7 +79,7 @@ class Base(unittest.TestCase):
         """Return the JSON answer, or None. parent: the command line of the tool, for example "claude -p", that starts the hook.
         hour: the local hour on the fixed clock, on the day DAY + day. Without it, the real clock."""
         env = {k: v for k, v in os.environ.items() if k not in ("AGENT_ROLE", "CLAUDE_CODE_SETUP_NO_UPDATE_CHECK", "CLAUDE_CODE_SESSION_ATTENDED")}
-        env.update({"HOME": self.home, "INSTALLER_REPO_RAW": "http://127.0.0.1:%d" % self.server.server_port, "no_proxy": "*", "TZ": TZ}, **extra)
+        env.update({"HOME": self.home, "INSTALLER_REPO_RAW": "http://127.0.0.1:%d" % self.server.server_port, "no_proxy": "*", "TZ": TZ, "PATH": self.path}, **extra)
         command = [sys.executable, HOOK, *args]
         if hour is not None:
             command = [sys.executable, "-c", RUN_AT, str(DAY + day * 24 * HOUR + hour * HOUR), HOOK, *args]
@@ -324,6 +329,129 @@ class LoudNote(Base):
         self.assertIsNone(self.told())
         self.install("1.0")
         self.assertEqual(self.note(hour=12), NOTE % ("1.1", "1.0"))  # the lead gets the note, also after the two sessions above
+
+
+class Machines(Base):
+    """ADR-43: the daily check of the Herdr machines, with a false hc."""
+    INSTALL = "Install it there: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
+
+    def setUp(self):
+        super().setUp()
+        self.publish("1.0\n")
+        self.saved = os.path.join(self.folder, "machines.json")
+        self.log = os.path.join(self.home, "hc.log")
+
+    def machines(self, delay=0, **states):
+        """A false hc. states: name=(state, version file on that machine, None for no file, or a number for the exit status of hc exec)."""
+        listed = json.dumps({"machines": [{"name": n, "state": s} for n, (s, _) in states.items()]})
+        text = '#!/bin/sh\necho "$*" >>"%s"\nsleep %s\nif [ "$1" = machine ]; then echo \'%s\'; exit 0; fi\n' % (self.log, delay, listed)
+        text += '[ "$1 $2 $4 $6" = "exec --on --timeout --" ] || exit 9\nmachine=$3\nshift 6\n'
+        for name, (_, version) in states.items():
+            remote = os.path.join(self.home, "remote", name)
+            os.makedirs(remote + "/.claude/claude-code-setup", exist_ok=True)
+            if isinstance(version, str):
+                with open(remote + "/.claude/claude-code-setup/version", "w") as f:
+                    f.write(version)
+            text += '[ "$machine" != %s ] || %s\n' % (name, "exit %d" % version if isinstance(version, int) else "HOME='%s' exec \"$@\"" % remote)
+        with open(self.path + "/hc", "w") as f:
+            f.write(text)
+        os.chmod(self.path + "/hc", 0o755)
+
+    def read(self):
+        with open(self.saved) as f:
+            return json.load(f)
+
+    def wait(self):
+        """The check is a separate process. Wait for its result."""
+        end = time.time() + 15
+        while time.time() < end:
+            if os.path.exists(self.saved) and "machines" in self.read() and self.read()["machines"] != {"wait": "no setup"}:
+                return self.read()["machines"]
+            time.sleep(0.02)
+        self.fail("no result")
+
+    def before(self):
+        """A saved file from yesterday. The check replaces its machines."""
+        with open(self.saved, "w") as f:
+            json.dump({"next": 0, "machines": {"wait": "no setup"}, "told": {}}, f)
+
+    def test_finds_the_machines(self):
+        self.before()
+        self.machines(none=("connected", None), old=("connected", "0.9\n"), same=("connected", "1.0\n"), newer=("connected", "1.10\n"), off=("disconnected", None),
+                      login=("needs_login", None), fails=("connected", 7), text=("connected", "$(x)"))
+        self.assertIsNone(self.run_hook())  # no output and no error
+        self.assertEqual(self.wait(), {"none": "no setup", "old": "version 0.9"})
+        self.assertAlmostEqual(self.read()["next"], time.time() + 24 * HOUR, delta=30)
+        with open(self.log) as f:
+            log = f.read()
+        self.assertNotIn("exec --on off", log)
+        self.assertNotIn("exec --on login", log)
+        self.assertIsNone(self.run_hook())  # the same day
+        time.sleep(0.5)
+        with open(self.log) as f:
+            self.assertEqual(f.read(), log)
+
+    def test_compares_with_the_newest_version(self):
+        self.before()
+        self.publish("1.1\n")
+        self.machines(same=("connected", "1.0\n"))
+        self.assertEqual(self.run_hook(), LINE % ("1.1", "1.0"))
+        self.assertEqual(self.wait(), {"same": "version 1.0"})
+
+    def test_no_delay(self):
+        self.before()
+        self.set_cache(time.time() + HOUR, "1.0")
+        self.machines(delay=3, none=("connected", None))
+        start = time.time()
+        self.assertIsNone(self.run_hook())
+        self.assertLess(time.time() - start, 2.5)  # one call of this hc needs 3 seconds, and the check needs two
+        self.assertEqual(self.wait(), {"none": "no setup"})
+
+    def test_no_hc_and_no_check(self):
+        self.assertIsNone(self.run_hook())
+        self.assertFalse(os.path.exists(self.saved))
+        self.machines(none=("connected", None))
+        for extra in ({"CLAUDE_CODE_SETUP_NO_UPDATE_CHECK": "1"}, {"AGENT_ROLE": "worker"}):
+            self.assertIsNone(self.run_hook(**extra))
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(self.saved) or os.path.exists(self.log))
+
+    def test_hc_fails(self):
+        for text in ("#!/bin/sh\nexit 1\n", "#!/bin/sh\necho x\n"):
+            with self.subTest(text):
+                self.before()
+                with open(self.path + "/hc", "w") as f:
+                    f.write(text)
+                os.chmod(self.path + "/hc", 0o755)
+                self.assertIsNone(self.run_hook())
+                time.sleep(1)
+                self.assertEqual(self.read()["machines"], {"wait": "no setup"})  # the last result stays
+
+    def test_the_daily_note(self):
+        def saved(**more):
+            with open(self.saved, "w") as f:
+                json.dump(dict({"next": DAY + 1000 * HOUR, "machines": {"vps": "version 0.9", "idspark": "no setup", "bad name;": "no setup", "x": "$(x)"}, "told": {}}, **more), f)
+        saved()
+        self.set_cache(DAY + 1000 * HOUR, "1.0")
+        line = "The setup is missing or old on these Herdr machines: idspark (no setup), vps (version 0.9). " + self.INSTALL
+        self.assertIsNone(self.answer(parent="claude", hour=10))
+        self.assertIsNone(self.answer(parent="claude -p", hour=12))
+        self.assertEqual(self.answer(parent="claude", hour=12), {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Tell the owner once, at the start of your first reply: " + line}})
+        self.assertIsNone(self.answer(parent="claude", hour=13))  # one time a day
+        self.assertEqual(self.read()["told"], {"idspark": "2026-12-16", "vps": "2026-12-16"})  # the guard gives no second note
+        saved(told={"idspark": "2026-12-17"})  # the guard gave a note for this one
+        self.publish("1.1")
+        answer = self.answer(parent="claude", hour=12, day=1)
+        self.assertEqual(answer["systemMessage"], LINE % ("1.1", "1.0"))
+        self.assertEqual(answer["hookSpecificOutput"]["additionalContext"], NOTE % ("1.1", "1.0") + " The setup is missing or old on these Herdr machines: vps (version 0.9). " + self.INSTALL)
+
+    def test_a_damaged_file(self):
+        self.set_cache(DAY + 1000 * HOUR, "1.0")
+        for bad in ("", "x", "[]", '{"machines": 5, "told": 5, "next": "x"}'):
+            with self.subTest(bad):
+                with open(self.saved, "w") as f:
+                    f.write(bad)
+                self.assertIsNone(self.answer(parent="claude", hour=12))
 
 
 if __name__ == "__main__":

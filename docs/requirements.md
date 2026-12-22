@@ -13,6 +13,12 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 
 **Main principle: the setup never stops the work of the owner.** The setup is useful, but it is not necessary. If a part of the setup is missing, damaged, or cannot run, the tool call continues and the owner gets a warning. Only a guard that operates can refuse a call or ask a question. This principle has a higher priority than each other requirement (ADR-43).
 
+| ID | Requirement |
+|---|---|
+| M1 | In Claude Code, Codex, and Pi, a guard that cannot run never blocks a tool call, in the home folder and in a project. This applies to: no `python3`, a missing or damaged `guard.py` or `guard.sh`, a crash, bad output, and a timeout. A guard that operates refuses and asks as before. |
+| M2 | In each case of M1, the owner gets one warning when a session starts, not one for each call. It contains the cause and the command that repairs the setup. In Pi, a guard that fails later in the session gives the warning at that time. The limit: `codex exec` does not show the text of a hook, and Codex runs no hook before the owner trusts it. |
+| M3 | An update from version 1.0 to 1.5 replaces our old entries, which blocked. The uninstaller removes old and new entries. |
+
 ## Terms
 
 - **Owner:** the human who uses the setup.
@@ -42,7 +48,7 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | L4a | In Claude Code and Pi, L4 also applies to usual commands that download, unpack, or copy files: `curl -o`, `wget`, `tar`, `unzip`, `rsync`, `scp`, and `awk -i inplace`. The lead can use them to write in the folders of L2, and to print to the terminal. |
 | L4b | In Claude Code and Pi, the lead can run a command that only shows what it would do: `git clean -n`, `git apply --check`, `--stat`, `--numstat`, or `--summary`, and a command with `--help` or `--version` as its only argument. |
 | L5 | The lead can read files, run diagnostics, do research, and use the web without a prompt. A prompt for a read operation is a defect. The secret files below are an exception. |
-| L6 | The owner must approve the start of each worker. The prompt shows the name and the model. |
+| L6 | The owner must approve the start of each worker. The prompt shows the name and the model. If the worker starts on a different Herdr machine (`hc run --on`), the prompt also shows the machine. |
 | L7 | The lead can commit and push without a prompt, also to `main`. Documentation goes directly to `main`, with no branch and no PR. |
 | L8 | The lead cannot merge a PR. It also cannot run or type commands in another Herdr terminal (`hc exec`, `hc keys`, `hc put`). |
 
@@ -57,6 +63,18 @@ The setup prevents mistakes by an agent. It is not a security boundary against a
 | W4 | A worker uses the same tool as its lead. |
 | W5 | Only the owner merges a PR. |
 | W6 | All requirements apply with and without Herdr. With Herdr, the owner can see, attach to, and steer the worker. |
+| W7 | `AGENTS.md` gives the command that starts a worker on a different Herdr machine. The task contains the full address of the lead, `<machine>/<terminal>`. |
+
+## Other Herdr machines
+
+| ID | Requirement |
+|---|---|
+| H1 | One time a day, a background check reads the version of the setup on each connected Herdr machine. It adds no delay to the start of a session. |
+| H2 | A machine that is not connected or that fails is skipped, with no error. Without the command `hc`, there is no check. |
+| H3 | The daily note of U9 also names the machines with no setup or an old version, and gives the install command. |
+| H4 | If the lead starts a worker on such a machine, the usual question appears with no other text. The model gets a separate note with the install command, at most one time a day for each machine. A machine that is in the note of H3 gets no second note on that day. |
+| H5 | The check never installs or changes something on a different machine. The guard uses only the saved result. |
+| H6 | The off switch of U6 also stops this check. A worker does no check. |
 
 ## Commands that need an approval: `sudo` and `brew`
 
@@ -136,6 +154,7 @@ The hook also does not know if a `cd` fails.
 - Commands that the owner enters with `!` are not examined.
 - A different extension can change a tool call after our check.
 - The guard refuses the `powershell` tool, because it cannot read such commands.
+- If the guard cannot run, there are no limits. The session gets a warning (M2).
 
 ## Update check
 
@@ -172,17 +191,20 @@ The installer writes only for a tool whose configuration folder exists.
 | Claude Code | `~/.claude/CLAUDE.md` | Asks, then changes only our block |
 | Claude Code | `~/.claude/hooks/guard.py` | Replaces |
 | Claude Code | `~/.claude/hooks/update_check.py` | Replaces |
+| Claude Code | `~/.claude/claude-code-setup/guard.sh` | Replaces |
 | Claude Code | `~/.claude/claude-code-setup/version` | Replaces |
 | Claude Code | `~/.claude/settings.json` | Asks, then adds only our entries |
 | Codex | `~/.codex/AGENTS.md` | Asks, then changes only our block |
 | Codex | `~/.codex/worker.config.toml` | Asks, then replaces |
 | Codex | `~/.codex/hooks/guard.py` | Replaces |
 | Codex | `~/.codex/hooks/update_check.py` | Replaces |
+| Codex | `~/.codex/claude-code-setup/guard.sh` | Replaces |
 | Codex | `~/.codex/claude-code-setup/version` | Replaces |
 | Codex | `~/.codex/rules/claude-code-setup.rules` | Replaces |
 | Codex | `~/.codex/config.toml` | Asks, then changes only the necessary settings |
 | Pi | `~/.pi/agent/AGENTS.md` | Asks, then changes only our block |
 | Pi | `~/.pi/agent/claude-code-setup/guard.py` | Replaces |
+| Pi | `~/.pi/agent/claude-code-setup/guard.sh` | Replaces |
 | Pi | `~/.pi/agent/claude-code-setup/update_check.py` | Replaces |
 | Pi | `~/.pi/agent/claude-code-setup/version` | Replaces |
 | Pi | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` | Replaces |
@@ -194,7 +216,7 @@ The installer writes only for a tool whose configuration folder exists.
 - **Replaces:** These files contain only our code or data. There is no question and no backup.
 - If `$CODEX_HOME` is set, it replaces `~/.codex`. If `$PI_CODING_AGENT_DIR` is set, it replaces `~/.pi/agent`.
 
-The entries for `~/.claude/settings.json` are: the guard hook, the update check (a `SessionStart` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
+The entries for `~/.claude/settings.json` are: the guard hook, the start check, the update check (a `SessionStart` hook), the `deny` rules for secrets, and the variable `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`.
 
 The installer also removes the rules `Bash(sudo *)` and `Bash(brew *)` from `permissions.ask`, because the guard hook now does this function (ADR-33). It does this only if the new `guard.py` is installed and the hook has its entry.
 
@@ -296,7 +318,7 @@ The installer asks only if the file exists.
 - **Trust:** Without the trust, Codex and Pi do not load the guard. `pi -p` and `codex exec` do not ask for the trust. Claude Code asks in a terminal session, and `claude -p` runs the hooks without a question.
 - **Codex:** There are no sandbox profiles in a project. The lead can thus change code. A worker uses the Codex settings of the user. With the default settings, it can write code, but `git commit` needs an approval, and it fails in `codex exec`. For the full function, the teammate also installs the setup into the home folder.
 - **`python3`:** Each teammate needs it for the guard. Without it, the guard is off, and the teammate sees a warning at the start of each session. No tool call is blocked.
-- **Worktrees:** A worktree or a branch from before the installation does not have the files. The guard is then off in that worktree, without a warning in Claude Code and Codex, because `guard.sh` is also missing.
+- **Worktrees:** A worktree or a branch from before the installation does not have the files. The guard is then off in that worktree. There is no warning, because the hook entries are also missing.
 - **CI and cloud sessions:** A session without `AGENT_ROLE=worker` is a lead, and cannot change code. If a CI job or a cloud session must write code, set the environment variable `AGENT_ROLE=worker` for it. It then has the limits of a worker, for example no push to `main`. In print mode, Pi also needs `--approve` to load the files of the project.
 - **The two installations together:** See ADR-36. The instructions are loaded two times: approximately 1,900 more tokens in each session.
 
@@ -306,7 +328,7 @@ The installer asks only if the file exists.
 
 The user sees this sequence:
 
-1. **Summary:** For each step, the files that will be deleted, the file that will be renamed to a backup, and a short list of what is removed from a file. For an instructions file, it gives the number of our lines and of the lines of the user, and shows the first 10 lines of the user. It shows the lines in our block separately. Empty lines are not in these numbers. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and then each tool call is blocked.
+1. **Summary:** For each step, the files that will be deleted, the file that will be renamed to a backup, and a short list of what is removed from a file. For an instructions file, it gives the number of our lines and of the lines of the user, and shows the first 10 lines of the user. It shows the lines in our block separately. Empty lines are not in these numbers. Then a list of what stays, and why. Nothing is changed. The summary tells the user to close open Claude Code, Codex, and Pi sessions first: an open session can still call a deleted script, and with an entry of version 1.5 or earlier, each tool call is then blocked.
 2. **First question:** `Please confirm (you will be able to approve/deny individual steps) [Y/n]`. The default is "yes". "Yes" removes nothing, it only starts the steps. "No" ends the program.
 3. **Steps:** One question for each step. The default is "no".
 4. **Result:** The removed, kept, and failed items, with the backups, and the next steps.
@@ -398,6 +420,7 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-15 | Agents do not read secrets by accident. This is on by default. |
 | 2026-12-15 | The setup tells the user about a new version, but the user installs it. This is on by default and has an off switch. |
 | 2026-12-15 | The owner makes releases with one command, `make release`. |
+| 2026-12-21 | The setup never stops the work of the owner. The warning about a different machine is a separate note for the model, not a part of the question. |
 | 2026-12-15 | The first official version is 1.0. All earlier states are prototypes. |
 | 2026-12-15 | Claude Code and Pi ask the owner only if a command really runs `sudo` or `brew`, not if the words are text. |
 | 2026-12-15 | The Pi extension has the name `inadarei-claude-code-setup.ts`, because Pi shows this name to the user. |

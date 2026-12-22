@@ -1,5 +1,5 @@
 """Tests for hooks/guard.py. Each test runs the hook as Claude Code does."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "guard.py")
 BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
@@ -285,6 +285,92 @@ class Guard(unittest.TestCase):
     def test_lead_harmless_forms(self):
         self.shell(None, ["rm --help", "cp --version", "mkdir --help 2>&1 | head", "git rm --help", "git stash --help", "git clean -n", "git clean -nd", "git clean -fdn", "git clean --dry-run", "git apply --check a.patch", "git apply --stat a.patch", "git apply --numstat a.patch", "git apply --summary -p1 a.patch"])
         self.shell("deny", ["rm src/a.py --help", "rm --help src/a.py", "cp a src/a.py --version", "echo x > --help", "git rm src/a.py --help", "git clean -fd", "git clean -fd -en", "git clean -f -- -n", "git apply a.patch", "git apply --stat --apply a.patch", "git apply -- --check", "git merge --abort", "git rebase --abort"])
+
+
+REMOTE = """hc run --bg --on idspark --name w --cwd code/x sh -c 'env AGENT_ROLE=worker PATH="$HOME/.local/bin:$PATH" claude --model sonnet --permission-mode auto "You are a worker. Do x. Report with hc send mac/t59 when done or stuck."'"""
+
+
+class Machines(unittest.TestCase):
+    """ADR-43: a worker on a different Herdr machine. The guard reads only the saved result of the machine check."""
+    def setUp(self):
+        self.top = tempfile.mkdtemp(dir=BASE)
+        os.makedirs(self.top + "/hooks")
+        os.makedirs(self.top + "/claude-code-setup")
+        shutil.copy(GUARD, self.top + "/hooks/")
+        self.saved = self.top + "/claude-code-setup/machines.json"
+        os.makedirs(self.top + "/bin")
+        with open(self.top + "/bin/hc", "w") as f:
+            f.write("#!/bin/sh\ntouch '%s/hc-was-called'\n" % self.top)
+        os.chmod(self.top + "/bin/hc", 0o755)
+
+    def save(self, value):
+        with open(self.saved, "w") as f:
+            f.write(value if isinstance(value, str) else json.dumps(value))
+
+    def ask(self, command, role=None, args=(), tool="Bash"):
+        env = {k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}
+        env.update({"HOME": HOME, "PATH": self.top + "/bin:" + os.environ["PATH"]}, **({"AGENT_ROLE": role} if role else {}))
+        event = {"tool_name": tool, "tool_input": {"command": command}, "cwd": REPO}
+        r = subprocess.run([sys.executable, self.top + "/hooks/guard.py", *args], input=json.dumps(event).encode(), stdout=subprocess.PIPE, env=env, check=True)
+        self.assertFalse(os.path.exists(self.top + "/hc-was-called"))
+        return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout else {}
+
+    def test_the_question_names_the_machine(self):
+        for command in (REMOTE, "hc run --on=idspark --bg --name w env AGENT_ROLE=worker claude --model sonnet x", "hc run --bg --name w --on idspark env AGENT_ROLE=worker PATH=/home/me/.local/bin:/usr/bin claude --model sonnet x"):
+            with self.subTest(command):
+                answer = self.ask(command)
+                self.assertEqual((answer["permissionDecision"], answer["permissionDecisionReason"]), ("ask", "Start sub-agent w on idspark | claude | model sonnet"))
+        answer = self.ask("hc run --bg --name w env AGENT_ROLE=worker claude --model sonnet x")
+        self.assertEqual(answer["permissionDecisionReason"], "Start sub-agent w | claude | model sonnet")
+        self.assertEqual(self.ask("hc run --on idspark claude x")["permissionDecision"], "deny")  # no role
+        self.assertEqual(self.ask(REMOTE, "worker")["permissionDecision"], "deny")
+
+    def test_the_command_in_agents_md(self):
+        with open(os.path.join(os.path.dirname(GUARD), "..", "AGENTS.md"), encoding="utf-8") as f:
+            command = re.search(r"(?m)^hc run --bg --on .*$", f.read())[0]
+        command = command.replace("<machine>", "idspark").replace("<short-name>", "w").replace("<repo on that machine>", "code/x").replace("<model>", "sonnet")
+        self.assertEqual(self.ask(command)["permissionDecisionReason"], "Start sub-agent w on idspark | claude | model sonnet")
+
+    def test_one_note_a_day_for_each_machine(self):
+        self.save({"next": 5, "machines": {"idspark": "no setup", "vps": "version 1.3"}, "told": {"vps": "2020-01-01"}})
+        answer = self.ask(REMOTE)
+        self.assertEqual(answer["permissionDecision"], "ask")
+        self.assertEqual(answer["permissionDecisionReason"], "Start sub-agent w on idspark | claude | model sonnet")  # no other text in the question
+        self.assertEqual(answer["additionalContext"], "Tell the owner once: at the last check, the setup was missing or old on idspark (no setup). Install it there: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh")
+        self.assertNotIn("additionalContext", self.ask(REMOTE))
+        self.assertIn("vps (version 1.3)", self.ask(REMOTE.replace("idspark", "vps"))["additionalContext"])  # its own day
+        today = time.strftime("%Y-%m-%d")
+        with open(self.saved) as f:
+            self.assertEqual(json.load(f), {"next": 5, "machines": {"idspark": "no setup", "vps": "version 1.3"}, "told": {"vps": today, "idspark": today}})
+        for args, tool in ((["codex"], "Bash"), (["pi"], "bash")):
+            self.save({"machines": {"idspark": "no setup"}})
+            answer = self.ask(REMOTE.replace("claude", "codex"), None, args, tool)
+            self.assertIn("idspark (no setup)", answer["additionalContext"])
+            self.assertEqual(answer.get("permissionDecision"), None if args == ["codex"] else "ask")  # in Codex, the command rule asks
+
+    def test_no_note(self):
+        self.save({"machines": {"idspark": "no setup"}})
+        for command in ("ls", "hc run --on idspark ls", "hc run --on other env AGENT_ROLE=worker claude --model m x", "env AGENT_ROLE=worker claude --model m x", "hc run --on idspark claude x"):
+            with self.subTest(command):
+                self.assertNotIn("additionalContext", self.ask(command))
+        self.assertNotIn("additionalContext", self.ask(REMOTE, "worker"))
+        with open(self.saved) as f:
+            self.assertNotIn("told", json.load(f))
+        for bad in ("", "x", "[]", "{}", {"machines": []}, {"machines": {"idspark": 5}}, {"machines": {"idspark": "$(x)"}}):
+            with self.subTest(bad):
+                self.save(bad)
+                answer = self.ask(REMOTE)
+                self.assertEqual(answer["permissionDecision"], "ask")
+                self.assertNotIn("additionalContext", answer)
+
+    @unittest.skipIf(os.getuid() == 0, "root ignores folder permissions")
+    def test_no_note_if_the_date_cannot_be_saved(self):
+        self.save({"machines": {"idspark": "no setup"}})
+        os.chmod(self.top + "/claude-code-setup", 0o555)
+        self.addCleanup(os.chmod, self.top + "/claude-code-setup", 0o755)
+        answer = self.ask(REMOTE)
+        self.assertEqual(answer["permissionDecision"], "ask")
+        self.assertNotIn("additionalContext", answer)
 
 
 if __name__ == "__main__":
