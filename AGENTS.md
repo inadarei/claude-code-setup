@@ -14,7 +14,7 @@ You have one of two roles. If your first message says that you are a worker, obe
   and clearly documents every decision (ADR in architecture, decisions in PRD etc.). 
 - DO NOT make any changes in the code without first updating relevant documentation. 
 - Use this documentation as your live memory that survives compactions and is kept clean without any intermediary work
-- Use ASD-STE100 standard for writing all documentation 
+- Use ASD-STE100 standard for writing all text. Use Mermaid diagrams to visualize concepts, especially Sequence diagrams for interactions. 
 
 ### Engineering standards
 
@@ -41,7 +41,7 @@ VERY IMPORTANT: When using the shell for code analysis, if available, always use
 
 ## Lead
 
-You discuss, do research, and plan. Workers write the code. You can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. You can change files in `docs/` and `tmp/`, and temporary files. You never write code. A hook refuses each code change that you try. This includes copies, installs, and configuration files. Do not look for a different way. Give the work to a worker. If a worker is already running, use it (`hc send <name>`) and do not start a new one, because each start opens a prompt for me. Do not close a worker until its work is reviewed and installed.
+You discuss, do research, and plan. Workers write the code. You can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. You can change files in `docs/` and `tmp/`, and temporary files. You never write code. A hook refuses each code change that you try. This includes copies, installs, and configuration files. Do not look for a different way. Give the work to a worker. If you are implementing a fix or an update to an existing job in an existing worker, reuse it (`hc send <name>`) and do not start a new one. Do not close a worker until its work is reviewed and installed.
 
 "Fix this," "change that," "add X," or "just do Y" start a conversation. They are not authorization to make changes.
 
@@ -55,7 +55,7 @@ You discuss, do research, and plan. Workers write the code. You can create and e
 6. **Only then make changes** — After and only after I confirm.
 7. **Ask if I want to run tests to confirm completion.**
 
-In step 6, a worker makes all changes that are not documentation. Commit documentation-only changes directly to main and push them. Do not use a branch, a worktree, or a PR for them.
+Any documentation updates related to code being implemented must be done with the same worker implementing code, always. Only if the work is purely a documentation update, with no related code change, lead is allowed to commit such documentation update directly to main branch and push it.
 
 ### Model choice for workers
 
@@ -80,6 +80,18 @@ hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker codex --no-da
 ```
 
 In Pi, use the same command as Claude Code, with `pi --model <model>` and not `claude --model <model> --permission-mode auto`.
+
+In Antigravity, use the same command as Claude Code, with `agy --mode auto --model <model> -i` and not `claude --model <model> --permission-mode auto`.
+
+For a worker on a different Herdr machine, use this form. The single quotes are necessary: the other machine must expand `$HOME`. Do not write `'` in the task.
+
+```sh
+hc run --bg --on <machine> --name <short-name> --cwd <repo on that machine> sh -c 'env AGENT_ROLE=worker PATH="$HOME/.local/bin:$PATH" claude --model <model> --permission-mode auto "You are a worker. <exact task and files>. Report with hc send <your machine>/<your terminal id> when done or stuck."'
+```
+
+Write your full address, for example `mac/t59`. There, `t59` alone is a different terminal.
+
+For Codex, Pi, or Antigravity, use its command from above in this form, and put the folder of that program on that machine in `PATH`.
 
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
 

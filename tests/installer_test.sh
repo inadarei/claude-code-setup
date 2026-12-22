@@ -143,7 +143,7 @@ $BLOCKEND" # as from version 1.2 and 1.3 in a project, and without python3
 mkdir "$WORK/now"
 cp -R "$ROOT/hooks" "$ROOT/codex" "$ROOT/pi" "$ROOT/AGENTS.md" "$ROOT/VERSION" "$WORK/now/"
 OLD=yes
-for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3 v1.4; do
+for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3 v1.4 v1.5; do
     mkdir "$WORK/$version"
     if ! git -C "$ROOT" archive "$version" 2>/dev/null | tar -xf - -C "$WORK/$version" 2>/dev/null; then
         printf 'This clone does not have the tag %s: the tests of old versions do not run.\n' "$version"
@@ -164,20 +164,42 @@ export SECRETS
 UPDATE='{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/update_check.py\"", "timeout": 10}]}'
 # shellcheck disable=SC2090
 export UPDATE
-# The entry of the worker cleanup (ADR-43), as JSON.
+# The entry of the worker cleanup (ADR-45), as JSON.
 # shellcheck disable=SC2016,SC2089 # Claude Code expands the variable; the quotes are part of the JSON
 WORKERS='{"hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/workers.py\" hook", "timeout": 5}]}'
 # shellcheck disable=SC2090
 export WORKERS
 
-# hook_ok <settings.json>: exactly one guard entry, the last one, with all values.
+# The entries of guard.sh, as JSON: launcher_entry <path in quotes> <tool> <yes for a project> [start]
+launcher_entry() {
+    "$PYTHON" - "$@" <<'PY'
+import json, sys
+path, tool, project = sys.argv[1:4]
+command, matcher = "sh %s %s || exit 0" % (path, tool), "*" if tool == "codex" else "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"
+if sys.argv[4:]:
+    matcher, warning = "startup|resume", ('{"systemMessage": "inadarei\\u0027s Claude Code Setup: the guard is off, because guard.sh is missing or damaged. Agents can change code and push without the usual limits. '
+        'Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh%s"}' % (" -s -- --project" if project == "yes" else ""))
+    command = "sh %s %s start | grep . || printf '%%s\\n' '%s'" % (path, tool, warning)
+print(json.dumps({"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 10}]}))
+PY
+}
+# shellcheck disable=SC2016 # Claude Code expands the variable
+GUARD=$(launcher_entry '"$HOME/.claude/claude-code-setup/guard.sh"' claude no)
+# shellcheck disable=SC2016
+START=$(launcher_entry '"$HOME/.claude/claude-code-setup/guard.sh"' claude no start)
+# shellcheck disable=SC2016,SC2089 # Claude Code and the shell expand these; the quotes are part of the JSON
+PROJECT_ENTRIES="{\"claude\": [$(launcher_entry '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"' claude yes), $(launcher_entry '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"' claude yes start)],
+\"codex\": [$(launcher_entry '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"' codex yes), $(launcher_entry '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"' codex yes start)]}"
+# shellcheck disable=SC2090
+export GUARD START PROJECT_ENTRIES
+
+# hook_ok <settings.json>: exactly one guard entry, the last one, with all values. Also the start check, and no old entry.
 hook_ok() {
     "$PYTHON" - "$1" <<'PY'
-import json, sys
-entries = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-want = {"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow",
-        "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}]}
-sys.exit(not (entries[-1] == want and sum("guard.py" in json.dumps(e) for e in entries) == 1))
+import json, os, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+entries, text = hooks["PreToolUse"], json.dumps(hooks)
+sys.exit(not (entries[-1] == json.loads(os.environ["GUARD"]) and text.count("guard.sh\\\" claude") == 2 and json.loads(os.environ["START"]) in hooks["SessionStart"] and "guard.py" not in text and "onFailure" not in text))
 PY
 }
 # others_kept <old> <new>: the new file without our entries is the old file,
@@ -187,7 +209,7 @@ others_kept() {
 import json, os, sys
 old, new = (json.load(open(f)) for f in sys.argv[1:])
 new["hooks"]["PreToolUse"].pop()
-if new["hooks"]["SessionStart"].pop() != json.loads(os.environ["UPDATE"]):
+if [new["hooks"]["SessionStart"].pop() for _ in range(2)] != [json.loads(os.environ[n]) for n in ("UPDATE", "START")]:
     sys.exit(1)
 if new["hooks"]["UserPromptSubmit"].pop() != json.loads(os.environ["WORKERS"]):
     sys.exit(1)
@@ -444,7 +466,8 @@ run_tty y
 check 'exit 0' status_is 0
 check 'summary' out_has '
 ~/.claude/settings.json needs a few additions:
-  - the guard hook
+  - the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues
+  - the start check: a warning when a session starts, if the guard cannot run
   - the update check
   - the worker cleanup in Herdr
   - "never read" rules for secrets
@@ -671,8 +694,8 @@ settings_with() {
     mkdir -p "$H/.claude"
     "$PYTHON" - "$H/.claude/settings.json" "$1" <<'PY'
 import json, os, sys
-entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"'}]}
-d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ["UPDATE"])],
+entry = dict(json.loads(os.environ["GUARD"]), matcher="Bash")
+d = {"model": "opus", "hooks": {"PreToolUse": [entry], "SessionStart": [json.loads(os.environ[n]) for n in ("START", "UPDATE")],
      "UserPromptSubmit": [json.loads(os.environ["WORKERS"])]}, "permissions": {"deny": json.loads(os.environ["SECRETS"])},
      "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"}}
 exec(sys.argv[2])
@@ -701,8 +724,9 @@ Should I add it [N/y] "
     check 'then complete: no question' out_lacks '[N/y]'
     check 'then complete: up to date' out_has "$UPTODATE"
 }
-one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook'
-one_missing 'del d["hooks"]["SessionStart"]' 'the update check'
+one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues'
+one_missing 'del d["hooks"]["SessionStart"][0]' 'the start check: a warning when a session starts, if the guard cannot run'
+one_missing 'del d["hooks"]["SessionStart"][1]' 'the update check'
 one_missing 'del d["hooks"]["UserPromptSubmit"]' 'the worker cleanup in Herdr'
 one_missing 'del d["env"]' 'the agent teams setting'
 
@@ -766,7 +790,8 @@ run_tty y
 check 'exit 0' status_is 0
 check 'summary' out_has '
 ~/.claude/settings.json needs a few changes:
-  - add the guard hook
+  - add the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues
+  - add the start check: a warning when a session starts, if the guard cannot run
   - add the update check
   - add the worker cleanup in Herdr
   - add the agent teams setting
@@ -854,10 +879,10 @@ rows = re.findall(r"(?m)^\| (Home folder|Each folder, at each depth) \| `([^`]+)
 paths = [p + "**" if p.endswith("/") else p for p in ((p if where == "Home folder" else "//**/" + p) for where, p in rows)]
 sys.exit(sorted("Read(%s)" % p for p in paths) != sorted(rules))' "$H/.claude/settings.json" "$ROOT/docs/requirements.md"
 
-# update_entries_are <Python list>: the SessionStart entries. U is our entry.
+# update_entries_are <Python list>: the SessionStart entries. S is our start check, U is our update check.
 update_entries_are() {
     "$PYTHON" -c 'import json, os, sys
-U = json.loads(os.environ["UPDATE"])
+S, U = (json.loads(os.environ[n]) for n in ("START", "UPDATE"))
 sys.exit(json.load(open(sys.argv[1]))["hooks"].get("SessionStart", []) != eval(sys.argv[2]))' "$H/.claude/settings.json" "$1"
 }
 VERSIONFILE=.claude/claude-code-setup/version
@@ -868,7 +893,7 @@ run_notty
 check 'exit 0' status_is 0
 check 'script' content_is "$H/.claude/hooks/update_check.py" '# new check'
 check 'executable' [ -x "$H/.claude/hooks/update_check.py" ]
-check 'entry' update_entries_are '[U]'
+check 'entry' update_entries_are '[S, U]'
 check 'version' content_is "$H/$VERSIONFILE" 1.1
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
@@ -912,7 +937,7 @@ check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
 check 'Codex: the old version stays' content_is "$H/$CXVERSION" 1.0
 check 'Pi: new version' content_is "$H/.pi/agent/claude-code-setup/version" 1.1
 
-for part in AGENTS.md hooks/guard.py hooks/update_check.py codex/worker.config.toml VERSION; do
+for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py codex/worker.config.toml VERSION; do
     begin "update check: $part is not downloaded, so the version of Codex does not change"
     mkdir -p "$H/.codex/claude-code-setup"
     printf '1.0\n' >"$H/$CXVERSION"
@@ -929,7 +954,7 @@ MINE='{"matcher": "startup", "hooks": [{"type": "command", "command": "mine"}]}'
 settings_with "d['hooks']['SessionStart'] = [$MINE]"
 run_tty y
 check 'exit 0' status_is 0
-check 'both entries' update_entries_are "[$MINE, U]"
+check 'both entries' update_entries_are "[$MINE, S, U]"
 
 begin 'update check: an update replaces the script and the version with no question'
 settings_with ''
@@ -946,7 +971,8 @@ check 'version' content_is "$H/$VERSIONFILE" 1.1
 check 'script: renamed into place' content_is "$H/hard/check" '# old'
 check 'version: renamed into place' content_is "$H/hard/version" 1.0
 check 'script: no backup' only_ours "$H/.claude/hooks"
-check 'version: no backup' [ "$(ls -A "$H/.claude/claude-code-setup")" = version ]
+check 'version: no backup' [ "$(ls -A "$H/.claude/claude-code-setup")" = 'guard.sh
+version' ]
 
 begin 'update check: the old notice does not appear after the update'
 cp -R "$SRC" "$H/real"
@@ -1006,7 +1032,7 @@ run_notty
 check 'exit 1' status_is 1
 check 'no version' missing "$H/$VERSIONFILE"
 
-for part in hooks/guard.py hooks/update_check.py AGENTS.md; do
+for part in hooks/guard.py hooks/guard.sh hooks/update_check.py AGENTS.md; do
     begin "update check: $part is not downloaded, so the version does not change"
     mkdir -p "$H/.claude/claude-code-setup"
     printf '1.0\n' >"$H/$VERSIONFILE"
@@ -1027,7 +1053,7 @@ run_notty
 check 'exit 1' status_is 1
 check 'says why' out_has 'hooks/update_check.py is not valid Python'
 check 'no script' missing "$H/.claude/hooks/update_check.py"
-check 'no entry' update_entries_are '[]'
+check 'no entry' update_entries_are '[S]'
 check 'the guard hook is installed' hook_ok "$H/.claude/settings.json"
 
 # workers_entries_are <Python list>: the UserPromptSubmit entries. W is our entry.
@@ -1140,7 +1166,7 @@ for part in python3 codex; do
     mkdir "$H/.claude" "$H/.codex" "$H/bin"
     [ "$part" = codex ] || rmdir "$H/.codex"
     run_notty
-    for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname mkdir mktemp rm python3; do
+    for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname grep mkdir mktemp rm python3; do
         [ "$tool" = "$part" ] || ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
     done
     RUN_PATH="$H/bin"
@@ -1201,7 +1227,9 @@ check 'worker settings' cmp -s "$ROOT/codex/worker.config.toml" "$H/.codex/worke
 check 'profile' has_line "$H/.codex/config.toml" 'default_permissions = "lead"'
 check 'no deny entry in a profile (ADR-30)' no_deny "$H/.codex/config.toml" "$H/.codex/worker.config.toml"
 check 'tmp folder' has_line "$H/.codex/config.toml" '"tmp" = "write"'
-check 'hook' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/guard.py codex\""
+check 'hook' has_line "$H/.codex/config.toml" "command = \"sh $H/.codex/claude-code-setup/guard.sh codex || exit 0\""
+check 'guard.sh' cmp -s "$ROOT/hooks/guard.sh" "$H/.codex/claude-code-setup/guard.sh"
+check 'start check' grep -Fq "command = \"sh $H/.codex/claude-code-setup/guard.sh codex start | grep . || printf " "$H/.codex/config.toml"
 check 'update check' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/update_check.py $H/.codex/claude-code-setup\""
 check 'manual step' out_has "$TRUST"
 
@@ -1209,7 +1237,7 @@ begin 'Codex: a folder with a space'
 CODEX="$H/my codex"
 mkdir "$CODEX"
 run_notty
-check 'hook' has_line "$CODEX/config.toml" "command = \"python3 '$CODEX/hooks/guard.py' codex\""
+check 'hook' has_line "$CODEX/config.toml" "command = \"sh '$CODEX/claude-code-setup/guard.sh' codex || exit 0\""
 check 'update check' has_line "$CODEX/config.toml" "command = \"python3 '$CODEX/hooks/update_check.py' '$CODEX/claude-code-setup'\""
 
 begin 'Codex: an installation from before the update check'
@@ -1230,7 +1258,7 @@ Should I make this change [N/y] '
 # Codex trusts the text and the position of an entry (ADR-35).
 check 'the old text stays, also the entry of the guard' "$PYTHON" -c 'import sys
 old, new = (open(f).read() for f in sys.argv[1:])
-sys.exit(not (new.startswith(old) and new.count("guard.py") == 1 and new.count("[[hooks.PreToolUse]]") == 1))' "$H/old.toml" "$H/.codex/config.toml"
+sys.exit(not (new.startswith(old) and new.count("guard.sh codex ||") == 1 and new.count("[[hooks.PreToolUse]]") == 1))' "$H/old.toml" "$H/.codex/config.toml"
 check 'manual step' out_has "$TRUST"
 printf '# old guard\n' >"$H/.codex/hooks/guard.py"
 run_tty y
@@ -1263,7 +1291,7 @@ run_tty y
 check 'exit 0' status_is 0
 check 'the entry of the user is first' "$PYTHON" -c 'import sys
 text = open(sys.argv[1]).read()
-sys.exit(not (text.count("[[hooks.SessionStart]]") == 2 and text.index("\"mine\"") < text.index("hooks/update_check.py")))' "$H/.codex/config.toml"
+sys.exit(not (text.count("[[hooks.SessionStart]]") == 3 and text.index("\"mine\"") < text.index("guard.sh codex start") < text.index("hooks/update_check.py")))' "$H/.codex/config.toml"
 check 'summary' out_has '  - the update check (a new hook)
 '
 
@@ -1279,6 +1307,7 @@ check 'summary' out_has '
   - features.network_proxy: set to true
   - the profile lead (limits where the lead can write; network access is on)
   - the guard hook (secret files, and the limits of a worker)
+  - the start check: a warning if the guard cannot run (a new hook)
   - the update check (a new hook)
   - sandbox_mode: removed (was "workspace-write"), replaced by the profile lead
   - approval_policy: "never" -> "on-request"
@@ -1545,7 +1574,7 @@ check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
 check 'Pi: the old version stays' content_is "$H/$PIVERSION" 1.0
 check 'Pi: the saved result stays' content_is "$H/$PICACHE" saved
 
-for part in AGENTS.md hooks/guard.py hooks/update_check.py pi/inadarei-claude-code-setup.ts VERSION; do
+for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py pi/inadarei-claude-code-setup.ts VERSION; do
     begin "Pi: $part is not downloaded, so the version does not change"
     mkdir -p "$H/.pi/agent/claude-code-setup"
     printf '1.0\n' >"$H/$PIVERSION"
@@ -1780,9 +1809,8 @@ project_settings_ok() {
     "$PYTHON" - "$P" <<'PY'
 import json, os, sys
 claude, codex = (json.load(open(os.path.join(sys.argv[1], f))) for f in (".claude/settings.json", ".codex/hooks.json"))
-def ours(tool, start, folder):  # ADR-41
-    return {"matcher": "startup|resume" if start else {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}[tool],
-            "hooks": [{"type": "command", "command": 'sh "%s/.claude-code-setup/guard.sh" %s%s || exit 0' % (folder, tool, " start" if start else ""), "timeout": 10}]}
+OURS = json.loads(os.environ["PROJECT_ENTRIES"])
+ours = lambda tool, start, folder: OURS[tool][start]
 hooks = lambda tool, folder: {"PreToolUse": [ours(tool, False, folder)], "SessionStart": [ours(tool, True, folder)]}
 assert claude == {"hooks": hooks("claude", "${CLAUDE_PROJECT_DIR}"), "permissions": {"deny": json.loads(os.environ["SECRETS"])}}, claude
 assert codex == {"hooks": hooks("codex", "$(git rev-parse --show-toplevel)")}, codex
@@ -2160,6 +2188,10 @@ else:
         if os.path.exists(os.path.join(top, name)):
             for entries in json.load(open(os.path.join(top, name))).get("hooks", {}).values():
                 texts += [h["command"] for e in entries for h in e.get("hooks", [])]
+    for name in (".gemini/config/hooks.json", ".agents/hooks.json"):  # Antigravity: hook sets (ADR-44)
+        if os.path.exists(os.path.join(top, name)):
+            for events in json.load(open(os.path.join(top, name))).values():
+                texts += [h["command"] for entries in events.values() if isinstance(entries, list) for e in entries for h in e.get("hooks", [e])]
     config = os.path.join(top, ".codex/config.toml")
     if os.path.exists(config):
         texts += [json.loads(v) for v in re.findall(r'(?m)^command = (".*")$', open(config).read())]
@@ -2219,7 +2251,7 @@ installed_home() { # [source]: a home folder of a user, and the installation
     URL="${1:-file://$ROOT}"
     run tty "$YES" "$TEST_SH" "${2:-$ROOT/installer.sh}"
     check 'installation: exit 0' status_is 0
-    check 'installation: the guard' grep -q 'hooks/guard.py' "$H/.claude/settings.json" "$H/.codex/config.toml"
+    check 'installation: the guard' grep -Eq 'hooks/guard.py|claude-code-setup/guard.sh' "$H/.claude/settings.json" "$H/.codex/config.toml"
     state save "$H" "$WORK/after$case_no"
     old_backups=$(all_backups "$H")
     URL='file:///no-download' # the uninstaller must not need one
@@ -2250,7 +2282,7 @@ home_is_back() {
     check 'all other files are as before' [ "$(state changed "$H" "$WORK/before$case_no" | tr '\n' ' ')" = "${1:-}.claude/settings.json .codex/config.toml .codex/hooks " ]
 }
 
-for version in now v1.0 v1.1 v1.2 v1.3; do
+for version in now v1.0 v1.1 v1.2 v1.3 v1.5; do
     begin "uninstall: $version, the settings of the user come back"
     source="$ROOT"
     if [ "$version" != now ]; then
@@ -2271,7 +2303,7 @@ You will get a chance to confirm individual steps.
     check 'question' out_has '
 Please confirm (you will be able to approve/deny individual steps) [Y/n] '
     check 'backups' out_has 'We make a backup of each file before we change or rename it, and of each instructions file before we delete it.'
-    check 'close the sessions' out_has 'close all open Claude Code, Codex, and Pi sessions'
+    check 'close the sessions' out_has 'close all open Claude Code, Codex, Pi, and Antigravity sessions'
     check 'kept: settings.local.json' out_has '  ~/.claude/settings.local.json (we never change it)'
     check 'kept: default.rules' out_has '  ~/.codex/rules/default.rules (we never change it)'
     check 'Codex: lost folder' out_has 'These writable folders get lost with the profile: /data/a b.'
@@ -2279,7 +2311,7 @@ Please confirm (you will be able to approve/deny individual steps) [Y/n] '
     check 'Codex: kept settings' out_has 'These settings stay as they are: approval_policy = "on-request", approvals_reviewer = "user", features.network_proxy = true.'
     check 'Codex: trust' out_has 'Codex can ask again for the trust of your other hooks'
     check 'no diff' no_diff
-    if [ "$version" = now ]; then home_is_back; else home_is_back '.claude/CLAUDE.md '; fi
+    if [ "$version" = now ] || [ "$version" = v1.5 ]; then home_is_back; else home_is_back '.claude/CLAUDE.md '; fi
     check 'temporary files removed' tmp_is_clean
     # The summary agrees with the real changes.
     printf '%s\n' "$OUT" | state named "$H" >"$WORK/named"
@@ -2366,13 +2398,13 @@ uninstall_run "$YES"
 check 'says why' out_has '~/.claude/settings.local.json names workers.py, and the uninstaller never changes this file. Delete that entry first'
 check 'the script stays' [ -f "$H/.claude/hooks/workers.py" ]
 
-# 10 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
-for no in 1 2 3 4 5 6 7 8 9 10; do
+# 11 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
+for no in 1 2 3 4 5 6 7 8 9 10 11; do
     begin "uninstall: no only at step $no"
     installed_home
-    uninstall_run "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 11)]))' "$no")"
+    uninstall_run "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 12)]))' "$no")"
     check 'exit 0' status_is 0
-    check '10 questions' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 10 ]
+    check '11 questions' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 11 ]
     check 'something stays' out_has 'Kept, because you did not answer "y"'
     check 'no entry without its script' healthy "$H"
     uninstall_run "$YES"
@@ -2456,6 +2488,11 @@ done
 begin 'uninstall: files that are not ours stay'
 installed_home
 printf '# my guard\n' >"$H/.claude/hooks/guard.py"
+# shellcheck disable=SC2016 # Claude Code expands the variable
+"$PYTHON" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+d["hooks"]["PreToolUse"].append({"hooks": [{"type": "command", "command": "python3 \"$HOME/.claude/hooks/guard.py\""}]})
+json.dump(d, open(sys.argv[1], "w"))' "$H/.claude/settings.json"
 printf 'my text\n' >"$H/.claude/CLAUDE.md"
 printf 'my settings\n' >"$H/.codex/worker.config.toml"
 printf 'mine\n' >"$H/.claude/claude-code-setup/mine.txt"
@@ -2502,7 +2539,7 @@ installed_home
 import json, sys
 p = sys.argv[1] + "/.claude/settings.json"
 d = json.load(open(p))
-ours = [e for e in d["hooks"]["PreToolUse"] if "guard.py" in json.dumps(e)][0]
+ours = [e for e in d["hooks"]["PreToolUse"] if "guard.sh" in json.dumps(e)][0]
 ours["hooks"].append({"type": "command", "command": "added"})  # in the same entry as our hook
 d["permissions"]["deny"].append("Read(~/.mine)")
 d["env"]["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "0"
@@ -2523,7 +2560,7 @@ assert d["permissions"]["deny"] == ["WebFetch", "Read(~/.mine)"] and d["env"] ==
 for line in 'sandbox_mode = "read-only"' 'approval_policy = "never"' '# my last comment' '[[hooks.Stop]]' 'command = "stop"' 'command = "mine"'; do
     check "config.toml: $line" has_line "$H/.codex/config.toml" "$line"
 done
-check 'config.toml: nothing of ours' [ "$(grep -cE 'lead|guard\.py|update_check|claude-code-setup' "$H/.codex/config.toml")" -eq 0 ]
+check 'config.toml: nothing of ours' [ "$(grep -cE 'lead|guard\.(py|sh)|update_check|claude-code-setup' "$H/.codex/config.toml")" -eq 0 ]
 check 'names the lost folders' out_has 'These writable folders get lost with the profile: ~/extra, /data/a b.'
 check 'names the other lost settings' out_has 'These settings of the profile also get lost: network.domains.bad.example = "deny".'
 check 'names the sandbox that applies' out_has 'Codex then uses your sandbox_mode = "read-only".'
@@ -2657,7 +2694,7 @@ installed_project() {
     state save "$P" "$WORK/after$case_no"
     URL='file:///no-download'
 }
-for version in now v1.2 v1.3 v1.4; do
+for version in now v1.2 v1.3 v1.4 v1.5; do
     project "uninstall: $version"
     source="$ROOT"
     if [ "$version" != now ]; then
@@ -2667,7 +2704,7 @@ for version in now v1.2 v1.3 v1.4; do
     installed_project "$source"
     [ "$version" = now ] || URL="file://$SRC" # for the old texts
     count=$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)
-    for answers in n ',,,,,,'; do
+    for answers in n ',,,,,,,'; do
         in_project_remove "$answers"
         check "'$answers': no change" unchanged "$P" "$WORK/after$case_no"
     done
@@ -2685,7 +2722,9 @@ text'
     check 'kept: the import' out_has '  CLAUDE.md: the import of AGENTS.md'
     check 'kept: .gitignore' out_has '  .gitignore: the line .claude/worktrees/'
     check 'next step' out_has 'Next step: Examine the changes and commit them.'
-    check 'four new backups in the Git folder' [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + 4)) ]
+    new=4
+    [ "$version" != now ] || new=5 # also .agents/hooks.json (ADR-44)
+    check "$new new backups in the Git folder" [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + new)) ]
     check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
     check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]
     printf '%s\n' "$OUT" | state named "$P" >"$WORK/named"
@@ -2695,15 +2734,15 @@ text'
     check 'second run' out_has "$NOTHING"
 done
 
-for no in 1 2 3 4 5 6; do
+for no in 1 2 3 4 5 6 7; do
     project "uninstall: no only at step $no"
     installed_project
-    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 7)]))' "$no")"
+    in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 8)]))' "$no")"
     check 'exit 0' status_is 0
     check 'no entry without its script' healthy "$P"
     # After "no" for an entry of guard.sh, the shared guard stays, and comes in the second run.
-    case $no in 1 | 3 | 4) steps=2 ;; *) steps=1 ;; esac
-    case $no in 1 | 3 | 4) check 'the shared guard stays' out_has 'The shared guard (an entry of an earlier step still uses it)' ;; esac
+    case $no in 1 | 3 | 4 | 5) steps=2 ;; *) steps=1 ;; esac
+    case $no in 1 | 3 | 4 | 5) check 'the shared guard stays' out_has 'The shared guard (an entry of an earlier step still uses it)' ;; esac
     in_project_remove "$YES"
     check "second run: $steps steps" [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq "$steps" ]
     check 'second run: the settings' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
@@ -2716,6 +2755,7 @@ in_project_remove "$YES"
 check 'exit 0' status_is 0
 check 'settings.json' content_is "$P/.claude/settings.json" '{}'
 check 'hooks.json' content_is "$P/.codex/hooks.json" '{}'
+check 'Antigravity: the file is deleted' missing "$P/.agents/hooks.json"
 check 'the section stays' grep -q '^## About this project$' "$P/AGENTS.md"
 check 'the block is removed' [ "$(grep -c 'inadarei-claude-code-setup' "$P/AGENTS.md")" -eq 0 ]
 
@@ -3261,9 +3301,8 @@ launcher_entries_ok() {
 import json, os, sys
 top = sys.argv[1]
 claude, codex = (json.load(open(os.path.join(top, f))) for f in (".claude/settings.json", ".codex/hooks.json"))
-def ours(tool, start, folder):
-    return {"matcher": "startup|resume" if start else {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}[tool],
-            "hooks": [{"type": "command", "command": 'sh "%s/.claude-code-setup/guard.sh" %s%s || exit 0' % (folder, tool, " start" if start else ""), "timeout": 10}]}
+OURS = json.loads(os.environ["PROJECT_ENTRIES"])
+ours = lambda tool, start, folder: OURS[tool][start]
 assert claude["hooks"]["PreToolUse"] == [{"hooks": [{"type": "command", "command": "p"}]}, ours("claude", False, "${CLAUDE_PROJECT_DIR}")], claude
 assert claude["hooks"]["SessionStart"] == [ours("claude", True, "${CLAUDE_PROJECT_DIR}")], claude
 assert codex["hooks"] == {"Stop": [], "PreToolUse": [ours("codex", False, "$(git rev-parse --show-toplevel)")], "SessionStart": [ours("codex", True, "$(git rev-parse --show-toplevel)")]}, codex
@@ -3337,6 +3376,85 @@ in_project_remove "$YES"
 check 'exit 1' status_is 1
 check 'says why' out_has 'The shared guard: .claude/settings.local.json or .codex/config.toml starts .claude-code-setup/guard.sh'
 check 'the launcher stays' [ -f "$P/.claude-code-setup/guard.sh" ]
+
+# ---- The home entries never block (ADR-43) ----
+
+# codex_entries_ok <config.toml>: one entry of guard.sh for the calls and one for the start, and no old one.
+codex_entries_ok() { [ "$(grep -c 'guard\.sh codex || exit 0"$' "$1")" -eq 1 ] && [ "$(grep -c 'guard\.sh codex start | grep \. || printf' "$1")" -eq 1 ] && ! grep -q 'guard\.py' "$1"; }
+
+for version in v1.0 v1.3 v1.5; do
+    [ "$OLD" = yes ] || continue
+    begin "home entries: upgrade from $version"
+    installed_home "file://$WORK/$version" "$WORK/$version/installer.sh"
+    check 'before: the entry blocks' grep -q '"onFailure": "block"' "$H/.claude/settings.json"
+    URL="file://$WORK/now"
+    run_tty 'n,n,n,n,n,n,n,n,n,n'
+    check 'no: the old entry and its script stay' grep -q '"onFailure": "block"' "$H/.claude/settings.json"
+    check 'no: no entry without its script' healthy "$H"
+    run_tty "$YES"
+    check 'exit 0' status_is 0
+    check 'question: Claude Code' out_has '  - remove our old guard hook: it blocked each tool call if the guard could not run. The new entries never block'
+    check 'question: Codex' out_has '  - the guard hook: a new command. It never blocks a tool call if the guard cannot run'
+    check 'question: Codex, start check' out_has '  - the start check: a warning if the guard cannot run (a new hook)'
+    check 'Claude Code' hook_ok "$H/.claude/settings.json"
+    check 'Codex' codex_entries_ok "$H/.codex/config.toml"
+    check 'Codex: the entry has the same position' [ "$(grep -c '^\[\[hooks.PreToolUse\]\]$' "$H/.codex/config.toml")" -eq 2 ]
+    check 'Codex: the trust' out_has "$TRUST"
+    for f in .claude .codex .pi/agent; do check "launcher: $f" cmp -s "$ROOT/hooks/guard.sh" "$H/$f/claude-code-setup/guard.sh"; done
+    check 'no entry without its script' healthy "$H"
+    run_tty "$YES"
+    check 'second run: up to date' out_has "$UPTODATE"
+    uninstall_run "$YES"
+    check 'uninstall: exit 0' status_is 0
+    # Version 1.0 also added "ask first" rules. Their removal leaves an empty list.
+    [ "$version" = v1.0 ] || check 'uninstall: settings.json has the old values' same_json "$WORK/settings$case_no.json" "$H/.claude/settings.json"
+    check 'uninstall: config.toml' content_is "$H/.codex/config.toml" "$codex_after"
+    for f in .claude .codex .pi/agent; do check "uninstall: $f" missing "$H/$f/claude-code-setup"; done
+done
+
+begin 'home entries: the old and the new entry together are removed'
+installed_home
+"$PYTHON" - "$H/.claude/settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["hooks"]["PreToolUse"].insert(0, {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/guard.py"', "timeout": 10, "onFailure": "block"}]})
+json.dump(d, open(sys.argv[1], "w"))
+PY
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+home_is_back
+
+begin 'home entries: a missing launcher does not stop the removal'
+installed_home
+rm "$H/.claude/claude-code-setup/guard.sh" "$H/.codex/claude-code-setup/guard.sh"
+printf '{"next": 1, "machines": {}, "told": {}}\n' >"$H/.claude/claude-code-setup/machines.json"
+uninstall_run "$YES"
+check 'exit 0' status_is 0
+home_is_back
+
+for text in '' '<html>error</html>' 'if then'; do
+    begin "home entries: the downloaded guard.sh is '$text'"
+    mkdir -p "$H/.claude" "$H/.codex" "$H/.pi/agent"
+    cp -R "$SRC" "$H/bad"
+    printf '%s' "$text" >"$H/bad/hooks/guard.sh"
+    URL="file://$H/bad"
+    run_notty
+    check 'exit 1' status_is 1
+    check 'no settings.json' missing "$H/.claude/settings.json"
+    check 'no config.toml' missing "$H/.codex/config.toml"
+    check 'no extension' missing "$H/.pi/agent/$PIEXT"
+done
+
+if [ "$OLD" = yes ]; then
+    project 'home entries: a project gets the new start check from v1.5'
+    installed_project "$WORK/v1.5"
+    URL="file://$WORK/now"
+    in_project "$YES"
+    check 'exit 0' status_is 0
+    check 'question' out_has '  - remove our old start check: it gave no warning if guard.sh was missing'
+    check 'the entries' launcher_entries_ok "$P"
+    up_to_date
+fi
 
 # ---- The answers ----
 

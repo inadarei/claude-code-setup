@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Worker cleanup in Herdr for claude-code-setup (ADR-43). Only the lead in Claude Code uses it.
+"""Worker cleanup in Herdr for claude-code-setup (ADR-45). Only the lead in Claude Code uses it.
 
 hook: the UserPromptSubmit hook. It reads the saved result, gives a note one time for each event, and starts a refresh
 in the background if the result is old. It never starts git or hc.

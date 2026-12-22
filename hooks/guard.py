@@ -7,8 +7,9 @@ Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets n
 Codex: the secret files, and the limits of a worker (ADR-35). For the other limits of a Codex lead, the sandbox and the command rules ask.
 Pi (argument "pi"): the same limits as Claude Code, and the secret files in its file tools. Each call gets an answer (ADR-34).
 Claude Code: secret files only in shell commands (ADR-37). Its permission rules protect them in the file tools.
+Antigravity (argument "agy"): the same limits as Claude Code, and the secret files in its file tools. A sub-agent is a worker (ADR-44).
 """
-import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
+import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys, time
 
 
 def join(words):
@@ -16,7 +17,7 @@ def join(words):
     return " ".join(shlex.quote(word) for word in words)
 
 
-CODEX, PI = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"]
+CODEX, PI, AGY = sys.argv[1:] == ["codex"], sys.argv[1:] == ["pi"], sys.argv[1:] == ["agy"]
 ASK_FIRST = {"sudo", "brew"}
 SUDO_VALUES = {"-u", "-g", "-p", "-h", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user", "--group"}
 STARTERS = {"arch", "caffeinate", "setsid", "stdbuf", "watch"}  # only for ASK_FIRST
@@ -54,6 +55,8 @@ GROUPS = {"{": "}", "if": "fi", "while": "done", "until": "done", "for": "done",
 TRANSFERS = {"curl", "wget", "tar", "unzip", "rsync", "scp", "awk", "gawk"}
 RSYNC_VALUES = {"--" + n for n in ("exclude include filter exclude-from include-from files-from rsh rsync-path backup-dir suffix chmod chown temp-dir partial-dir compare-dest copy-dest "
                                    "link-dest log-file out-format bwlimit timeout port max-size min-size max-delete password-file info debug").split()}
+MACHINES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "claude-code-setup", "machines.json")  # from update_check.py (ADR-43)
+INSTALL = "curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
 DELEGATE = "Give the work to a worker. If one is running, send it with `hc send <name>`. If not, start one."
 
 
@@ -401,7 +404,8 @@ def lead_shell(command, cwd):
             model = option(args, "--model", "-m")
             if name == "claude" and ("AGENT_ROLE=worker" not in extra or not model):
                 return "deny", "Start a worker with its role and its model. Use: env AGENT_ROLE=worker claude --model <model> --permission-mode auto \"<task>\""
-            ask = ask or ("ask", "Start sub-agent %s | %s | model %s" % (option(extra, "--name") or "", name if name in AGENTS else what, model or "default"))
+            machine = option(extra, "--on")
+            ask = ask or ("ask", "Start sub-agent %s%s | %s | model %s" % (option(extra, "--name") or "", " on " + machine if machine else "", name if name in AGENTS else what, model or "default"))
             continue
         if merges_pr(name, args):
             return "deny", "The lead cannot merge a PR. Only the owner merges"
@@ -410,6 +414,25 @@ def lead_shell(command, cwd):
         if changes_code(name, args, cwd):
             return "deny", "The lead cannot change files: %s. %s" % (what, DELEGATE)
     return ask
+
+
+def machine_note(event):
+    """A note for the model if the lead starts an agent on a machine with no setup or an old version. One time a day for each machine (ADR-43)."""
+    with open(MACHINES, encoding="utf-8") as f:
+        saved = json.load(f)
+    command = event["tool_input"]["command"]
+    names = {option(extra, "--on") for name, args, extra in split(command if isinstance(command, str) else join(command)) if starts_agent(name, args)}
+    today = time.strftime("%Y-%m-%d")
+    told = saved["told"] if isinstance(saved.get("told"), dict) else {}
+    good = {n for n, p in saved["machines"].items() if re.fullmatch(r"[\w.-]{1,64}", n) and re.fullmatch(r"no setup|version [0-9.]+", str(p))}  # as load_machines() in update_check.py
+    due = sorted(n for n in names & good if told.get(n) != today)
+    if not due:
+        return None
+    temporary = "%s.%d" % (MACHINES, os.getpid())
+    with open(temporary, "w", encoding="utf-8") as f:  # first: if the date cannot be saved, there is no note
+        json.dump(dict(saved, told=dict(told, **{n: today for n in due})), f)
+    os.replace(temporary, MACHINES)
+    return "Tell the owner once: at the last check, the setup was missing or old on %s. Install it there: %s" % (", ".join("%s (%s)" % (n, saved["machines"][n]) for n in due), INSTALL)
 
 
 def worker_shell(command, cwd):
@@ -567,10 +590,41 @@ def decide_pi(event):
             return "deny", "This glob can match a secret file. Use a smaller glob, or no glob"
 
 
+def agy_worker(event):
+    """AGENT_ROLE=worker, or a built-in sub-agent: its rootConversationId is a different conversation."""
+    root = event.get("rootConversationId")
+    return os.environ.get("AGENT_ROLE") == "worker" or bool(root and root != event.get("conversationId"))
+
+
+def decide_agy(event):
+    call, cwd = event["toolCall"], event.get("cwd") or (event.get("workspacePaths") or [os.getcwd()])[0]
+    tool, data = call["name"], call.get("args") or {}
+    claude = {"cwd": cwd, "agent_id": "subagent" * agy_worker(event)}  # decide() sees a sub-agent as a worker
+    if tool == "run_command":
+        return decide(dict(claude, tool_name="Bash", tool_input={"command": data["CommandLine"]}))
+    if tool in {"invoke_subagent", "define_subagent"}:
+        if agy_worker(event):
+            return "deny", "A worker cannot start an agent"
+        agents = data.get("Subagents") or [data]  # the documentation has a list; agy 1.6.1 sent one sub-agent directly
+        return "ask", " | ".join("Start sub-agent: %s | %s | model %s" % (a.get("Role") or a.get("name") or "", a.get("TypeName") or tool, a.get("Model") or "same as the lead") for a in agents)
+    paths = [data[k] for k in ("Path", "TargetFile", "AbsolutePath", "SearchPath", "SearchDirectory", "DirectoryPath") if isinstance(data.get(k), str)] + list(data.get("ImagePaths") or [])
+    if any(is_secret(p, cwd) for p in paths):
+        return SECRET_REFUSED
+    if tool == "grep_search" and os.path.isdir(os.path.join(cwd, os.path.expanduser(paths[0]))):  # it also reads .env files (ADR-38)
+        globs = data.get("Includes") or []
+        globs = [globs] if isinstance(globs, str) else list(globs)
+        if any(aims_at_secret(g, [os.path.join(cwd, os.path.expanduser(paths[0]))]) for g in globs):
+            return "deny", "This glob can match a secret file. Use a smaller glob, or no glob"
+        return "allow", "The guard excludes the .env files from this search", {"Includes": globs + ["!**/" + n for n in SECRET_NAMES]}
+    if tool in {"write_file", "edit_file", "write_to_file", "replace_file_content"}:
+        return decide(dict(claude, tool_name="Edit", tool_input={"file_path": paths[0]}))
+
+
 def command_in(text):
     """Return the command of an event that the hook cannot read, without the folder or the description."""
     try:
-        return str(json.loads(text)["tool_input"]["command"])
+        event = json.loads(text)
+        return str(event["toolCall"]["args"]["CommandLine"] if AGY else event["tool_input"]["command"])
     except (ValueError, KeyError, TypeError):
         return text
 
@@ -589,14 +643,19 @@ def names_secret(text):
 if __name__ == "__main__":
     text = sys.stdin.buffer.read().decode("utf-8", "replace")
     try:
-        answer = (decide_codex if CODEX else decide_pi if PI else decide)(json.loads(text))
+        answer = (decide_codex if CODEX else decide_pi if PI else decide_agy if AGY else decide)(json.loads(text))
     except Exception as e:  # a command that the hook cannot read, or a defect
         worker = os.environ.get("AGENT_ROLE") == "worker"
+        if AGY:
+            try:
+                worker = agy_worker(json.loads(text))
+            except Exception:
+                pass
         if names_secret(text):
             answer = "deny", "The guard hook cannot read this command, and it contains the name of a secret file. Use a simple command"
         elif CODEX and not worker:
             answer = None
-        elif not worker and '"agent_id"' not in text:
+        elif not worker and (AGY or '"agent_id"' not in text):
             answer = "ask", "The guard hook cannot check this: %s" % e
         elif re.search(r"git\b.*\bpush|pr merge", text):
             answer = "deny", "The guard hook cannot read this. Run the push as a separate, simple command"
@@ -604,10 +663,25 @@ if __name__ == "__main__":
             answer = "ask", "The guard hook cannot read this command. It contains " + " and ".join(sorted(names_in(text)))
         else:
             answer = None
+    note = None
+    if not (answer and answer[0] == "deny") and os.environ.get("AGENT_ROLE") != "worker":
+        try:
+            note = machine_note(json.loads(text))
+        except Exception:  # no saved check, a different tool, or a damaged file
+            pass
     if PI and not answer:
         answer = "allow", ""
-    if answer:
-        output = {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}
-        if answer[2:]:
+    if AGY:
+        if answer and answer[2:]:  # the call continues with changed arguments (overwrite: a shallow merge into args)
+            print(json.dumps({"decision": "allow", "reason": answer[1], "overwrite": answer[2]}))
+        elif answer and answer[0] != "allow":  # no output: the call continues, with the usual permissions of Antigravity
+            print(json.dumps({"decision": "force_ask" if answer[0] == "ask" else "deny", "reason": answer[1]}))
+    elif answer or note:
+        output = {"hookEventName": "PreToolUse"}
+        if answer:
+            output.update(permissionDecision=answer[0], permissionDecisionReason=answer[1])
+        if answer and answer[2:]:
             output["updatedInput"] = answer[2]
+        if note:
+            output["additionalContext"] = note
         print(json.dumps({"hookSpecificOutput": output}))

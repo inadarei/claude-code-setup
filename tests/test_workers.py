@@ -1,4 +1,4 @@
-"""Tests for hooks/workers.py (ADR-43). A fake hc on PATH, real Git repositories with a bare origin, and a temporary HOME.
+"""Tests for hooks/workers.py (ADR-45). A fake hc on PATH, real Git repositories with a bare origin, and a temporary HOME.
 No test starts the real hc."""
 import json, os, shutil, stat, subprocess, sys, tempfile, time, unittest
 
