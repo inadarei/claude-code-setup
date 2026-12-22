@@ -367,6 +367,16 @@ Numbers that are missing here are in "Replaced decisions".
 - **Workers:** No change. They get nothing.
 - **Alternatives:** A note in each session: too much. A note at the first session of the day at each hour: a session at 8:00 for a quick task would use up the day.
 
+### ADR-43: The setup never stops the work of the owner
+
+- **Date:** 2026-12-21
+- **Status:** Accepted. The implementation is the work of issue #26.
+- **Context:** The owner set a main principle: the setup is useful, but not necessary. A spike on a Herdr machine without the setup ([`spikes/remote-without-setup.md`](spikes/remote-without-setup.md)) found: a home installation with no `guard.py` blocks each guarded tool call (exit 2 and `onFailure: "block"`). A project installation with no `guard.sh` gives no warning. A worker on a different machine does not start with the standard command, and it has no protection.
+- **Decision:** If a part of the setup is missing, damaged, or cannot run (no file, no `python3`, a crash, a timeout), the tool call continues. The session gets one warning at its start, with the command that installs or repairs the setup. This applies to Claude Code, Codex, Pi, and Antigravity, in the home folder and in a project. Only a guard that operates refuses a call or asks a question.
+- **Workers on a different machine:** The documented command sets `PATH`, and the task gives the full address of the lead (`<machine>/<terminal>`). The question of the guard for a worker start names the machine. A daily check in the background finds the machines with no setup or an old version. The lead then gets a note one time a day for each such machine, with the install command.
+- **Replaces:** the fail-closed part of ADR-35 (Codex, home) and of ADR-37 (`onFailure: "block"` in Claude Code, and the Pi extension). The other parts of these ADRs stay in force.
+- **Accepted risk:** A broken guard allows calls that a working guard refuses. The warning at the session start tells the owner.
+
 ## Replaced decisions
 
 Do not use these solutions again without a new reason. The full text is in the Git history of `docs/`.
