@@ -89,6 +89,8 @@ hc run --bg --on <machine> --name <short-name> --cwd <repo on that machine> sh -
 
 Write your full address, for example `mac/t59`. There, `t59` alone is a different terminal.
 
+For Codex or Pi, use its command from above in this form, and put the folder of that program on that machine in `PATH`.
+
 If you do not run in Herdr, use the built-in sub-agent tool of your runtime. Start the task with "You are a worker." Codex is different: its sub-agent has the limits of the lead and cannot write code. Start a separate process, request escalation, and read the result file:
 
 ```sh
