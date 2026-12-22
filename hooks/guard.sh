@@ -13,7 +13,7 @@ option=""
 case "$folder" in
     */.claude-code-setup) option=" -s -- --project" ;;
     # In the home folder, Claude Code and Codex have guard.py in hooks/.
-    *) [ -f "$guard" ] || guard="$folder/../hooks/guard.py" ;;
+    *) [ "$harness" = pi ] || [ -f "$guard" ] || guard="$folder/../hooks/guard.py" ;;
 esac
 
 has_python() {

@@ -247,6 +247,13 @@ class Home(Launcher):
 
     test_python_3_6_and_3_7 = None  # the same guard.py
 
+    def test_pi_does_not_use_a_guard_of_the_hooks_folder(self):
+        folder = self.case(guard=None)
+        write(folder + "/.pi/agent/hooks/guard.py", GOOD)
+        path = path_with("/bin/sh", True)
+        self.assertEqual(call(folder, "/bin/sh", path, "pi"), "warning: guard.py does not work")
+        self.assertEqual(call(folder, "/bin/sh", path, "pi", "cat .env"), "continue")
+
     def test_a_project_does_not_use_a_guard_of_its_own_hooks_folder(self):
         folder = project()
         os.mkdir(folder + "/hooks")
