@@ -9,7 +9,7 @@ Pi (argument "pi"): the same limits as Claude Code, and the secret files in its 
 Claude Code: secret files only in shell commands (ADR-37). Its permission rules protect them in the file tools.
 Antigravity (argument "agy"): the same limits as Claude Code, and the secret files in its file tools. A sub-agent is a worker (ADR-44).
 """
-import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys
+import fnmatch, glob, json, os, re, shlex, shutil, subprocess, sys, time
 
 
 def join(words):
@@ -55,6 +55,8 @@ GROUPS = {"{": "}", "if": "fi", "while": "done", "until": "done", "for": "done",
 TRANSFERS = {"curl", "wget", "tar", "unzip", "rsync", "scp", "awk", "gawk"}
 RSYNC_VALUES = {"--" + n for n in ("exclude include filter exclude-from include-from files-from rsh rsync-path backup-dir suffix chmod chown temp-dir partial-dir compare-dest copy-dest "
                                    "link-dest log-file out-format bwlimit timeout port max-size min-size max-delete password-file info debug").split()}
+MACHINES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "claude-code-setup", "machines.json")  # from update_check.py (ADR-43)
+INSTALL = "curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
 DELEGATE = "Give the work to a worker. If one is running, send it with `hc send <name>`. If not, start one."
 
 
@@ -402,7 +404,8 @@ def lead_shell(command, cwd):
             model = option(args, "--model", "-m")
             if name == "claude" and ("AGENT_ROLE=worker" not in extra or not model):
                 return "deny", "Start a worker with its role and its model. Use: env AGENT_ROLE=worker claude --model <model> --permission-mode auto \"<task>\""
-            ask = ask or ("ask", "Start sub-agent %s | %s | model %s" % (option(extra, "--name") or "", name if name in AGENTS else what, model or "default"))
+            machine = option(extra, "--on")
+            ask = ask or ("ask", "Start sub-agent %s%s | %s | model %s" % (option(extra, "--name") or "", " on " + machine if machine else "", name if name in AGENTS else what, model or "default"))
             continue
         if merges_pr(name, args):
             return "deny", "The lead cannot merge a PR. Only the owner merges"
@@ -411,6 +414,25 @@ def lead_shell(command, cwd):
         if changes_code(name, args, cwd):
             return "deny", "The lead cannot change files: %s. %s" % (what, DELEGATE)
     return ask
+
+
+def machine_note(event):
+    """A note for the model if the lead starts an agent on a machine with no setup or an old version. One time a day for each machine (ADR-43)."""
+    with open(MACHINES, encoding="utf-8") as f:
+        saved = json.load(f)
+    command = event["tool_input"]["command"]
+    names = {option(extra, "--on") for name, args, extra in split(command if isinstance(command, str) else join(command)) if starts_agent(name, args)}
+    today = time.strftime("%Y-%m-%d")
+    told = saved["told"] if isinstance(saved.get("told"), dict) else {}
+    good = {n for n, p in saved["machines"].items() if re.fullmatch(r"[\w.-]{1,64}", n) and re.fullmatch(r"no setup|version [0-9.]+", str(p))}  # as load_machines() in update_check.py
+    due = sorted(n for n in names & good if told.get(n) != today)
+    if not due:
+        return None
+    temporary = "%s.%d" % (MACHINES, os.getpid())
+    with open(temporary, "w", encoding="utf-8") as f:  # first: if the date cannot be saved, there is no note
+        json.dump(dict(saved, told=dict(told, **{n: today for n in due})), f)
+    os.replace(temporary, MACHINES)
+    return "Tell the owner once: at the last check, the setup was missing or old on %s. Install it there: %s" % (", ".join("%s (%s)" % (n, saved["machines"][n]) for n in due), INSTALL)
 
 
 def worker_shell(command, cwd):
@@ -641,6 +663,12 @@ if __name__ == "__main__":
             answer = "ask", "The guard hook cannot read this command. It contains " + " and ".join(sorted(names_in(text)))
         else:
             answer = None
+    note = None
+    if not (answer and answer[0] == "deny") and os.environ.get("AGENT_ROLE") != "worker":
+        try:
+            note = machine_note(json.loads(text))
+        except Exception:  # no saved check, a different tool, or a damaged file
+            pass
     if PI and not answer:
         answer = "allow", ""
     if AGY:
@@ -648,8 +676,12 @@ if __name__ == "__main__":
             print(json.dumps({"decision": "allow", "reason": answer[1], "overwrite": answer[2]}))
         elif answer and answer[0] != "allow":  # no output: the call continues, with the usual permissions of Antigravity
             print(json.dumps({"decision": "force_ask" if answer[0] == "ask" else "deny", "reason": answer[1]}))
-    elif answer:
-        output = {"hookEventName": "PreToolUse", "permissionDecision": answer[0], "permissionDecisionReason": answer[1]}
-        if answer[2:]:
+    elif answer or note:
+        output = {"hookEventName": "PreToolUse"}
+        if answer:
+            output.update(permissionDecision=answer[0], permissionDecisionReason=answer[1])
+        if answer and answer[2:]:
             output["updatedInput"] = answer[2]
+        if note:
+            output["additionalContext"] = note
         print(json.dumps({"hookSpecificOutput": output}))

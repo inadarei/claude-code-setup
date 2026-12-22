@@ -46,6 +46,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 |---|---|---|
 | Claude Code | `AGENTS.md` | `~/.claude/CLAUDE.md` |
 | Claude Code | `hooks/guard.py` | `~/.claude/hooks/guard.py` |
+| Claude Code | `hooks/guard.sh` | `~/.claude/claude-code-setup/guard.sh` |
 | Claude Code | `hooks/update_check.py` | `~/.claude/hooks/update_check.py` |
 | Claude Code | `VERSION` | `~/.claude/claude-code-setup/version` |
 | Claude Code | The hook entries, "never read" rules for secrets, and the agent teams variable | Added to `~/.claude/settings.json`. The installer also removes two old `ask` rules (see "The guard hook"). All other settings stay. |
@@ -53,11 +54,13 @@ The installer writes a file only if the configuration folder of the tool exists:
 | Codex | `codex/worker.config.toml` | `~/.codex/worker.config.toml` |
 | Codex | `codex/claude-code-setup.rules` | `~/.codex/rules/claude-code-setup.rules` |
 | Codex | `hooks/guard.py` | `~/.codex/hooks/guard.py` |
+| Codex | `hooks/guard.sh` | `~/.codex/claude-code-setup/guard.sh` |
 | Codex | `hooks/update_check.py` | `~/.codex/hooks/update_check.py` |
 | Codex | `VERSION` | `~/.codex/claude-code-setup/version` |
 | Codex | The lead profile and the two hook entries | Added to `~/.codex/config.toml`. All other settings stay. |
 | Pi | `AGENTS.md` | `~/.pi/agent/AGENTS.md` (or `$PI_CODING_AGENT_DIR/AGENTS.md`) |
 | Pi | `hooks/guard.py` | `~/.pi/agent/claude-code-setup/guard.py` |
+| Pi | `hooks/guard.sh` | `~/.pi/agent/claude-code-setup/guard.sh` |
 | Pi | `hooks/update_check.py` | `~/.pi/agent/claude-code-setup/update_check.py` |
 | Pi | `VERSION` | `~/.pi/agent/claude-code-setup/version` |
 | Pi | `pi/inadarei-claude-code-setup.ts` | `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` |
@@ -71,7 +74,7 @@ The installer writes a file only if the configuration folder of the tool exists:
 
 If a file exists, the installer does this:
 
-- **`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
+- **`guard.py`, `guard.sh`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version:** It replaces them with no question and no backup. Do not change these files, because your changes are lost. If the download is empty or damaged, the installed file stays.
 - **`settings.json`, `config.toml`, and `hooks.json`:** It shows a short list of what it adds, changes, or removes, and asks first. In `settings.json`, it adds entries and removes only the two `ask` rules of earlier versions. In `config.toml`, it can also change or replace old sandbox and approval settings. All other settings stay.
 - **`CLAUDE.md` and `AGENTS.md`:** Your own text always stays. Our instructions are in one block between two marker comments, and the installer changes only our lines. If you have no block, it adds one at the end of the file. If the file has our text from version 1.3 or earlier, it removes only those lines and shows which lines of yours stay. Write your text outside the block. If you write in the block, an update keeps your lines and moves them out, directly before the block.
 - **`worker.config.toml`:** It asks before it overwrites the file. It does not ask if the file is already identical.
@@ -119,7 +122,7 @@ The hook keeps the lead agent (your usual session) away from the code:
 
 Earlier versions used the rules `Bash(sudo *)` and `Bash(brew *)` in `permissions.ask` for this. They also opened a prompt for text, so the installer removes them. If you have the rule `Bash(brew *)` or `Bash(sudo *)` in `permissions.allow` in `~/.claude/settings.json`, the hook does not ask for that command.
 
-The hook prevents mistakes. It is not a security boundary, and unusual commands can pass ([the limits](docs/requirements.md#limits-of-the-check-of-shell-commands)). It needs `python3` and Claude Code 2.1.295 or later. Without `python3`, the installer does not install it. Open Claude Code sessions can get the hook immediately.
+The hook prevents mistakes. It is not a security boundary, and unusual commands can pass ([the limits](docs/requirements.md#limits-of-the-check-of-shell-commands)). It needs `python3` and Claude Code 2.1.295 or later. Without `python3`, the installer does not install it. If the guard later cannot run, it blocks nothing: you see one warning when a session starts, with the command that repairs it. Open Claude Code sessions can get the hook immediately.
 
 To remove the hook, see [Uninstall](#uninstall). After the removal, this setup does not ask before `sudo` and `brew` any more. To get a prompt, add your own `ask` rules.
 
@@ -148,14 +151,16 @@ When a Claude Code, Codex, or Pi session starts, you see one line if a newer ver
 
 The check reads the file [`VERSION`](VERSION) from GitHub, not more than once in 3 hours. It sends no data about you, your project, or your version. If you are offline, it does nothing. Workers do not check.
 
+If you use Herdr with other machines, the check also reads the version of this setup on each connected machine, one time a day in the background. The agent then tells you which machines have no setup or an old version. It never installs something there.
+
 To turn the check off, set the environment variable `CLAUDE_CODE_SETUP_NO_UPDATE_CHECK=1`, for example in `env` in `~/.claude/settings.json`. For Codex and Pi, set it in your shell profile. `pi --offline` and `PI_OFFLINE=1` also turn the check off.
 
 To remove only the check from Claude Code:
 
 1. In `~/.claude/settings.json`, delete the `SessionStart` entry whose command contains `update_check.py`.
-2. Delete `~/.claude/hooks/update_check.py` and the folder `~/.claude/claude-code-setup`.
+2. Delete `~/.claude/hooks/update_check.py`. In `~/.claude/claude-code-setup`, delete `version`, `update-check.json`, and `machines.json`, but keep `guard.sh`: it starts the guard.
 
-To remove only the check from Codex, delete the `hooks.SessionStart` entry with `update_check.py` from `~/.codex/config.toml`. Then delete `~/.codex/hooks/update_check.py` and the folder `~/.codex/claude-code-setup`.
+To remove only the check from Codex, delete the `hooks.SessionStart` entry with `update_check.py` from `~/.codex/config.toml`. Then delete `~/.codex/hooks/update_check.py`, and the same three files in `~/.codex/claude-code-setup`.
 
 To remove only the check from Pi, delete `~/.pi/agent/claude-code-setup/update_check.py`. The guard continues to operate.
 
@@ -175,20 +180,20 @@ A worker starts with `-p worker` and `AGENT_ROLE=worker` (see `AGENTS.md`). It n
 
 **Manual step:** Codex does not run a new hook until you trust it. After the installation, start `codex` one time. It shows "Hooks need review". Select "Trust all and continue". Do this before you start a worker, because a worker stops at the same question.
 
-If you already trust the `guard.py` hook, a new version of `guard.py` needs no step. A new hook entry needs the trust one time.
+If you already trust our hooks, a new version of `guard.py` or `guard.sh` needs no step. A new or changed hook entry needs the trust one time. After an update from version 1.5 or earlier, trust the hooks one more time.
 
 Three limits:
 
 - `codex exec` gives no message if a hook is not trusted. It continues without the hook.
 
 - In some prompts, Codex has the option "don't ask again". This option writes a permanent rule to `~/.codex/rules/default.rules`. Do not select it for general commands such as `python3`.
-- If the hook fails or is not trusted, Codex continues without it. But if the file `guard.py` is missing, Codex blocks each tool call. Use branch protection on GitHub for strong protection of `main`.
+- If the hook fails or is not trusted, Codex continues without it. Use branch protection on GitHub for strong protection of `main`.
 
 To remove the Codex part, see [Uninstall](#uninstall).
 
 ## Pi
 
-[Pi](https://pi.dev) gets the same limits as Claude Code: for the lead, for the workers, for `sudo` and `brew`, and for the secrets. Pi has no permission system, so our extension sends each tool call to `guard.py`. It needs `python3`. If the guard cannot answer, the extension blocks the call and tells you why.
+[Pi](https://pi.dev) gets the same limits as Claude Code: for the lead, for the workers, for `sudo` and `brew`, and for the secrets. Pi has no permission system, so our extension sends each tool call to `guard.py`. It needs `python3`. If the guard cannot run, the call continues and you see one warning.
 
 After the installation, start Pi again, or enter `/reload`.
 
@@ -226,10 +231,10 @@ Some things do not come back:
 - **Instructions that an earlier version replaced:** Version 1.3 and earlier replaced your `CLAUDE.md` or `AGENTS.md`. Find your old text in the backups adjacent to the file, for example `~/.claude/CLAUDE.md.backup.<date>`. Examine its contents before you use it.
 - **"Never read" rules and agent teams:** If you had some of these settings before the installation, answer "no" for this step, or add them again.
 
-**Without `python3`,** the command cannot change the settings files. Do this manually, in this sequence, because an entry without its script blocks the tools:
+**Without `python3`,** the command cannot change the settings files. Do this manually, in this sequence, because in version 1.5 and earlier, an entry without its script blocks the tools:
 
-1. Claude Code: in `~/.claude/settings.json`, delete the entries with `guard.py` and `update_check.py`, and the rules in `permissions.deny` that you do not want.
-2. Codex: in `~/.codex/config.toml`, delete the entries with `guard.py` and `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables.
+1. Claude Code: in `~/.claude/settings.json`, delete the entries with `guard.sh`, `guard.py`, and `update_check.py`, and the rules in `permissions.deny` that you do not want.
+2. Codex: in `~/.codex/config.toml`, delete the entries with `guard.sh`, `guard.py`, and `update_check.py`, `default_permissions = "lead"`, and all `permissions.lead` tables.
 3. Pi: delete `~/.pi/agent/extensions/inadarei-claude-code-setup.ts` (in an early installation, `claude-code-setup.ts`).
    Antigravity: in `~/.gemini/config/hooks.json`, delete the key `inadarei-claude-code-setup`.
 4. Only then delete the scripts: `guard.py` and `update_check.py` in `~/.claude/hooks/` and `~/.codex/hooks/`, the folder `claude-code-setup` in `~/.claude`, `~/.codex`, `~/.pi/agent`, and `~/.gemini/config`, `~/.codex/rules/claude-code-setup.rules`, and `~/.codex/worker.config.toml`.

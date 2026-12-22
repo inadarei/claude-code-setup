@@ -11,6 +11,7 @@ EXTENSION = os.path.join(ROOT, "pi", "inadarei-claude-code-setup.ts")
 BASE = os.path.realpath(tempfile.mkdtemp(prefix=".pi-test-", dir=TESTS))  # not in /tmp: temporary files are free
 HOME, REPO, AGENT = (os.path.join(BASE, n) for n in ("home", "repo", "home/.pi/agent"))
 SECRET = "FALSE-SECRET"
+WARNING = "inadarei's Claude Code Setup: the guard is off, because %s. Agents can change code and push without the usual limits. Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
 
 
 def write(path, text="x\n"):
@@ -37,7 +38,10 @@ def setUpModule():
     os.makedirs(AGENT + "/claude-code-setup")
     os.makedirs(AGENT + "/extensions")
     shutil.copy(GUARD, AGENT + "/claude-code-setup/")
+    shutil.copy(os.path.join(ROOT, "hooks", "guard.sh"), AGENT + "/claude-code-setup/")
     shutil.copy(EXTENSION, AGENT + "/extensions/")
+    write(BASE + "/no-hc/hc", "#!/bin/sh\nexit 1\n")  # never the real hc of this computer
+    os.chmod(BASE + "/no-hc/hc", 0o755)
 
 
 def tearDownModule():
@@ -46,6 +50,7 @@ def tearDownModule():
 
 def environment(role=None, **more):
     env = {k: v for k, v in os.environ.items() if k not in {"AGENT_ROLE", "PI_CODING_AGENT_DIR"}}
+    env["PATH"] = BASE + "/no-hc:" + env["PATH"]
     return dict(env, HOME=HOME, PYTHONDONTWRITEBYTECODE="1", **({"AGENT_ROLE": role} if role else {}), **more)
 
 
@@ -146,10 +151,13 @@ DRIVER = """
 const { default: load } = await import(process.argv[2]);
 const { event, ui, answer } = JSON.parse(process.argv[3]);
 let handler, question;
-load({ on: (name, f) => { if (name === "tool_call") handler = f; } });
-const ctx = { cwd: process.argv[4], hasUI: ui, ui: { confirm: async (_, text) => { question = text; return answer; } } };
+const notes = [], warnings = [];
+console.error = (text) => warnings.push("stderr: " + text);
+load({ on: (name, f) => { if (name === "tool_call") handler = f; }, sendMessage: (message, options) => notes.push([message.content, options.deliverAs]) });
+const ctx = { cwd: process.argv[4], hasUI: ui, ui: { notify: (text) => warnings.push(text), confirm: async (_, text) => { question = text; return answer; } } };
 const result = await handler(event, ctx);
-console.log(JSON.stringify({ result, question, input: event.input }));
+const second = warnings.length ? await handler({ ...event, input: { ...event.input } }, ctx) : undefined;
+console.log(JSON.stringify({ result: result ?? second, question, input: event.input, notes, warnings }));
 """
 
 
@@ -236,10 +244,15 @@ console.log(JSON.stringify({ results, questions }));
     def test_changed_input(self):
         self.assertEqual(self.call("grep", {"pattern": "x"})["input"], {"pattern": "x", "glob": "!{.env,.env.local,.env.production}"})
 
-    def session(self, script, reason="startup", ui=True, stale=False, **env):
+    def session(self, script, reason="startup", ui=True, stale=False, guard=None, launcher=True, **env):
         write(BASE + "/session.mjs", SESSION_DRIVER)
         agent = BASE + "/session-agent"
         write(agent + "/claude-code-setup/update_check.py", script)
+        write(agent + "/claude-code-setup/guard.py", read(GUARD) if guard is None else guard)
+        if launcher:
+            write(agent + "/claude-code-setup/guard.sh", read(ROOT + "/hooks/guard.sh"))
+        elif os.path.exists(agent + "/claude-code-setup/guard.sh"):
+            os.unlink(agent + "/claude-code-setup/guard.sh")
         job = json.dumps({"reason": reason, "hasUI": ui, "stale": stale})
         r = subprocess.run([shutil.which("node"), BASE + "/session.mjs", AGENT + "/extensions/inadarei-claude-code-setup.ts", job], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment(**dict({"PI_CODING_AGENT_DIR": agent, "PI_OFFLINE": "0"}, **env)), timeout=30)
         self.assertEqual((r.returncode, r.stderr), (0, b""))
@@ -258,19 +271,52 @@ console.log(JSON.stringify({ results, questions }));
     def test_a_failed_update_check_gives_no_output(self):
         for script in ("", "print('x')", "print('null')", "def broken(", "raise SystemExit(1)"):
             self.assertEqual(self.session(script), "")
-        self.assertEqual(self.session("", PATH=BASE + "/no-folder"), "")
 
-    def test_a_guard_that_does_not_operate_blocks(self):
-        ls = {"command": "ls"}
-        self.blocked(self.call(data=ls, PATH=BASE + "/no-folder"), "ENOENT")
+    def test_one_warning_at_the_start(self):
+        """ADR-43: in each failure case, also without the update check (PI_OFFLINE)."""
+        shown = lambda **more: [json.loads(line) for line in self.session("", PI_OFFLINE="1", **more).splitlines()]
+        self.assertEqual(shown(), [])
+        self.assertEqual(shown(guard="def broken("), [[WARNING % "guard.py does not work", "warning"]])
+        self.assertEqual(shown(launcher=False), [[WARNING % "guard.sh is missing or damaged", "warning"]])
+        self.assertEqual(shown(PATH=BASE + "/no-folder"), [[WARNING % "guard.sh is missing or damaged", "warning"]])  # no sh
+        self.assertEqual(shown(guard="def broken(", ui=False), [])  # the first tool call gives it
+        self.assertEqual(shown(guard="def broken(", stale=True), [])
+
+    def test_a_note_about_a_machine(self):
+        agent = BASE + "/machine-agent"
+        shutil.copytree(AGENT, agent)
+        write(agent + "/claude-code-setup/machines.json", json.dumps({"machines": {"idspark": "no setup"}}))
+        start = {"command": "hc run --on idspark --name w env AGENT_ROLE=worker pi --model m x"}
+        out = self.call(data=start, agent=agent)
+        self.assertEqual(out["question"], "Start sub-agent w on idspark | pi | model m")
+        self.assertEqual(len(out["notes"]), 1)
+        self.assertIn("idspark (no setup)", out["notes"][0][0])
+        self.assertEqual(out["notes"][0][1], "steer")
+        self.assertEqual(self.call(data=start, agent=agent)["notes"], [])  # one time a day
+
+    def continues(self, out, why, ui=True):
+        """Two calls continue, and there is only one warning."""
+        self.assertNotIn("result", out)
+        self.assertEqual(len(out["warnings"]), 1, out)
+        self.assertEqual(out["warnings"][0].startswith("stderr: "), not ui)
+        self.assertIn("the guard is off, because it did not check a tool call: ", out["warnings"][0])
+        self.assertIn(why, out["warnings"][0])
+        self.assertTrue(out["warnings"][0].endswith("Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"))
+
+    def test_a_guard_that_does_not_operate_does_not_block(self):
+        rm = {"command": "rm src/a.py"}
+        self.continues(self.call(data=rm, PATH=BASE + "/no-folder"), "ENOENT")
         agent = BASE + "/bad-agent"
         shutil.copytree(AGENT + "/extensions", agent + "/extensions")
-        self.blocked(self.call(data=ls, agent=agent), "does not operate")  # no guard.py
+        self.continues(self.call(data=rm, agent=agent), "Command failed")  # no guard.sh
+        self.continues(self.call(data=rm, agent=agent, ui=False), "Command failed", ui=False)
+        write(agent + "/claude-code-setup/guard.sh", read(ROOT + "/hooks/guard.sh"))
+        self.continues(self.call(data=rm, agent=agent), "no correct answer")  # no guard.py
         for text, why in (("", "no correct answer"), ("print('x')", "no correct answer"), ("print('{}')", "no correct answer"), ("print('null')", "no correct answer"), ("print('{\"hookSpecificOutput\": {\"permissionDecision\": \"x\"}}')", "no correct answer"),
-                          ("raise SystemExit(1)", "does not operate"), ("def broken(", "does not operate"), ("import subprocess; subprocess.run(['sleep', '20'])", "too slow")):
+                          ("raise SystemExit(1)", "no correct answer"), ("def broken(", "no correct answer"), ("import subprocess; subprocess.run(['sleep', '20'])", "too slow")):
             with self.subTest(text):
                 write(agent + "/claude-code-setup/guard.py", text)
-                self.blocked(self.call(data=ls, agent=agent), why)
+                self.continues(self.call(data=rm, agent=agent), why)
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -545,11 +591,14 @@ class RealPi(unittest.TestCase):
         path = AGENT + "/claude-code-setup/guard.py"
         os.rename(path, path + ".off")
         try:
-            r, _ = self.pi([("bash", {"command": "echo ok-shell"}), ("read", {"path": "src/a.py"})], "worker")
+            for answer in (None, True):  # print mode, and with a user interface
+                r, _ = self.pi([("bash", {"command": "echo ok-shell"}), ("read", {"path": "src/a.py"})], "worker", answer=answer)
+                self.assertIn("ok-shell", r[0])
+                self.assertNotIn("guard", r[1])
         finally:
             os.rename(path + ".off", path)
-        for text in r:
-            self.assertIn("does not operate", text)
+        self.assertEqual(len(self.notified), 1)  # from the start check, or from the first call if it is faster
+        self.assertRegex(self.notified[0], "^inadarei's Claude Code Setup: the guard is off, because (guard.py does not work|it did not check a tool call: it gave no correct answer)\\. ")
 
     def test_agent_dir_option(self):
         agent = BASE + "/other agent"
@@ -632,7 +681,8 @@ class RealPi(unittest.TestCase):
                 self.assertIn("removed", r[0])
                 self.assertFalse(os.path.exists(project + "/src/a.py"))
                 if name == "a merge conflict":
-                    self.assertEqual(self.notified, ["inadarei's Claude Code Setup: the guard is off, because guard.py does not work. Agents can change code and push without the usual limits."])
+                    self.assertEqual(len(self.notified), 1)  # from the start check, or from the first call if it is faster
+                    self.assertRegex(self.notified[0], "^inadarei's Claude Code Setup: the guard is off, .* sh -s -- --project$")
                 else:
                     self.assertGreater(time.time() - start, 9)
         write(guard, good)

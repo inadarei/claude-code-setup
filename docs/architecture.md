@@ -8,8 +8,8 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 |---|---|
 | `AGENTS.md` | The only source of the agent instructions. The installer copies it for each tool. |
 | `hooks/guard.py` | The guard hook. It gets one tool call and answers "allow", "ask", or "deny", or gives no answer. |
-| `hooks/guard.sh` | The launcher of the guard in a project (ADR-41). Each tool starts it. It starts `guard.py`, and never blocks if the guard cannot run. |
-| `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, Pi, or Antigravity session starts. |
+| `hooks/guard.sh` | The launcher of the guard, in a project (ADR-41) and in the home folder (ADR-43). Each tool starts it. It starts `guard.py`, and never blocks if the guard cannot run. |
+| `hooks/update_check.py` | The update check. It runs when a Claude Code, Codex, Pi, or Antigravity session starts. One time a day, it also checks the Herdr machines in the background (ADR-43). |
 | `VERSION` | The version of the setup. |
 | `scripts/release.sh` | Makes a release. `make release` starts it. |
 | `codex/worker.config.toml` | The Codex settings of a worker. |
@@ -28,7 +28,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 
 ## Enforcement
 
-In Pi, `guard.py` does all of these functions, and a failure blocks the tool call (ADR-34).
+In Pi, `guard.py` does all of these functions.
 
 In Antigravity, `guard.py agy` does the same functions as in Claude Code (ADR-44).
 
@@ -39,7 +39,7 @@ In Antigravity, `guard.py agy` does the same functions as in Claude Code (ADR-44
 | Limits of a worker | `guard.py` refuses | `guard.py` refuses, and the sandbox profile `worker` limits the writes |
 | `sudo` and `brew` | `guard.py` asks (ADR-33) | No rule. The sandbox limits the command. |
 | Secrets | `permissions.deny` rules, and `guard.py` refuses shell commands (ADR-37) | `guard.py` refuses, for the lead and the workers (ADR-35) |
-| Failure of the hook | The tool call is blocked (`onFailure: "block"`) | The tool call continues. But if `guard.py` is missing, each call is blocked (ADR-35). |
+| Failure of the hook, also in Pi | The tool call continues, and the session starts with a warning (ADR-43) | The same |
 
 ## Decisions
 
@@ -94,7 +94,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Old sandbox settings:** `sandbox_mode` makes Codex ignore `default_permissions`. Thus the installer moves the writable folders into the profile `lead`, and removes `sandbox_mode` and `[sandbox_workspace_write]`.
 - **Installer:** It changes `config.toml` first. If this is not possible, or if the answer is "no", it installs only `AGENTS.md`. Thus there is no incomplete Codex part. Before it writes, `codex features list` must accept the new file in a temporary folder. This uses no model.
 - **Limits:**
-  - The hook does not run until the owner trusts it. If it fails, Codex continues. If the file `guard.py` is missing, Codex blocks each tool call. See ADR-35.
+  - The hook does not run until the owner trusts it. If it fails, Codex continues (ADR-43).
   - The owner can select "don't ask again" in a prompt. This makes a permanent rule.
   - A wide `allow` rule of the user, for example for `python3`, can defeat our rules. The installer prints a warning if it finds one.
 
@@ -102,13 +102,13 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Context:** We first used `~/.claude/settings.local.json`. A test with Claude Code 2.1.347 shows that Claude Code reads that file only in a session that starts in the home folder. In a project folder, the hook is then off, and there is no message. The owner confirmed this.
-- **Decision:** The installer adds our entries to `settings.json`. It never replaces the file, and it does not change or remove an entry of the user. The two `ask` rules of ADR-33 are the only entries that it removes. It adds the hook entry only if `guard.py` is installed and is valid Python, because an entry without the script blocks the tools.
+- **Decision:** The installer adds our entries to `settings.json`. It never replaces the file, and it does not change or remove an entry of the user. The two `ask` rules of ADR-33 are the only entries that it removes. It adds the hook entries only if `guard.py` and `guard.sh` are installed and are not damaged.
 - **Limit:** The installer writes the JSON with an indent of two spaces. If the file has a different format, the layout changes, but not the values.
 
 ### ADR-28: The owner of a file decides how the installer writes it
 
 - **Date:** 2026-12-15
-- **Our files** (`guard.py`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version): replace with no question and no backup. Changes by the user are lost.
+- **Our files** (`guard.py`, `guard.sh`, `update_check.py`, `claude-code-setup.rules`, `inadarei-claude-code-setup.ts`, and the saved version): replace with no question and no backup. Changes by the user are lost.
 - **Codex settings of a worker** (`worker.config.toml`): ask, make a backup, and replace.
 - **Instructions** (`CLAUDE.md` and `AGENTS.md`): change only our block (ADR-40).
 - **Settings** (`settings.json` and `config.toml`): show a summary, ask, make a backup, and merge.
@@ -189,7 +189,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Date:** 2026-12-15. Checked with Pi 1.10.0.
 - **Context:** Pi has no sandbox, no approval for each tool call, and no built-in sub-agents. An extension can block a tool call and can ask the user.
 - **Decision:** `pi/inadarei-claude-code-setup.ts` contains no rules. For each event `tool_call`, it starts `guard.py pi` and obeys the answer "allow", "ask", or "deny". `guard.py` changes the names of the Pi tools and uses the same functions as for Claude Code.
-- **Each call gets an answer:** With the argument `pi`, `guard.py` prints "allow" and not an empty text. Thus the extension can find a guard that does not operate. If `python3` or `guard.py` is missing, fails, prints different text, or needs more than 10 seconds, the extension blocks the call and gives the reason.
+- **Each call gets an answer:** With the argument `pi`, `guard.py` prints "allow" and not an empty text. Thus the extension can find a guard that does not operate. If the guard does not operate, the call continues and the session gets one warning. This part was different before ADR-43: the extension blocked the call.
 - **Damaged extension:** Pi does not start, and shows the error.
 - **Name:** Pi shows the file name of an extension to the user. The first name, `claude-code-setup.ts`, was too general. Since 2026-12-15, the name is `inadarei-claude-code-setup.ts`. The user does not see the folder `claude-code-setup/`, so it keeps its name.
 - **Upgrade from the first name:** If the two files are there, Pi loads two extensions, and each tool call starts the guard two times. The installer thus removes the old file, but only after `guard.py` is good and the new file is equal to the download. After a failure, the old file stays, so Pi always has a guard. The old file is ours if its first line starts with `// Part of claude-code-setup.` All published versions have this line. A different file with the old name belongs to the user and stays.
@@ -212,8 +212,8 @@ Numbers that are missing here are in "Replaced decisions".
 - **Secrets:** `guard.py codex` refuses a call that reads or changes a secret file. It uses the same list and functions as for Pi. It examines shell commands, the file names in `apply_patch`, and the path in `view_image`. This applies to the lead, to the workers, and to sub-agents. For a command that needs an approval, the refusal comes first, and the owner gets no prompt.
 - **Lead:** The hook gives the lead only this check. All other limits of the lead stay with the sandbox and the command rules.
 - **Not readable:** Codex hooks cannot ask. If the hook cannot read a command, it refuses the command only if the text contains the name of a secret file.
-- **The entry of the guard does not change:** Codex trusts the text and the position of an entry, not the content of the script. Thus an owner who already trusts the hook gets the protection with no manual step.
-- **No `onFailure = "block"`:** Codex supports this field. But a changed entry is not trusted, and then the full hook is off until the owner trusts it again. The effect: if the hook has a defect or needs more than 10 seconds, the tool call continues. If the file `guard.py` is missing, `python3` ends with the status 2, and Codex blocks each tool call.
+- **The entry of the guard does not change:** Codex trusts the text and the position of an entry, not the content of the script. Thus an owner who already trusts the hook gets the protection with no manual step. ADR-43 changes the entry one time, and needs the trust again.
+- **No `onFailure = "block"`:** Codex supports this field, but we do not use it. If the hook has a defect or needs more than 10 seconds, the tool call continues. *Replaced by ADR-43:* before, a missing `guard.py` blocked each tool call, because `python3` ended with the status 2.
 - **Update notice:** The installer adds a second entry, for `SessionStart` with the matcher `startup|resume`. It starts `update_check.py` (ADR-31). The entry is the last one in the file, so it does not move an entry of the user.
 - **When the line appears:** Codex runs a `SessionStart` hook with the first message of the user, not when the window opens. The line thus appears below the first message. The check can delay the first answer by a maximum of approximately 2 seconds. The owner accepts this.
 - **Saved version:** It is in `claude-code-setup/` in the Codex folder. The installer compares the list of failures before and after the Codex part, as for Pi.
@@ -256,7 +256,7 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Context:** A review found commands that the guard did not examine correctly, and harmless commands that it refused.
-- **Input:** The guard reads bytes and decodes them as UTF-8. It replaces a bad byte. Before, a bad byte stopped the script without an answer. After such a failure, Codex continues with the call. Our entry for Claude Code (`onFailure: "block"`) and the Pi extension block it, also if the command is harmless. The locale has no effect.
+- **Input:** The guard reads bytes and decodes them as UTF-8. It replaces a bad byte. Before, a bad byte stopped the script without an answer. After such a failure, the call continues. *Replaced by ADR-43:* before, our entry for Claude Code (`onFailure: "block"`) and the Pi extension blocked it. The locale has no effect.
 - **Scope of `cd`:** A `cd` in `(...)`, `$(...)`, backticks, a pipe, a background command, or `sh -c` applies only there. `split` marks the start and the end of each such part with the names `(` and `)`, and `steps` goes back to the earlier folder at the end. A `cd` in `{ ...; }` or `eval` applies also to later commands. The folder selects the destination of a file and the branch for the push check.
 - **Last part of a pipe:** In `zsh`, a `cd` in the last part of a pipe applies to later commands. In `bash`, it does not. The guard uses the rule of `bash`.
 - **`eval`:** `split` joins the arguments and examines them as a command. Thus all checks use the result, and there is no separate code for `sudo` and `brew`.
@@ -287,7 +287,7 @@ Numbers that are missing here are in "Replaced decisions".
 ### ADR-39: `--uninstall` removes the setup in steps
 
 - **Date:** 2026-12-16
-- **Context:** The manual removal had many steps. A mistake in the sequence blocks all tools, because an entry without its script blocks each tool call.
+- **Context:** The manual removal had many steps. In version 1.5 and earlier, a mistake in the sequence blocks all tools, because an entry without its script blocks each tool call.
 - **Decision:** `installer.sh --uninstall` shows a summary of everything, asks one time, and then asks for each step. It is in `installer.sh`, because it uses the same code for settings, backups, links, and questions. It downloads nothing, with one exception in ADR-40.
 - **One function for the summary and the work:** Each step is a shell function that finds its files and its changes. The summary and the work call the same functions. Thus the summary agrees with the work.
 - **Dependent parts are one step:** The settings change is first and the scripts are second. In Pi, the extension is first. If one part of a step fails, the remaining parts of this step stay. A second run completes the step.
@@ -341,14 +341,14 @@ Numbers that are missing here are in "Replaced decisions".
 - **`guard.sh <tool>`:** It gets one tool call and prints the answer of `guard.py`, or nothing. It always exits with status 0. Nothing is the answer "continue".
 - **`guard.sh <tool> start`:** At the start of a session, it gives `guard.py` a question with a known answer: `cat .env` must be refused. If the answer is not a refusal, it prints a `systemMessage` with the reason. Thus the teammate sees one warning, not a message for each call.
 - **The Mac placeholder:** On a Mac without the developer tools, `/usr/bin/python3` exists, but only opens a window. `guard.sh` thus first asks `xcode-select -p`. If there are no developer tools, it does not start `python3`.
-- **The entries:** `sh "<folder>/.claude-code-setup/guard.sh" <tool> || exit 0`, with the argument `start` for the `SessionStart` entry. The part `|| exit 0` also continues if `guard.sh` is missing or damaged. Claude Code has no `onFailure` in the entry, so a timeout continues. The folder is `${CLAUDE_PROJECT_DIR}` for Claude Code and `$(git rev-parse --show-toplevel)` for Codex.
-- **Pi:** The project copy of the extension starts `sh .claude-code-setup/guard.sh pi` in the folder of the session. If there is no correct answer, or after the timeout of 10 seconds, the call continues. At the start of a session, it shows the warning of `guard.sh pi start`. The copy in the home folder still blocks, because the user installed it on their own computer.
+- **The entries:** `sh "<folder>/.claude-code-setup/guard.sh" <tool> || exit 0`, with the argument `start` for the `SessionStart` entry. The part `|| exit 0` also continues if `guard.sh` is missing or damaged. Since ADR-43, the `start` entry has a different end: it prints a warning. Claude Code has no `onFailure` in the entry, so a timeout continues. The folder is `${CLAUDE_PROJECT_DIR}` for Claude Code and `$(git rev-parse --show-toplevel)` for Codex.
+- **Pi:** The project copy of the extension starts `sh .claude-code-setup/guard.sh pi` in the folder of the session. If there is no correct answer, or after the timeout of 10 seconds, the call continues. At the start of a session, it shows the warning of `guard.sh pi start`. Since ADR-43, the copy in the home folder does the same.
 - **Trust in Codex:** Codex asks for the trust of a changed entry. The entries do not contain the guard, so a later change of `guard.sh` or `guard.py` needs no new trust. After this upgrade, each teammate trusts the hooks one more time.
 - **Upgrade:** The installer writes the new entries, and replaces our old entries for `.claude/hooks/guard.py` and `.codex/hooks/guard.py`. Only after this does it delete our three old copies, only if they are ours, and only if no entry names them. If the user keeps an old entry, the installer updates its copy.
 - **Removal:** The shared folder is a separate last step. It is removed only if no entry and no extension uses `guard.sh`.
 - **Python 3.6 and 3.7:** Some computers have an old `python3`. `guard.py` does not use `shlex.join` (Python 3.8) any more.
 - **No Windows:** We do not support Windows. There is no special code for it.
-- **Home folder:** It does not change. There, a guard that cannot run still blocks, because the user installs it on their own computer and sees the cause.
+- **Home folder:** ADR-43 replaces the decision of this date, which was: a guard that cannot run still blocks there.
 - **Alternatives:** Put the shell logic into each entry: three different texts with the same logic, and Pi has no shell entry. Keep three copies: an upgrade of one tool is then possible without the others, but a teammate can get three different versions.
 
 ### ADR-42: The model tells the owner about a new version, one time a day
@@ -373,10 +373,49 @@ Numbers that are missing here are in "Replaced decisions".
 ### ADR-43: The setup never stops the work of the owner
 
 - **Date:** 2026-12-21
-- **Status:** Accepted. The implementation is the work of issue #26.
+- **Status:** Accepted (issue #26).
 - **Context:** The owner set a main principle: the setup is useful, but not necessary. A spike on a Herdr machine without the setup ([`spikes/remote-without-setup.md`](spikes/remote-without-setup.md)) found: a home installation with no `guard.py` blocks each guarded tool call (exit 2 and `onFailure: "block"`). A project installation with no `guard.sh` gives no warning. A worker on a different machine does not start with the standard command, and it has no protection.
 - **Decision:** If a part of the setup is missing, damaged, or cannot run (no file, no `python3`, a crash, a timeout), the tool call continues. The session gets one warning at its start, with the command that installs or repairs the setup. This applies to Claude Code, Codex, Pi, and Antigravity, in the home folder and in a project. Only a guard that operates refuses a call or asks a question.
 - **Workers on a different machine:** The documented command sets `PATH`, and the task gives the full address of the lead (`<machine>/<terminal>`). The question of the guard for a worker start names the machine. A daily check in the background finds the machines with no setup or an old version. The lead then gets a note one time a day for each such machine, with the install command.
+- **One launcher:** The home folder uses the launcher `guard.sh` of ADR-41. For Claude Code, Codex, and Pi, it is in the folder `claude-code-setup/`, which contains only our files. A user can have their own `hooks/guard.sh`. `guard.py` stays in `hooks/` for Claude Code and Codex, and `guard.sh` finds it there. For Pi, `guard.sh` uses only the `guard.py` in its own folder: a `hooks/guard.py` in the Pi folder is not our file. In a project, `guard.sh` uses only the `guard.py` in its own folder.
+- **Entry for each tool call:** `sh "<folder>/guard.sh" <tool> || exit 0`, with no `onFailure`. A missing file, a crash, bad output, or a timeout is the answer "continue".
+- **Entry for the start of a session:** `sh "<folder>/guard.sh" <tool> start | grep . || printf '%s\n' '<warning>'`. If the guard operates, `guard.sh` prints `{}`. If it does not operate, `guard.sh` prints the warning. If nothing comes out, `guard.sh` is missing, empty, or damaged, and the entry prints the warning. This applies to the home folder and to a project.
+- **Slow guard:** The start check stops `guard.py` after 5 seconds and gives the warning. The limit of the hook is 10 seconds.
+- **Text of the warning:** It gives the cause and the repair command. `guard.sh` knows from the name of its folder (`.claude-code-setup`) that it is in a project, and then adds `-s -- --project`.
+- **Update from 1.0 to 1.5:** The installer replaces our old entry for `guard.py`, and in a project the old start entry. In Claude Code, it removes the old entry and adds the new ones. In Codex, it changes only the command, so the position of the entry stays. After the answer "no", the old entry and its script stay.
+- **Trust in Codex:** The changed entry needs the trust one more time. The installer says this. Until then, the hook is off, and a worker stops at the question.
+- **Pi:** The extension starts `guard.sh` in the home folder and in a project. If there is no correct answer, the call continues. The first failure in a session shows the warning, at the start or at a tool call. In print mode and JSON mode, the warning goes to standard error.
+- **Command for a different machine:** `sh -c '...'` in single quotes. The shell on the other machine expands `$HOME`, not the shell of the lead. The guard reads the text in `sh -c`, so it finds the start of the agent.
+- **Machine check:** `update_check.py` starts itself again as a separate process with no connection to the session, and does not wait for it. Thus there is no delay, and the result is for the next session.
+  - It runs `hc machine ls --json`. For each machine with the state `connected`, it reads the version file with `hc exec --on <machine> --timeout 5`. It reads the file of the same tool, because a worker uses the same tool as its lead. The check needs a tool folder below the home folder. If `CODEX_HOME` or `PI_CODING_AGENT_DIR` is in a different place, there is no check.
+  - A machine that is not connected, fails, or gives a different text is not in the result. There is no error.
+  - An old version is lower than the installed version or than the newest known version.
+  - The result is in `machines.json`, adjacent to `update-check.json`: the time of the next check, the machines that need the setup, and the date of the last note for each one. The next time is saved first, 24 hours later. Without `hc`, there is no file.
+  - The off switch of the update check and the role "worker" also stop this check.
+- **Note at the start of a session:** The note of ADR-42 also names the machines, also if there is no new version of this setup. The two parts are independent. The date `told` in `update-check.json` is only for the version. The dates in `machines.json` are only for the machines. Thus a new version and a new machine on the same day each get their note. If one date cannot be saved, only that part is missing.
+- **Note at the start of a worker:** If the lead starts a worker on a machine in `machines.json`, the guard asks as usual. The question contains only the name of the machine. The model gets a separate note (`additionalContext`) with the install command, at most one time a day for each machine. The two notes use the same dates. The guard saves the date before it gives the note. It reads only the saved file, and never calls `hc` or the network. The owner did not want this text in the question.
+  - *Pi:* The extension gives the note to the model as a message.
+  - *Project:* A project has no machine check, so its guard gives no note. The guard in the home folder does it.
+- **Sequence for a worker on a different machine:**
+
+  ```mermaid
+  sequenceDiagram
+      participant S as Session start
+      participant C as Machine check (background)
+      participant F as machines.json
+      participant L as Lead
+      participant G as guard.py
+      participant O as Owner
+      S->>C: one time a day, no wait
+      C->>C: hc machine ls, hc exec --on (connected machines)
+      C->>F: machines with no setup or an old version
+      L->>G: hc run --on idspark ... claude
+      G->>F: read, and save the date of the note
+      G->>O: "Start sub-agent w on idspark | claude | model sonnet"
+      G-->>L: note with the install command (one time a day for each machine)
+      O->>L: yes: the worker starts
+  ```
+- **Limit of the machine check:** After an installation on a machine, the old result stays for a maximum of 24 hours.
 - **Replaces:** the fail-closed part of ADR-35 (Codex, home) and of ADR-37 (`onFailure: "block"` in Claude Code, and the Pi extension). The other parts of these ADRs stay in force.
 - **Accepted risk:** A broken guard allows calls that a working guard refuses. The warning at the session start tells the owner.
 
@@ -389,8 +428,8 @@ Numbers that are missing here are in "Replaced decisions".
 - **Input of the hook (live probe):** `conversationId`, `rootConversationId`, `cwd` (the folder of the agent), `hookEventName`, `toolCall` (`id`, `name`, `args`), `workspacePaths`, and `lastUserInput`. The hook process runs in the folder of its `hooks.json`, not in the folder of the agent. `guard.py` thus uses `cwd` from the input.
 - **Output:** `{"decision": "deny", "reason": "..."}` refuses the call. This also applies with `--dangerously-skip-permissions` (live probe). `{"decision": "force_ask", "reason": "..."}` asks the owner, also if the owner approved such a call before (live probe). No output permits the call, and the usual permission rules of Antigravity apply. `guard.py agy` thus prints nothing for "allow".
 - **Failures:** The documentation says that a hook that fails is ignored: a status that is not 0, a timeout, output that is not JSON, or an unknown decision. The call then continues. This agrees with ADR-43: a guard that cannot run never stops the work of the owner.
-  - *Home folder:* Since 2026-12-21, the entries start `guard.sh agy` from `~/.gemini/config/claude-code-setup/`, as in a project. Before, the entry refused each call if `guard.py` could not run. ADR-43 replaces that part.
-  - *Start warning:* If `guard.sh` itself is missing, `sh` fails, and the `SessionStart` entry prints the warning itself (`|| printf ...`). Thus each failure of the guard gives one warning at the start of a session. The warning contains the command that repairs the setup: the installer, with `--project` in a project.
+  - *Home folder and project:* The entries start `guard.sh agy`, with the same layout as for the other tools (ADR-43): the home copy is in `~/.gemini/config/claude-code-setup/`.
+  - *Start warning:* The start entry is `sh <guard.sh> agy start | grep . || printf <warning>`, as for the other tools (ADR-43). If `guard.sh` is missing or damaged, the entry gives the warning itself. The warning has the format of Antigravity (see `SessionStart`) and contains the repair command.
 - **Lead and worker:** A worker has `AGENT_ROLE=worker`. This variable of the `agy` process reaches the hook (live probe). A built-in sub-agent has a `rootConversationId` that is different from its `conversationId` (live probe). It is a worker, as a built-in sub-agent of Claude Code. A sub-agent of a worker inherits `AGENT_ROLE=worker` (live probe).
 - **Read-only sub-agents:** The documentation names the built-in types `research`, `browser`, `image-generator`, and `self`, and custom types. It does not say that a type cannot write. The input of the hook in a sub-agent does not contain its type. Thus `guard.py` cannot give a read-only sub-agent the limits of the lead. Each sub-agent is a worker, and the owner approves the start of each sub-agent, also of the type `research`. Claude Code is different: there, a read-only sub-agent starts without a question.
 - **Tools:**
@@ -402,8 +441,8 @@ Numbers that are missing here are in "Replaced decisions".
   - All other tools are permitted, for example `send_message`, `manage_subagents`, `manage_task`, `schedule`, `search_web`, `ask_question`, and the MCP tools. Claude Code and Pi also do not examine MCP tools.
   - `sudo` and `brew` in `run_command`: `force_ask` (ADR-33), also for a worker.
 - **A command that the hook cannot read:** The same rules as in Claude Code: a lead gets `force_ask`, a worker gets a refusal only for a push, a merge, or the name of a secret file.
-- **Home folder:** `~/.gemini/config/claude-code-setup/` contains `guard.sh`, `guard.py`, `update_check.py`, and `version`. Antigravity has its own copy, as Codex and Pi, because a user can have only Antigravity. The installer writes these files only if `~/.gemini` exists. The entries are `sh "$HOME/.gemini/config/claude-code-setup/guard.sh" agy || exit 0`, the start check, and the update check.
-- **Project:** `.agents/hooks.json` contains our hook set. The commands are `sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy || exit 0`, and the start check with `start` for `SessionStart`. The CLI loaded the project file without a question about trust (live probe). The documentation says that the Antigravity app loads it only after the owner trusts the folder.
+- **Home folder:** `~/.gemini/config/claude-code-setup/` contains `guard.sh`, `guard.py`, `update_check.py`, and `version`. Antigravity has its own copy, as Pi, because a user can have only Antigravity. The installer writes these files only if `~/.gemini` exists. The entries are the guard hook, the start check, and the update check.
+- **Project:** `.agents/hooks.json` contains our hook set, with the same commands as for Codex: `sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy || exit 0`, and the start check. The CLI loaded the project file without a question about trust (live probe). The documentation says that the Antigravity app loads it only after the owner trusts the folder.
 - **`SessionStart`:** It runs one time, before the first model call of a conversation (live probe). It also runs for each sub-agent. The documentation names only one output, `injectSteps`. A `systemMessage` step goes to the model. An `errorMessage` step goes to the user, but in `agy -p` it makes the turn fail with a status that is not 0. There is no field for a line that only the user sees, as the `systemMessage` of Claude Code.
   - *Start check:* `guard.sh agy start` asks `{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}, "cwd": "/"}`. If the answer is not a refusal, it gives a `systemMessage` step: "Tell the owner at the start of your first reply: " and the warning. We do not use `errorMessage`, because it would stop `agy -p`, and a guard that cannot run must never block.
   - *Update check:* `update_check.py <folder> agy` gives only the note for the model of ADR-42, as a `systemMessage` step: in an interactive session, one time a day, from 11:00. There is no grey line. A sub-agent and `agy -p` (also `--print` and `--prompt`) get nothing. The parent process (`agy`, or the one above the `sh` of the hook) says this, as for Codex.
@@ -415,6 +454,7 @@ Numbers that are missing here are in "Replaced decisions".
   - The guard does not examine MCP tools, browser tools, and tools of plugins.
   - A sub-agent of the type `research` needs an approval, although it possibly cannot write.
   - The owner sees no line about a new version or a guard that is off. Only the model tells the owner.
+  - The note of the guard about a Herdr machine without the setup (ADR-43) is not given in Antigravity: its `PreToolUse` answer has no field for a note to the model.
   - The update check and the start check are not tested in a live session.
 - **Tests:** `tests/test_agy.py` sends the input of the live probe to `guard.py agy` and to `guard.sh agy`, and runs the installer in temporary folders. No test starts `agy`, because there is no false model for it.
 

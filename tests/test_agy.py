@@ -138,7 +138,7 @@ class Launcher(unittest.TestCase):
 
     def warning(self):
         out = self.run_launcher("start")
-        if not out:
+        if json.loads(out) == {}:  # the guard operates (ADR-43)
             return None
         return json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"]
 
@@ -257,7 +257,7 @@ class Installer(unittest.TestCase):
         # ADR-43: a working guard refuses. A guard that cannot run lets the call continue, and the session gets a warning with the repair command.
         run = lambda: decision(["/bin/sh", "-c", command], event("read_file", {"Path": REPO + "/.env"}), HOME=self.home)
         warning = lambda: subprocess.run(["/bin/sh", "-c", start], stdout=subprocess.PIPE, env=env(HOME=self.home), check=True).stdout.decode()
-        self.assertEqual((run(), warning()), ("deny", ""))
+        self.assertEqual((run(), warning()), ("deny", "{}\n"))  # a guard that operates gives {} (ADR-43)
         repair = "Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
         for missing in ("guard.py", "guard.sh"):
             os.unlink(os.path.join(self.config, "claude-code-setup", missing))
@@ -334,7 +334,7 @@ class Installer(unittest.TestCase):
         ours = self.read(hooks)[SET]
         self.assertEqual(ours["PreToolUse"][0]["hooks"][0]["command"], 'sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy || exit 0')
         start = ours["SessionStart"][0]["command"]
-        self.assertTrue(start.startswith('sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy start || printf '), start)
+        self.assertTrue(start.startswith('sh "$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh" agy start | grep . || printf '), start)
         # Without guard.sh, the entry gives the warning itself, with the repair command for a project.
         os.rename(os.path.join(project, ".claude-code-setup", "guard.sh"), os.path.join(project, "guard.sh.away"))
         r = subprocess.run(["/bin/sh", "-c", start], cwd=os.path.dirname(hooks), stdout=subprocess.PIPE, env=env(), check=True)
