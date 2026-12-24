@@ -342,6 +342,16 @@ def codes(lines):
     return [base64.b64encode(hashlib.sha256(line.rstrip().encode()).digest()[:3]).decode() for line in filled(lines)]
 
 
+class Unsure(ValueError):
+    """It is not certain which lines of an instructions file are ours."""
+    WHY = "it is not certain which lines are from claude-code-setup and which are yours. "
+
+    def __init__(self, in_block):
+        self.in_block = in_block
+        ValueError.__init__(self, self.WHY + (
+            "Move your own lines out of the block between the two marker comments" if in_block else "Delete our old lines from this file") + ", and run the command again")
+
+
 def own_text(text, in_block=False, installed=None):
     """The lines of the user between our lines, and True if all our lines are there (ADR-40).
     installed: the codes of the lines that we installed. Without them, compare with the closest old version."""
@@ -367,8 +377,7 @@ def own_text(text, in_block=False, installed=None):
     unclear = any(own and sum(group) % 2 for own, group in fences) or any(
         (b[1][0] and any(a[1])) if a[0] else (a[1][-1] and any(b[1])) for a, b in zip(fences, fences[1:]))
     if share < 2 / 3 or unclear:
-        raise ValueError("it is not certain which lines are from claude-code-setup and which are yours. " + (
-            "Move your own lines out of the block between the two marker comments" if in_block else "Delete our old lines from this file") + ", and run the command again")
+        raise Unsure(in_block)
     newline = "\r\n" if "\r\n" in text else "\n"
     parts = [newline.join(lines[rows[group[0]]:rows[group[-1]] + 1]) for own, group in groups if own]
     return (newline * 2).join(parts) + newline * bool(parts), whole
@@ -942,7 +951,14 @@ def merge(action, kind, name, guard):
 try:
     sys.exit({"replace": replace, "outside": outside, "remove": remove}.get(sys.argv[1], lambda *a: merge(sys.argv[1], *a))(*sys.argv[2:]))
 except Exception as error:
-    sys.exit("Error: %s: %s" % (sys.argv[4 if sys.argv[1] == "remove" else 3], error))
+    name = sys.argv[4 if sys.argv[1] == "remove" else 3]
+    if sys.argv[1] == "remove" or not isinstance(error, Unsure):
+        sys.exit("Error: %s: %s" % (name, error))
+    text = str(error)
+    if not error.in_block:  # move the target of a link, so that the link stays
+        f = shlex.quote(os.path.realpath(name) if os.path.islink(name) else os.path.abspath(name))
+        text = error.WHY + "Move the file away (mv %s %s.old), run the installer again, then copy your own lines from %s.old to the end of the new file" % (f, f, f)
+    sys.exit("Warning: %s: %s. The installer continues with the other parts." % (name, text))
 PY
 }
 
@@ -2052,10 +2068,6 @@ main() {
     fi
 
     show_results
-    if [ -e "$claude_dir/settings.local.json" ]; then
-        printf '\n%s is not changed. Claude Code reads it, and a bypassPermissions mode in it, only in a session that starts in the home folder.\n' \
-            "$claude_dir/settings.local.json"
-    fi
     if [ "$hook_added" = yes ]; then
         printf '\nOpen Claude Code sessions can get the guard hook immediately.\n'
         printf 'To remove it, run the installer with --uninstall.\n'

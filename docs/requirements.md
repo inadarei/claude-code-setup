@@ -291,6 +291,7 @@ A comment line in the block contains a code for each of our lines. The program t
 
 - A line is ours only if it is equal to a line that we installed. Spaces at the end of a line have no effect. If the user changed one of our lines, the changed line stays.
 - If a code block of the user is adjacent to one of ours, nothing in this file changes, because it is not certain which lines are ours. Without codes, the same applies if less than two thirds of the old text is in the file, or if a download fails. The message gives the reason and the manual solution. The other files continue.
+- At installation or update, the message for an uncertain result starts with `Warning:`, not with `Error:`, and says that the installer continues with the other parts. The exit status stays nonzero (I8). For a file without our two markers, the manual solution is: move the file away (`mv <file> <file>.old`), run the installer again, then copy your own lines from `<file>.old` to the end of the new file. If `<file>` is a symbolic link, the message names its target, so that the link stays. The uninstaller and the other errors do not change.
 - If our text is the current one and complete, an update changes nothing and does not ask, also if the block contains lines of the user.
 - Some empty lines at the positions of our text can change.
 
@@ -309,7 +310,7 @@ A comment line in the block contains a code for each of our lines. The program t
 | I9 | At the end, the installer lists the installed, skipped, and failed files. If there is nothing to do, it prints "Everything is up to date." |
 | I10 | The installer does not make the main configuration folder of a tool. If it finds no tool, it tells the user. |
 | I11 | The installer tells the user about each manual step. It shows the step for the trust in Codex only if it added a hook entry. |
-| I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. |
+| I12 | The installer never sets a permission mode for Claude Code, and it never changes `~/.claude/settings.local.json` or `~/.codex/rules/default.rules`. The installer prints no note about `settings.local.json`. |
 | I13 | The user can remove the setup with `--uninstall`. See "Uninstallation". |
 | I14 | The installer saves the installed version only if the download of `VERSION` contains a version number and no operation for that tool failed. If not, the earlier saved version stays. This applies separately to Claude Code, Codex, Pi, and Antigravity. |
 | I15 | The first name of the Pi extension was `claude-code-setup.ts`. The installer removes this old file only if it is ours and the new file is installed correctly. If the old file is a symbolic link, the installer removes only the link. It names the removed file at the end. |
@@ -495,6 +496,8 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-16 | The model tells the owner about a new version, one time a day, at the first session from 11:00. The grey line stays in each session. |
 | 2026-12-16 | A question accepts only `y`, `Y`, `n`, `N`, and Enter for the default. Other input asks again. Before, all other input was "no" without a message. |
 | 2026-12-16 | If it is not certain which lines are ours, the program changes nothing in the file and gives the manual solution. |
+| 2026-12-23 | The installer prints no note about `~/.claude/settings.local.json`. The uninstaller still examines this file (X12). |
+| 2026-12-23 | At installation, an uncertain result for an instructions file gives a warning, not an error, because the installer installs the other parts. |
 | 2026-12-16 | In a project, a guard that cannot run never blocks. Blocking is the worst result. The teammate gets one warning when a session starts. |
 | 2026-12-16 | A project has one launcher `guard.sh` and one `guard.py` for all tools. We do not support Windows. |
 | 2026-12-15 | `git merge --abort` and `git rebase --abort` stay refused for the lead, because they change files. |
