@@ -14,7 +14,7 @@ You have one of two roles. If your first message says that you are a worker, obe
   and clearly documents every decision (ADR in architecture, decisions in PRD etc.). 
 - DO NOT make any changes in the code without first updating relevant documentation. 
 - Use this documentation as your live memory that survives compactions and is kept clean without any intermediary work
-- Use ASD-STE100 standard for writing all text. Use Mermaid diagrams to visualize concepts, especially Sequence diagrams for interactions. 
+- Use ASD-STE100 standard for writing all text. Use Mermaid diagrams where they help the reader. Select the diagram type that best shows the flow or structure in the context of the text. 
 
 ### Engineering standards
 
