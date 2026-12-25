@@ -81,6 +81,7 @@ Numbers that are missing here are in "Replaced decisions".
 - **Role:** A worker has `AGENT_ROLE=worker`, or it is a built-in sub-agent. Each other session is a lead. If the mark is missing, the session thus has more limits, not fewer.
 - **Lead:** The hook refuses a code change. It asks before the start of a worker, and for a command that it cannot read. If such a command contains the name of a secret file, the hook refuses it (ADR-37).
 - **Worker:** The hook does not ask, because a worker must not wait for the owner. The only exception is ADR-33.
+- **Markdown:** The lead can write a Markdown file in a Git repository, or in the current folder of the session (L3). For the current folder, `decide()` keeps the folder of the event, not the folder after a `cd` in the command. The hook compares the real paths with `~/.claude`, `~/.codex`, `~/.pi`, and `~/.gemini`. If the current folder is equal to, in, or above one of them, this permission does not apply.
 - **File names:** The hook refuses `AGENTS.md` and `CLAUDE.md` in each letter case and through a link, but not in `docs/` or the temporary folders.
 - **Limits:** There is no sandbox. The hook finds the usual shell commands that change files, but not all of them (see [`requirements.md`](requirements.md#limits-of-the-check-of-shell-commands)). If the hook prints nothing or text that is not JSON, Claude Code continues.
 

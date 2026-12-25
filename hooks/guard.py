@@ -25,6 +25,8 @@ AGENTS = {"claude", "codex", "agy", "gemini", "grok", "pi"}
 NOT_A_START = {"--version", "-v", "-h", "mcp", "plugin", "features", "config", "doctor", "update", "models", "agents"}
 PI_NOT_A_START = {"--version", "-v", "-h", "--list-models", "install", "remove", "uninstall", "update", "list", "config", "mcp"}
 READ_ONLY_AGENTS = {"Explore", "Plan", "web-fetch", "claude-code-guide"}
+CONFIGS = [os.path.realpath(os.path.expanduser(p)) for p in ("~/.claude", "~/.codex", "~/.pi", "~/.gemini")]
+SESSION = []  # the folder of the session, from decide(): a cd in a command does not change it
 FREE = [os.path.realpath(os.path.expanduser(p)) for p in ("/tmp", "/dev", os.environ.get("TMPDIR") or "/tmp", "~/.claude/projects", "~/.claude/plans")]
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install", "patch", "unlink"}
 GIT_WRITERS = {"apply", "am", "restore", "clean", "rm", "mv", "merge", "rebase", "cherry-pick", "revert"}
@@ -70,7 +72,10 @@ def is_free(path, cwd, write=False):
     root = os.path.dirname(path)
     while root != "/" and not os.path.exists(root + "/.git"):
         root = os.path.dirname(root)
-    if write and root != "/" and path.endswith(".md") and not {"agents.md", "claude.md"} & {os.path.basename(p).lower() for p in (given, path)}:
+    session = os.path.realpath(SESSION[0] if SESSION else cwd)
+    near = any(os.path.commonpath([session, c]) in (session, c) for c in CONFIGS)
+    inside = root != "/" or not near and os.path.commonpath([path, session]) == session != path
+    if write and inside and path.endswith(".md") and not {"agents.md", "claude.md"} & {os.path.basename(p).lower() for p in (given, path)}:
         return True
     if root == "/":
         root = os.path.realpath(cwd)
@@ -453,6 +458,7 @@ def worker_shell(command, cwd):
 
 def decide(event):
     tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
+    SESSION[:] = [cwd]
     worker = os.environ.get("AGENT_ROLE") == "worker" or (event.get("agent_id") and event.get("agent_type") not in READ_ONLY_AGENTS)
     if tool == "Bash":
         if reads_secret(data["command"], cwd):
