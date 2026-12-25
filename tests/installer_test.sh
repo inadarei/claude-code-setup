@@ -331,7 +331,7 @@ printf 'old s\n' >"$H/.claude/settings.local.json"
 run_tty 'y,y,y'
 check 'not changed' content_is "$H/.claude/settings.local.json" 'old s'
 check 'no backup' backup_count "$H/.claude/settings.local.json" 0
-check 'tells the user' out_has 'only in a session that starts in the home folder'
+check 'no note' out_lacks 'settings.local.json'
 
 begin 'no terminal: skip the existing file, install the other file'
 mkdir "$H/.claude"
@@ -2983,7 +2983,7 @@ Should I make this change [N/y]'
     check 'the other link stays' [ -L "$H/.grok/AGENTS.md" ]
 
     # Each case: our old lines are there, but the result is not certain.
-    for problem in download error-page 'not close' 'adjacent code'; do
+    for problem in download error-page 'not close' 'adjacent code' link; do
         begin "own text: $problem"
         mkdir "$H/.grok" "$H/.gemini"
         f="$H/.grok/AGENTS.md"
@@ -3005,6 +3005,10 @@ Should I make this change [N/y]'
                 reason='the download of the old text for the comparison failed. Try again later, or delete our old lines from this file'
                 ;;
             'not close') head -n 40 "$(old_text v1.3)" >"$f" ;;
+            link)
+                head -n 40 "$(old_text v1.3)" >"$H/real.md"
+                ln -sf "$H/real.md" "$f"
+                ;;
             *) "$PYTHON" -c 'import sys
 t = open(sys.argv[1]).read(); i = t.index("\n```\n") + 5
 open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text v1.3)" "$f" ;;
@@ -3014,7 +3018,18 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         check 'install: exit 1' status_is 1
         check 'install: not changed' cmp -s "$f" "$H/old.md"
         check 'install: no backup' backup_count "$f" 0
-        check 'install: says why' out_has "$reason"
+        case "$problem" in
+            download | error-page)
+                check 'install: says why' out_has "$reason"
+                check 'install: still an error' out_has "Error: $f: "
+                ;;
+            *)
+                # the file that the user moves: the target of a link
+                m=$("$PYTHON" -c 'import os, sys; p = sys.argv[1]; print(os.path.realpath(p) if os.path.islink(p) else os.path.abspath(p))' "$f")
+                check 'install: a warning with the fix' out_has "Warning: $f: it is not certain which lines are from claude-code-setup and which are yours. Move the file away (mv $m $m.old), run the installer again, then copy your own lines from $m.old to the end of the new file. The installer continues with the other parts."
+                check 'install: no error line' out_lacks "Error: $f"
+                ;;
+        esac
         check 'install: the other file is there' content_is "$H/.gemini/config/AGENTS.md" "$BLOCK"
         uninstall_run "$YES"
         check 'uninstall: exit 1' status_is 1
@@ -3259,7 +3274,9 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
     URL="file://$WORK/two"
     place_run 'y,y,y,y,y,y'
     check 'update: exit 1' status_is 1
-    check 'update: says why' out_has "$reason"
+    check 'update: a warning' out_has "Warning: "
+    check 'update: says why' out_has "$reason. The installer continues with the other parts."
+    check 'update: no error line' out_lacks 'Error: '
     check 'update: not changed' cmp -s "$f" "$H/installed"
     place_remove "$YES"
     check 'uninstall: exit 1' status_is 1
