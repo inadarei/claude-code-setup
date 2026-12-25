@@ -139,8 +139,8 @@ write_merge_script() {
     cat >"$1" <<'PY'
 import base64, collections, difflib, hashlib, itertools, json, os, re, shlex, stat, subprocess, sys, tempfile
 
-MATCHER = {"claude": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
-OLD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"  # before ADR-46: an update adds Read, a different matcher of the user stays
+MATCHER = {"claude": "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
+OLD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"  # before ADR-46: an update adds Read, Grep, and Glob; a different matcher of the user stays
 # One launcher starts the guard (ADR-41, ADR-43). A guard that cannot run does not block: no onFailure.
 # The folder: Claude Code reads the project settings only where the session starts. Codex can start in a subfolder.
 LAUNCHER = {"claude": '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"', "codex": '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"', "home": '"$HOME/.claude/claude-code-setup/guard.sh"',
@@ -242,7 +242,7 @@ def guard_hooks(data, tool, project, *scripts):
         for e in entries:
             if tool == "claude" and e.get("matcher") == OLD_MATCHER and any(h.get("command") == command for h in e.get("hooks", [])):
                 e["matcher"] = match
-                lines.append("the Read tool to the guard hook: the guard protects ~/.ssh also for this tool")
+                lines.append("the Read, Grep, and Glob tools to the guard hook: the guard protects ~/.ssh also for these tools")
         if not any(h.get("command") == command for e in entries for h in e.get("hooks", [])):
             entries.append({"matcher": match, "hooks": [{"type": "command", "command": command, "timeout": 10}]})
             lines.append(name)

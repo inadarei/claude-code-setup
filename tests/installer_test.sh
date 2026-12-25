@@ -175,7 +175,7 @@ launcher_entry() {
     "$PYTHON" - "$@" <<'PY'
 import json, sys
 path, tool, project = sys.argv[1:4]
-command, matcher = "sh %s %s || exit 0" % (path, tool), "*" if tool == "codex" else "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"
+command, matcher = "sh %s %s || exit 0" % (path, tool), "*" if tool == "codex" else "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"
 if sys.argv[4:]:
     matcher, warning = "startup|resume", ('{"systemMessage": "inadarei\\u0027s Claude Code Setup: the guard is off, because guard.sh is missing or damaged. Agents can change code and push without the usual limits. '
         'Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh%s"}' % (" -s -- --project" if project == "yes" else ""))
@@ -816,11 +816,11 @@ check 'rules' permissions_are '{"deny": ["Read(~/mine)"] + S + ["Read(~/.ssh/wor
 run_tty y
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
 
-begin 'old matcher: an update adds Read to our guard hook (ADR-46)'
+begin 'old matcher: an update adds Read, Grep, and Glob to our guard hook (ADR-46)'
 settings_with 'd["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"'
 run_tty y
 check 'exit 0' status_is 0
-check 'summary' out_has '  - the Read tool to the guard hook: the guard protects ~/.ssh also for this tool'
+check 'summary' out_has '  - the Read, Grep, and Glob tools to the guard hook: the guard protects ~/.ssh also for these tools'
 check 'hook' hook_ok "$H/.claude/settings.json"
 
 begin 'old ask rules: a different layout'

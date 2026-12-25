@@ -305,6 +305,17 @@ class Guard(unittest.TestCase):
                     self.assertEqual(run("apply_patch", {"command": patch % p}, role, ["codex"]), "deny")
                     self.assertEqual(agy("view_file", {"AbsolutePath": p}, role), "deny")
             self.assertEqual(run("Bash", {"command": "rg Host ~/.ssh"}, role), "deny")
+            search_stop = [("Grep", {"pattern": "KEY", "path": "~/.ssh"}, REPO), ("Grep", {"pattern": "KEY", "path": ssh}, REPO), ("Grep", {"pattern": "KEY", "path": "~/.ssh/work"}, REPO),
+                    ("Grep", {"pattern": "KEY", "path": "~/.ssh/sub"}, REPO), ("Grep", {"pattern": "KEY", "path": "~", "glob": ".ssh/**"}, REPO), ("Grep", {"pattern": "KEY", "glob": ".env*"}, REPO),
+                    ("Grep", {"pattern": "KEY"}, ssh), ("Glob", {"pattern": "*", "path": "~/.ssh"}, REPO), ("Glob", {"pattern": "~/.ssh/*"}, REPO), ("Glob", {"pattern": ssh + "/id_*"}, REPO),
+                    ("Glob", {"pattern": ".ssh/**", "path": "~"}, REPO), ("Glob", {"pattern": "**/*"}, ssh)]
+            search_free = [("Grep", {"pattern": "Host", "path": "~/.ssh/config"}, REPO), ("Grep", {"pattern": "x", "path": "~/.ssh/known_hosts"}, REPO), ("Grep", {"pattern": "KEY", "path": "src"}, REPO),
+                    ("Grep", {"pattern": "KEY", "glob": "*.py"}, REPO), ("Grep", {"pattern": "KEY", "path": "~"}, REPO), ("Glob", {"pattern": "~/.ssh/config"}, REPO),
+                    ("Glob", {"pattern": "known_hosts", "path": "~/.ssh"}, REPO), ("Glob", {"pattern": "**/*.py"}, REPO), ("Glob", {"pattern": "**/*", "path": "~"}, REPO)]
+            for want, calls in (("deny", search_stop), (None, search_free)):  # Grep and Glob of Claude Code, as rg in the shell
+                for tool, data, where in calls:
+                    with self.subTest(tool, data=data, cwd=where, role=role):
+                        self.assertEqual(run(tool, data, role, cwd=where), want)
             for p in ("src/a.py", ".env.example", ".env", "~/.aws/credentials"):  # the Read tool of Claude Code: only secrets
                 with self.subTest("Read " + p, role=role):
                     self.assertEqual(run("Read", {"file_path": p}, role), "deny" if p in (".env", "~/.aws/credentials") else None)  # a recursive search stays refused (ADR-38)

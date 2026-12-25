@@ -478,6 +478,16 @@ def decide(event):
         return "ask", "Start sub-agent: %s | %s | model %s" % (data.get("description") or data.get("name") or "", kind, data.get("model") or "same as the lead")
     if tool == "Read":  # ~/.ssh has no deny rule (ADR-46)
         return SECRET_REFUSED if is_secret(data["file_path"], cwd) else None
+    if tool in {"Grep", "Glob"}:  # as rg and grep in the shell (ADR-38, ADR-46)
+        start = os.path.join(cwd, os.path.expanduser(data.get("path") or "."))
+        pattern = data.get("glob" if tool == "Grep" else "pattern") or ""
+        fixed = re.split(r"[*?\[{]", pattern)[0]  # the start of the pattern, before its first wildcard
+        full = os.path.join(start, os.path.expanduser(fixed))
+        if tool == "Glob" and pattern and fixed == pattern:  # no wildcard: it names one file
+            return SECRET_REFUSED if is_secret(full, cwd) else None
+        if is_secret(start, cwd) or is_secret(full, cwd) or (pattern and aims_at_secret(pattern, [start])):
+            return SECRET_REFUSED
+        return None
     if worker:
         return None
     path = data.get("file_path") or data["notebook_path"]

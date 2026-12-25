@@ -118,13 +118,13 @@ In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read
 
 The folder `~/.ssh` (ADR-46):
 
-- `guard.py` protects all files in `~/.ssh` for all tools, also the Read tool of Claude Code. This includes a key with an unusual name such as `~/.ssh/work`. There is no `deny` rule for `~/.ssh`.
+- `guard.py` protects all files in `~/.ssh` for all tools, also the Read, Grep, and Glob tools of Claude Code. This includes a key with an unusual name such as `~/.ssh/work`. There is no `deny` rule for `~/.ssh`.
 - `~/.ssh/config` and `~/.ssh/known_hosts` are not secret files. Each agent can read them, and a worker can also edit them. The lead cannot edit them, because the lead can edit only Markdown files and temporary files.
 - If `~/.ssh/config` is a link to a key, the guard refuses it.
 
 Searches:
 
-- A recursive search (`rg`, `grep -r`, the tool `grep` of Pi, or the tool `grep_search` of Antigravity) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it.
+- A recursive search (`rg`, `grep -r`, the tool `grep` of Pi, the tool `grep_search` of Antigravity, or the tools Grep and Glob of Claude Code) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it. For Glob, the fixed start of the pattern also counts, for example `~/.ssh/*`.
 - A search of a project is permitted, also if the project contains a `.env` file.
 - A search is refused if it names a `.env` file, or has a glob for such files, for example `rg -g '.env*'`. A glob for all files (`*`, `**/*`) and a glob that only excludes files (`!dist`) are permitted.
 - A search that starts above a secret folder or file of the home folder is refused if its glob aims at it, for example `rg -g '.ssh/**' KEY ~`. The same glob is permitted in a project, because the project does not contain this folder.
@@ -515,5 +515,5 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |
 | 2026-12-24 | The lead can write a Markdown file in the current folder of the session, also outside a Git repository (L3). This does not apply near an agent configuration folder, because the instructions and the settings of the agents are there. Delete and move do not change. Codex continues to ask. |
 | 2026-12-24 | The guard also does not give L3 near the configuration folder in `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, or `$PI_CODING_AGENT_DIR`. Antigravity has no such variable that we could find, so only `~/.gemini` applies. Outside a Git repository, L2 uses the current folder of the session, not the folder after a `cd`. |
-| 2026-12-24 | `~/.ssh/config` and `~/.ssh/known_hosts` are not secret files. Each agent can read them, and a worker can edit them. The guard protects all other files in `~/.ssh` for all tools. In Claude Code, the guard hook thus also gets the Read tool. There is no `deny` rule for `~/.ssh`, and an update removes the old rule `Read(~/.ssh/**)` (ADR-46). |
+| 2026-12-24 | `~/.ssh/config` and `~/.ssh/known_hosts` are not secret files. Each agent can read them, and a worker can edit them. The guard protects all other files in `~/.ssh` for all tools. In Claude Code, the guard hook thus also gets the Read, Grep, and Glob tools. There is no `deny` rule for `~/.ssh`, and an update removes the old rule `Read(~/.ssh/**)` (ADR-46). |
 | 2026-12-24 | The instructions do not prefer sequence diagrams. The model selects the diagram type that best shows the flow or structure. It adds a diagram only where the diagram helps the reader. |
