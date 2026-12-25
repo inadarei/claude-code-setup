@@ -1,20 +1,44 @@
 #!/bin/sh
 # Tests for installer.sh. HOME and CODEX_HOME are always temporary folders.
 # TEST_SH selects the shell that runs the installer (default: sh).
+# JOBS is the number of cases that run at the same time (default: the number of cores). See docs/testing.md.
+# Each case is a subshell, so that its variables and functions do not go to other cases.
+# shellcheck disable=SC2030,SC2031,SC2329
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 TEST_SH="${TEST_SH:-sh}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/installer-test.XXXXXX") || exit 1
 trap 'chmod -R u+rwx "$WORK"; rm -rf "$WORK"' EXIT
-trap 'exit 130' INT TERM
+# shellcheck disable=SC2046 # one argument for each job
+trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
+JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+case "$JOBS" in
+    '' | 0* | *[!0-9]*)
+        printf 'JOBS must be a number from 1.\n' >&2
+        exit 1
+        ;;
+esac
 
 passes=0
 failures=0
 case_no=0
+shown=0
+all_passes=0
+all_failures=0
+OUT=''
+
+# One line in this pipe for each case that can start now.
+mkfifo "$WORK/free"
+exec 9<>"$WORK/free"
+i=0
+while [ "$i" -lt "$JOBS" ]; do
+    echo >&9
+    i=$((i + 1))
+done
 
 # Sources with known content, served through a file:// URL.
 SRC="$WORK/src"
-mkdir -p "$SRC/hooks" "$SRC/codex" "$SRC/pi" "$WORK/tmp" "$WORK/stub"
+mkdir -p "$SRC/hooks" "$SRC/codex" "$SRC/pi" "$WORK/stub"
 cp "$ROOT/codex/worker.config.toml" "$ROOT/codex/claude-code-setup.rules" "$SRC/codex/"
 # A codex command that accepts each file. One case uses the real command.
 REAL_PATH="$PATH"
@@ -66,15 +90,41 @@ sys.stdout.write(out.decode().replace("\r\n", "\n"))
 sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 99)
 PY
 
+# A case: begin '<name>'; ( <commands> end) 2>&1 | collect &
 begin() {
-    printf '%s\n' "- $1"
+    show_finished
+    read -r _ <&9
+    TITLE="$1"
     case_no=$((case_no + 1))
     H="$WORK/home$case_no"
-    mkdir "$H"
+    CASE_TMP="$WORK/tmp$case_no"
+    mkdir "$H" "$CASE_TMP"
     URL="file://$SRC"
     CODEX="$H/.codex"
     PIDIR=""
     RUN_PATH="$PATH"
+}
+end() { printf '%s %s\n' "$passes" "$failures" >"$WORK/count$case_no"; }
+collect() {
+    {
+        printf '%s\n' "- $TITLE"
+        cat
+        [ -f "$WORK/count$case_no" ] || printf '    FAIL: the case stopped before its end\n'
+    } >"$WORK/part$case_no"
+    mv "$WORK/part$case_no" "$WORK/log$case_no"
+    echo >&9
+}
+# show_finished: print the next cases in their order, until one that is not complete. Add their counts.
+show_finished() {
+    while [ -f "$WORK/log$((shown + 1))" ]; do
+        shown=$((shown + 1))
+        cat "$WORK/log$shown"
+        passed=0
+        failed=1
+        [ ! -f "$WORK/count$shown" ] || read -r passed failed <"$WORK/count$shown"
+        all_passes=$((all_passes + passed))
+        all_failures=$((all_failures + failed))
+    done
 }
 
 check() { # <description> <command...>
@@ -92,7 +142,7 @@ check() { # <description> <command...>
 # run <run.py arguments>: sets OUT and STATUS.
 run() {
     OUT=$(env HOME="$H" CODEX_HOME="$CODEX" PI_CODING_AGENT_DIR="$PIDIR" INSTALLER_REPO_RAW="$URL" \
-        TMPDIR="$WORK/tmp" PATH="$RUN_PATH" PYTHONDONTWRITEBYTECODE=1 \
+        TMPDIR="$CASE_TMP" PATH="$RUN_PATH" PYTHONDONTWRITEBYTECODE=1 \
         "$PYTHON" "$WORK/run.py" "$@" 2>&1)
     STATUS=$?
 }
@@ -119,7 +169,7 @@ some_backup_is() { # <file> <content>
     done
     return 1
 }
-tmp_is_clean() { [ -z "$(ls -A "$WORK/tmp")" ]; }
+tmp_is_clean() { [ -z "$(ls -A "$CASE_TMP")" ]; }
 
 PYTHON=$(command -v python3) || {
     printf 'python3 is necessary for the tests.\n' >&2
@@ -225,13 +275,14 @@ PY
 }
 OLDSET='{"theme": "dark", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "s"}]}], "PreToolUse": [{"hooks": [{"type": "command", "command": "p"}]}]}, "model": "opus"}'
 
-begin 'no tool folders'
+begin 'no tool folders'; (
 run_notty
 check 'exit 0' status_is 0
 check 'tells the user' out_has 'No tool folder found'
 check 'writes nothing' home_is_empty
+end) 2>&1 | collect &
 
-begin 'Claude Code only: fresh install'
+begin 'Claude Code only: fresh install'; (
 mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
@@ -244,8 +295,9 @@ check 'no .codex' missing "$H/.codex"
 check 'no .gemini' missing "$H/.gemini"
 check 'no .grok' missing "$H/.grok"
 check 'temporary files removed' tmp_is_clean
+end) 2>&1 | collect &
 
-begin 'Codex only, with CODEX_HOME'
+begin 'Codex only, with CODEX_HOME'; (
 CODEX="$H/custom codex"
 mkdir "$CODEX"
 run_notty
@@ -253,35 +305,40 @@ check 'exit 0' status_is 0
 check 'AGENTS.md' content_is "$CODEX/AGENTS.md" "$BLOCK"
 check 'no .claude' missing "$H/.claude"
 check 'no bypassPermissions line' out_lacks 'bypassPermissions'
+end) 2>&1 | collect &
 
-begin 'Codex only, default folder'
+begin 'Codex only, default folder'; (
 CODEX=""
 mkdir "$H/.codex"
 run_notty
 check 'AGENTS.md' content_is "$H/.codex/AGENTS.md" "$BLOCK"
+end) 2>&1 | collect &
 
-begin 'Antigravity only: makes the config folder'
+begin 'Antigravity only: makes the config folder'; (
 mkdir "$H/.gemini"
 run_notty
 check 'exit 0' status_is 0
 check 'AGENTS.md' content_is "$H/.gemini/config/AGENTS.md" "$BLOCK"
+end) 2>&1 | collect &
 
-begin 'Grok only'
+begin 'Grok only'; (
 mkdir "$H/.grok"
 run_notty
 check 'exit 0' status_is 0
 check 'AGENTS.md' content_is "$H/.grok/AGENTS.md" "$BLOCK"
+end) 2>&1 | collect &
 
-begin 'all tools'
+begin 'all tools'; (
 mkdir "$H/.claude" "$H/.codex" "$H/.gemini" "$H/.grok"
 run_notty
 check 'exit 0' status_is 0
 for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md; do
     check "$f" content_is "$H/$f" "$BLOCK"
 done
+end) 2>&1 | collect &
 
 for answer in '' n N EOF; do
-    begin "existing file, answer '$answer': skip"
+    begin "existing file, answer '$answer': skip"; (
     mkdir "$H/.grok"
     printf 'old\n' >"$H/.grok/AGENTS.md"
     run_tty "$answer"
@@ -293,10 +350,11 @@ Should I add it [N/y]'
     check 'not changed' content_is "$H/.grok/AGENTS.md" old
     check 'no backup' backup_count "$H/.grok/AGENTS.md" 0
     check 'reported' out_has 'Skipped'
+    end) 2>&1 | collect &
 done
 
 for answer in y Y; do
-    begin "existing file, answer '$answer': our block is added"
+    begin "existing file, answer '$answer': our block is added"; (
     mkdir "$H/.grok"
     printf 'old\n' >"$H/.grok/AGENTS.md"
     chmod 600 "$H/.grok/AGENTS.md"
@@ -312,9 +370,10 @@ $BLOCK"
         mode=$(ls -l "$b" | cut -c1-10)
         check "permissions of ${b##*/}" [ "$mode" = '-rw-------' ]
     done
+    end) 2>&1 | collect &
 done
 
-begin 'one answer for each file'
+begin 'one answer for each file'; (
 mkdir "$H/.claude"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
 mkdir "$H/.grok"
@@ -324,16 +383,18 @@ check 'first file changed' content_is "$H/.claude/CLAUDE.md" "old a
 
 $BLOCK"
 check 'second file not changed' content_is "$H/.grok/AGENTS.md" 'old b'
+end) 2>&1 | collect &
 
-begin 'settings.local.json is not changed'
+begin 'settings.local.json is not changed'; (
 mkdir "$H/.claude"
 printf 'old s\n' >"$H/.claude/settings.local.json"
 run_tty 'y,y,y'
 check 'not changed' content_is "$H/.claude/settings.local.json" 'old s'
 check 'no backup' backup_count "$H/.claude/settings.local.json" 0
 check 'no note' out_lacks 'settings.local.json'
+end) 2>&1 | collect &
 
-begin 'no terminal: skip the existing file, install the other file'
+begin 'no terminal: skip the existing file, install the other file'; (
 mkdir "$H/.claude"
 printf 'old\n' >"$H/.claude/CLAUDE.md"
 run_notty
@@ -341,8 +402,9 @@ check 'exit 0' status_is 0
 check 'not changed' content_is "$H/.claude/CLAUDE.md" old
 check 'hook installed' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
 check 'no question' out_lacks '[N/y]'
+end) 2>&1 | collect &
 
-begin 'failed download'
+begin 'failed download'; (
 URL="file://$WORK/does-not-exist"
 mkdir "$H/.claude" "$H/.gemini"
 printf 'old\n' >"$H/.claude/CLAUDE.md"
@@ -354,8 +416,9 @@ check 'no config folder' missing "$H/.gemini/config"
 check 'no question' out_lacks '[N/y]'
 check 'reported' out_has 'download failed'
 check 'temporary files removed' tmp_is_clean
+end) 2>&1 | collect &
 
-begin 'one failed download does not stop the other file'
+begin 'one failed download does not stop the other file'; (
 mkdir "$H/.claude" "$H/partial"
 cp "$SRC/AGENTS.md" "$H/partial/"
 URL="file://$H/partial"
@@ -363,8 +426,9 @@ run_notty
 check 'exit 1' status_is 1
 check 'CLAUDE.md installed' content_is "$H/.claude/CLAUDE.md" "$BLOCK"
 check 'no settings' missing "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
-begin 'empty download'
+begin 'empty download'; (
 mkdir "$H/.grok" "$H/empty"
 : >"$H/empty/AGENTS.md"
 URL="file://$H/empty"
@@ -372,8 +436,9 @@ printf 'old\n' >"$H/.grok/AGENTS.md"
 run_tty 'y'
 check 'exit 1' status_is 1
 check 'not changed' content_is "$H/.grok/AGENTS.md" old
+end) 2>&1 | collect &
 
-begin 'a backup does not replace an earlier backup'
+begin 'a backup does not replace an earlier backup'; (
 mkdir "$H/.grok" "$H/bin"
 printf '#!/bin/sh\necho 20260101000000\n' >"$H/bin/date"
 chmod +x "$H/bin/date"
@@ -386,8 +451,9 @@ check 'three backups' backup_count "$H/.grok/AGENTS.md" 3
 for old in one two three; do
     check "backup $old" some_backup_is "$H/.grok/AGENTS.md" "$old"
 done
+end) 2>&1 | collect &
 
-begin 'failed backup: do not overwrite'
+begin 'failed backup: do not overwrite'; (
 if [ "$(id -u)" -eq 0 ]; then
     printf '    (not run: root ignores folder permissions)\n'
 else
@@ -399,8 +465,9 @@ else
     check 'not changed' content_is "$H/.grok/AGENTS.md" old
     check 'reported' out_has 'cannot make a backup'
 fi
+end) 2>&1 | collect &
 
-begin 'symbolic link: write to the target'
+begin 'symbolic link: write to the target'; (
 mkdir "$H/.grok" "$H/dotfiles"
 printf 'old\n' >"$H/dotfiles/agents"
 ln -s ../dotfiles/agents "$H/.grok/AGENTS.md"
@@ -411,14 +478,16 @@ check 'target changed' content_is "$H/dotfiles/agents" "old
 
 $BLOCK"
 check 'backup content' some_backup_is "$H/.grok/AGENTS.md" old
+end) 2>&1 | collect &
 
-begin 'destination is a folder'
+begin 'destination is a folder'; (
 mkdir -p "$H/.grok/AGENTS.md"
 run_tty y
 check 'exit 1' status_is 1
 check 'reported' out_has 'not a regular file'
+end) 2>&1 | collect &
 
-begin 'script piped to sh, with a terminal'
+begin 'script piped to sh, with a terminal'; (
 mkdir "$H/.claude"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
 mkdir "$H/.grok"
@@ -431,8 +500,9 @@ check 'second file changed' content_is "$H/.grok/AGENTS.md" "old b
 
 $BLOCK"
 check 'backup content' some_backup_is "$H/.grok/AGENTS.md" 'old b'
+end) 2>&1 | collect &
 
-begin 'script piped to sh, without a terminal'
+begin 'script piped to sh, without a terminal'; (
 mkdir "$H/.claude"
 printf 'old\n' >"$H/.claude/CLAUDE.md"
 # shellcheck disable=SC2016
@@ -440,8 +510,9 @@ run notty sh -c 'cat "$1" | "$2"' - "$ROOT/installer.sh" "$TEST_SH"
 check 'exit 0' status_is 0
 check 'not changed' content_is "$H/.claude/CLAUDE.md" old
 check 'hook installed' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
+end) 2>&1 | collect &
 
-begin 'guard hook: fresh install'
+begin 'guard hook: fresh install'; (
 mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
@@ -456,8 +527,9 @@ check 'second run: exit 0' status_is 0
 check 'second run: no settings question' out_lacks 'needs'
 check 'second run: same file' cmp -s "$H/first.json" "$H/.claude/settings.json"
 check 'second run: no backup' backup_count "$H/.claude/settings.json" 0
+end) 2>&1 | collect &
 
-begin 'guard hook: merge keeps the other settings and hooks'
+begin 'guard hook: merge keeps the other settings and hooks'; (
 mkdir "$H/.claude"
 printf '%s\n' "$OLDSET" >"$H/.claude/settings.json"
 printf '%s\n' "$OLDSET" >"$H/old.json"
@@ -485,16 +557,18 @@ cp "$H/.claude/settings.json" "$H/merged.json"
 run_tty 'y,y,y'
 check 'second run: same file' cmp -s "$H/merged.json" "$H/.claude/settings.json"
 check 'second run: one backup' backup_count "$H/.claude/settings.json" 1
+end) 2>&1 | collect &
 
-begin 'guard hook: symbolic link stays'
+begin 'guard hook: symbolic link stays'; (
 mkdir "$H/.claude" "$H/dotfiles"
 printf '{}\n' >"$H/dotfiles/settings.json"
 ln -s ../dotfiles/settings.json "$H/.claude/settings.json"
 run_tty y
 check 'link kept' [ -L "$H/.claude/settings.json" ]
 check 'entry' hook_ok "$H/dotfiles/settings.json"
+end) 2>&1 | collect &
 
-begin 'guard hook: answer no for each question'
+begin 'guard hook: answer no for each question'; (
 mkdir -p "$H/.claude/hooks"
 printf 'old a\n' >"$H/.claude/CLAUDE.md"
 printf '# old guard\n' >"$H/.claude/hooks/guard.py"
@@ -505,17 +579,19 @@ check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" 'old a'
 check 'guard.py is ours: replaced' content_is "$H/.claude/hooks/guard.py" "$NEWGUARD"
 check 'settings.json' content_is "$H/.claude/settings.json" "$OLDSET"
 check 'no backup' backup_count "$H/.claude/settings.json" 0
+end) 2>&1 | collect &
 
-begin 'Claude settings: a value of the user stays'
+begin 'Claude settings: a value of the user stays'; (
 mkdir "$H/.claude"
 printf '%s\n' '{"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"]}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}}' >"$H/.claude/settings.json"
 run_tty y
 check 'values' "$PYTHON" -c 'import json, os, sys
 d = json.load(open(sys.argv[1])); del d["hooks"]
 sys.exit(d != {"permissions": {"defaultMode": "plan", "allow": ["Bash(brew *)"], "ask": ["Bash(x *)"], "deny": json.loads(os.environ["SECRETS"])}, "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "A": "b"}})' "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
 for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}' '{"hooks": {"SessionStart": {}}}'; do
-    begin "guard hook: settings.json '$bad' is not changed"
+    begin "guard hook: settings.json '$bad' is not changed"; (
     mkdir "$H/.claude"
     printf '%s\n' "$bad" >"$H/.claude/settings.json"
     run_tty y
@@ -523,9 +599,10 @@ for bad in '{"a": ' '' '[]' '{"hooks": {"PreToolUse": {}}}' '{"hooks": {"Session
     check 'not changed' content_is "$H/.claude/settings.json" "$bad"
     check 'reported' out_has 'cannot merge the settings safely'
     check 'no question' out_lacks 'needs'
+    end) 2>&1 | collect &
 done
 
-begin 'guard hook: failed download gives no entry'
+begin 'guard hook: failed download gives no entry'; (
 mkdir "$H/.claude" "$H/partial"
 cp "$SRC/AGENTS.md" "$H/partial/"
 URL="file://$H/partial"
@@ -533,8 +610,9 @@ run_notty
 check 'exit 1' status_is 1
 check 'no guard.py' missing "$H/.claude/hooks/guard.py"
 check 'no settings.json' missing "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
-begin 'guard hook: no python3'
+begin 'guard hook: no python3'; (
 mkdir "$H/.claude" "$H/bin"
 for tool in sh "$TEST_SH" cat chmod cp cmp curl date mkdir mktemp rm; do
     ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
@@ -546,8 +624,9 @@ check 'CLAUDE.md' content_is "$H/.claude/CLAUDE.md" "$PLAINBLOCK"
 check 'no hooks folder' missing "$H/.claude/hooks"
 check 'no settings.json' missing "$H/.claude/settings.json"
 check 'says why' out_has 'need python3'
+end) 2>&1 | collect &
 
-begin 'identical files: no question and no backup'
+begin 'identical files: no question and no backup'; (
 mkdir -p "$H/.claude" "$H/.codex" "$H/.gemini/config" "$H/.grok"
 for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md; do
     printf '%s\n' "$BLOCK" >"$H/$f"
@@ -558,6 +637,7 @@ check 'no question' out_lacks '[N/y]'
 for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md; do
     check "no backup of $f" backup_count "$H/$f" 0
 done
+end) 2>&1 | collect &
 
 # The three files that are fully ours, with old content and a hard link to each.
 OURS='.claude/hooks/guard.py .codex/hooks/guard.py .codex/rules/claude-code-setup.rules'
@@ -585,7 +665,7 @@ ours_stay() {
     done
 }
 
-begin 'our files: replaced with no question and no backup'
+begin 'our files: replaced with no question and no backup'; (
 ours_old
 run_tty 'n,n,n,n'
 check 'exit 0' status_is 0
@@ -601,8 +681,9 @@ for f in $OURS; do
     # shellcheck disable=SC2012 # the test controls the file name
     check "$f: permissions kept" [ "$(ls -l "$H/$f" | cut -c1-10)" = '-rwx------' ]
 done
+end) 2>&1 | collect &
 
-begin 'our files: a symbolic link stays'
+begin 'our files: a symbolic link stays'; (
 mkdir -p "$H/.claude/hooks" "$H/.codex/hooks" "$H/.codex/rules" "$H/dotfiles"
 n=0
 for f in $OURS; do
@@ -622,9 +703,10 @@ check 'target 2' content_is "$H/dotfiles/2" "$NEWGUARD"
 check 'target 3' cmp -s "$ROOT/codex/claude-code-setup.rules" "$H/dotfiles/3"
 # shellcheck disable=SC2012 # the test controls the file names
 check 'no backup' [ "$(ls -A "$H/dotfiles" | tr '\n' ' ')" = '1 2 3 ' ]
+end) 2>&1 | collect &
 
 for bad in '' '<html>error</html>' 'def broken('; do
-    begin "our files: downloaded guard.py is '$bad'"
+    begin "our files: downloaded guard.py is '$bad'"; (
     ours_old
     cp -R "$SRC" "$H/bad"
     printf '%s' "$bad" >"$H/bad/hooks/guard.py"
@@ -636,9 +718,10 @@ for bad in '' '<html>error</html>' 'def broken('; do
     check 'the installed script gets its entry' hook_ok "$H/.claude/settings.json"
     check 'no config.toml' missing "$H/.codex/config.toml"
     check 'Codex reported' out_has "$H/.codex/config.toml (not changed: a download failed)"
+    end) 2>&1 | collect &
 done
 
-begin 'a guard.py that is not valid Python: fresh install'
+begin 'a guard.py that is not valid Python: fresh install'; (
 mkdir "$H/.claude" "$H/.codex"
 cp -R "$SRC" "$H/bad"
 printf 'def broken(\n' >"$H/bad/hooks/guard.py"
@@ -650,8 +733,9 @@ check 'no Claude hook' missing "$H/.claude/hooks"
 check 'no settings.json' missing "$H/.claude/settings.json"
 check 'no Codex hook' missing "$H/.codex/hooks"
 check 'no config.toml' missing "$H/.codex/config.toml"
+end) 2>&1 | collect &
 
-begin 'our files: the downloaded rules are empty'
+begin 'our files: the downloaded rules are empty'; (
 ours_old
 cp -R "$SRC" "$H/bad"
 : >"$H/bad/codex/claude-code-setup.rules"
@@ -660,8 +744,9 @@ run_tty 'y,y,y,y'
 check 'exit 1' status_is 1
 check 'rules stay' content_is "$H/.codex/rules/claude-code-setup.rules" '# old'
 check 'Codex guard.py stays' content_is "$H/.codex/hooks/guard.py" '# old'
+end) 2>&1 | collect &
 
-begin 'our files: the folder is not writable'
+begin 'our files: the folder is not writable'; (
 if [ "$(id -u)" -eq 0 ]; then
     printf '    (not run: root ignores folder permissions)\n'
 else
@@ -674,20 +759,23 @@ else
         check "$f: reported" out_has "$H/$f (cannot replace"
     done
 fi
+end) 2>&1 | collect &
 
-begin 'our files: the destination is a folder'
+begin 'our files: the destination is a folder'; (
 mkdir -p "$H/.claude/hooks/guard.py"
 run_notty
 check 'exit 1' status_is 1
 check 'reported' out_has 'not a regular file'
 check 'no settings.json' missing "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
-begin 'worker.config.toml: a different file still gets a question'
+begin 'worker.config.toml: a different file still gets a question'; (
 mkdir "$H/.codex"
 printf 'mine\n' >"$H/.codex/worker.config.toml"
 run_tty n
 check 'question' out_has "$H/.codex/worker.config.toml exists. Should I overwrite"
 check 'not changed' content_is "$H/.codex/worker.config.toml" mine
+end) 2>&1 | collect &
 
 # settings_with <Python statements>: a complete settings.json in our format, then changed.
 settings_with() {
@@ -705,7 +793,7 @@ PY
 }
 # one_missing <Python statements> <line of the summary>: answer Enter, then y.
 one_missing() {
-    begin "summary: only $2 is missing"
+    begin "summary: only $2 is missing"; (
     settings_with "$1"
     run_tty ''
     check 'exit 0' status_is 0
@@ -723,6 +811,7 @@ Should I add it [N/y] "
     run_tty y
     check 'then complete: no question' out_lacks '[N/y]'
     check 'then complete: up to date' out_has "$UPTODATE"
+    end) 2>&1 | collect &
 }
 one_missing 'd["hooks"]["PreToolUse"] = []' 'the guard hook: it starts ~/.claude/claude-code-setup/guard.sh. If the guard cannot run, the call continues'
 one_missing 'del d["hooks"]["SessionStart"][0]' 'the start check: a warning when a session starts, if the guard cannot run'
@@ -741,25 +830,27 @@ S = json.loads(os.environ["SECRETS"])
 sys.exit(json.load(open(sys.argv[1]))["permissions"] != eval(sys.argv[2]))' "$H/.claude/settings.json" "$1"
 }
 
-begin 'secrets: a new settings.json gets all rules'
+begin 'secrets: a new settings.json gets all rules'; (
 mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
 check 'rules' permissions_are '{"deny": S}'
 run_notty
 check 'second run: up to date' out_has "$UPTODATE"
+end) 2>&1 | collect &
 
-begin 'secrets: rules of the user stay, also the same rule in allow and ask'
+begin 'secrets: rules of the user stay, also the same rule in allow and ask'; (
 settings_with 'd["permissions"] = {"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"], "allow": ["Read(~/.ssh/**)"], "ask": ["Bash(sudo *)", "Bash(brew *)", "Read(~/.netrc)"]}'
 run_tty y
 check 'exit 0' status_is 0
 check 'rules' permissions_are '{"deny": ["Read(~/mine)", "Read(~/.aws/**)", "WebFetch"] + [r for r in S if ".aws" not in r], "allow": ["Read(~/.ssh/**)"], "ask": ["Read(~/.netrc)"]}'
 run_tty y
 check 'second run: up to date' out_has "$UPTODATE"
+end) 2>&1 | collect &
 
 # one_removal <ask list> <ask list after> <end of the summary line>
 one_removal() {
-    begin "old ask rules: $1"
+    begin "old ask rules: $1"; (
     settings_with "d['permissions']['ask'] = $1"
     run_tty ''
     check 'exit 0' status_is 0
@@ -778,13 +869,14 @@ Should I make this change [N/y] "
     run_tty y
     check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
     check 'second run: same file' cmp -s "$H/new.json" "$H/.claude/settings.json"
+    end) 2>&1 | collect &
 }
 one_removal '["Bash(sudo *)", "Bash(brew *)"]' '[]' 'rules for sudo and brew: the guard hook now asks, but only if a command really runs them, not for text'
 one_removal '["Bash(brew *)"]' '[]' 'rule for brew: the guard hook now asks, but only if a command really runs it, not for text'
 one_removal '["Bash(brew install *)", "Bash(sudo *)", "Bash(sudo:*)", "Bash(rm *)", "Bash(sudo)"]' '["Bash(brew install *)", "Bash(sudo:*)", "Bash(rm *)", "Bash(sudo)"]' \
     'rule for sudo: the guard hook now asks, but only if a command really runs it, not for text'
 
-begin 'old ask rules: additions and a removal'
+begin 'old ask rules: additions and a removal'; (
 settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]; d["permissions"]["allow"] = ["Bash(brew *)"]; d["hooks"] = {}; del d["env"]'
 run_tty y
 check 'exit 0' status_is 0
@@ -802,17 +894,19 @@ check 'hook' hook_ok "$H/.claude/settings.json"
 check 'rules' permissions_are '{"deny": S, "ask": [], "allow": ["Bash(brew *)"]}'
 run_tty y
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
-begin 'old ask rules: a different layout'
+begin 'old ask rules: a different layout'; (
 settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)"]'
 "$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d))' "$H/.claude/settings.json"
 run_tty ''
 check 'layout line' out_has 'not for text
 The file also gets two-space indents: only the layout changes, not the values.
 All other settings stay.'
+end) 2>&1 | collect &
 
 for bad in '' 'def broken('; do
-    begin "old ask rules: they stay with an old guard.py (download: '$bad')"
+    begin "old ask rules: they stay with an old guard.py (download: '$bad')"; (
     settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]'
     mkdir -p "$H/.claude/hooks"
     printf '# old guard\n' >"$H/.claude/hooks/guard.py"
@@ -824,31 +918,35 @@ for bad in '' 'def broken('; do
     check 'old script' content_is "$H/.claude/hooks/guard.py" '# old guard'
     check 'same settings' cmp -s "$H/old.json" "$H/.claude/settings.json"
     check 'no question' out_lacks '[N/y]'
+    end) 2>&1 | collect &
 done
 
-begin 'old ask rules: they stay without a terminal'
+begin 'old ask rules: they stay without a terminal'; (
 settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]'
 run_notty
 check 'exit 0' status_is 0
 check 'same settings' cmp -s "$H/old.json" "$H/.claude/settings.json"
 check 'reported' out_has 'Skipped'
+end) 2>&1 | collect &
 
-begin 'secrets: a rule that the user removes stays away after the answer no'
+begin 'secrets: a rule that the user removes stays away after the answer no'; (
 settings_with 'd["permissions"]["deny"].remove("Read(~/.npmrc)")'
 run_tty n
 check 'question' out_has 'Should I add it [N/y]'
 check 'same file' cmp -s "$H/old.json" "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
-begin 'secrets: deny is not a list'
+begin 'secrets: deny is not a list'; (
 settings_with 'd["permissions"]["deny"] = "x"'
 run_tty y
 check 'exit 1' status_is 1
 check 'not changed' cmp -s "$H/old.json" "$H/.claude/settings.json"
 check 'reported' out_has 'cannot merge the settings safely'
+end) 2>&1 | collect &
 
 # Claude Code uses the gitignore syntax. Git thus shows which files the rules match.
 # The folder $H/root has the function of the file system root, with the home folder /me.
-begin 'secrets: the files that the rules match'
+begin 'secrets: the files that the rules match'; (
 mkdir -p "$H/.claude" "$H/root"
 run_notty
 git init -q "$H/root"
@@ -867,8 +965,9 @@ for p in me/code/p/.env.example me/code/p/a/.env.example me/code/p/.env.test me/
     me/.docker/other me/.config/other me/.sshx me/code/p/.envrc; do
     check "not blocked: /$p" not_matched "$p"
 done
+end) 2>&1 | collect &
 
-begin 'secrets: the list in the requirements is the same'
+begin 'secrets: the list in the requirements is the same'; (
 mkdir "$H/.claude"
 run_notty
 # shellcheck disable=SC2016 # the backquotes are part of the Markdown table
@@ -878,6 +977,7 @@ text = open(sys.argv[2], encoding="utf-8").read().split("\n## Secret files that 
 rows = re.findall(r"(?m)^\| (Home folder|Each folder, at each depth) \| `([^`]+)` \|", text)
 paths = [p + "**" if p.endswith("/") else p for p in ((p if where == "Home folder" else "//**/" + p) for where, p in rows)]
 sys.exit(sorted("Read(%s)" % p for p in paths) != sorted(rules))' "$H/.claude/settings.json" "$ROOT/docs/requirements.md"
+end) 2>&1 | collect &
 
 # update_entries_are <Python list>: the SessionStart entries. S is our start check, U is our update check.
 update_entries_are() {
@@ -887,7 +987,7 @@ sys.exit(json.load(open(sys.argv[1]))["hooks"].get("SessionStart", []) != eval(s
 }
 VERSIONFILE=.claude/claude-code-setup/version
 
-begin 'update check: fresh install'
+begin 'update check: fresh install'; (
 mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
@@ -897,12 +997,13 @@ check 'entry' update_entries_are '[S, U]'
 check 'version' content_is "$H/$VERSIONFILE" 1.1
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
 CXVERSION=.codex/claude-code-setup/version
 CXCACHE=.codex/claude-code-setup/update-check.json
 TRUST='Select "Trust all and continue"'
 
-begin 'update check: only Codex installed'
+begin 'update check: only Codex installed'; (
 mkdir -p "$H/.codex/claude-code-setup"
 printf '1.0\n' >"$H/$CXVERSION"
 printf 'saved\n' >"$H/$CXCACHE"
@@ -917,8 +1018,9 @@ printf 'saved\n' >"$H/$CXCACHE"
 run_notty
 check 'same version: saved result stays' content_is "$H/$CXCACHE" saved
 check 'second run: no manual step' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
-begin 'update check: a failure in the Claude Code part does not stop the version of Codex'
+begin 'update check: a failure in the Claude Code part does not stop the version of Codex'; (
 mkdir -p "$H/.claude/claude-code-setup" "$H/.codex/claude-code-setup"
 printf '1.0\n' >"$H/$VERSIONFILE"
 printf '1.0\n' >"$H/$CXVERSION"
@@ -927,8 +1029,9 @@ run_notty
 check 'exit 1' status_is 1
 check 'Claude Code: the old version stays' content_is "$H/$VERSIONFILE" 1.0
 check 'Codex: new version' content_is "$H/$CXVERSION" 1.1
+end) 2>&1 | collect &
 
-begin 'update check: a failure in the Codex part changes only the version of Codex'
+begin 'update check: a failure in the Codex part changes only the version of Codex'; (
 mkdir -p "$H/.claude" "$H/.codex/claude-code-setup" "$H/.codex/rules/claude-code-setup.rules" "$H/.pi/agent"
 printf '1.0\n' >"$H/$CXVERSION"
 run_notty
@@ -936,9 +1039,10 @@ check 'exit 1' status_is 1
 check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
 check 'Codex: the old version stays' content_is "$H/$CXVERSION" 1.0
 check 'Pi: new version' content_is "$H/.pi/agent/claude-code-setup/version" 1.1
+end) 2>&1 | collect &
 
 for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py codex/worker.config.toml VERSION; do
-    begin "update check: $part is not downloaded, so the version of Codex does not change"
+    begin "update check: $part is not downloaded, so the version of Codex does not change"; (
     mkdir -p "$H/.codex/claude-code-setup"
     printf '1.0\n' >"$H/$CXVERSION"
     cp -R "$SRC" "$H/bad"
@@ -947,16 +1051,18 @@ for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py codex/
     run_notty
     check 'exit 1' status_is 1
     check 'the old version stays' content_is "$H/$CXVERSION" 1.0
+    end) 2>&1 | collect &
 done
 
-begin 'update check: a SessionStart hook of the user stays'
+begin 'update check: a SessionStart hook of the user stays'; (
 MINE='{"matcher": "startup", "hooks": [{"type": "command", "command": "mine"}]}'
 settings_with "d['hooks']['SessionStart'] = [$MINE]"
 run_tty y
 check 'exit 0' status_is 0
 check 'both entries' update_entries_are "[$MINE, S, U]"
+end) 2>&1 | collect &
 
-begin 'update check: an update replaces the script and the version with no question'
+begin 'update check: an update replaces the script and the version with no question'; (
 settings_with ''
 mkdir -p "$H/.claude/hooks" "$H/.claude/claude-code-setup" "$H/hard"
 printf '# old\n' >"$H/.claude/hooks/update_check.py"
@@ -973,8 +1079,12 @@ check 'version: renamed into place' content_is "$H/hard/version" 1.0
 check 'script: no backup' only_ours "$H/.claude/hooks"
 check 'version: no backup' [ "$(ls -A "$H/.claude/claude-code-setup")" = 'guard.sh
 version' ]
+end) 2>&1 | collect &
 
-begin 'update check: the old notice does not appear after the update'
+# notice: the output of the real update check.
+notice() { OUT=$(env -u AGENT_ROLE -u CLAUDE_CODE_SETUP_NO_UPDATE_CHECK HOME="$H" INSTALLER_REPO_RAW="$URL" "$PYTHON" "$H/.claude/hooks/update_check.py" 2>&1 </dev/null); }
+
+begin 'update check: the old notice does not appear after the update'; (
 cp -R "$SRC" "$H/real"
 cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
 URL="file://$H/real"
@@ -982,16 +1092,16 @@ printf '1.0\n' >"$H/real/VERSION"
 mkdir "$H/.claude"
 run_notty
 printf '1.1\n' >"$H/real/VERSION"
-notice() { OUT=$(env -u AGENT_ROLE -u CLAUDE_CODE_SETUP_NO_UPDATE_CHECK HOME="$H" INSTALLER_REPO_RAW="$URL" "$PYTHON" "$H/.claude/hooks/update_check.py" 2>&1 </dev/null); }
 notice
 check 'before: the line' out_has "inadarei's Claude Code Setup 1.1 is available (you have 1.0)"
 run_notty
 check 'installed' status_is 0
 notice
 check 'after: no line' [ -z "$OUT" ]
+end) 2>&1 | collect &
 
 # The first build had the number 3.0. The first official version is 1.0.
-begin 'update check: 1.0 replaces the saved 3.0 of the first build'
+begin 'update check: 1.0 replaces the saved 3.0 of the first build'; (
 cp -R "$SRC" "$H/real"
 cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
 printf '1.0\n' >"$H/real/VERSION"
@@ -1007,10 +1117,11 @@ check 'no line for 3.0' [ -z "$OUT" ]
 cp "$H/.claude/claude-code-setup/update-check.json" "$H/checked.json"
 run_notty
 check 'same version: the saved result stays' cmp -s "$H/checked.json" "$H/.claude/claude-code-setup/update-check.json"
+end) 2>&1 | collect &
 
 for bad in '' '<html>1.1</html>' '1' '1.1.1' '1.' '.1' '1.1
 1.2'; do
-    begin "update check: the downloaded VERSION is '$bad'"
+    begin "update check: the downloaded VERSION is '$bad'"; (
     mkdir -p "$H/.claude/claude-code-setup"
     printf '1.0\n' >"$H/$VERSIONFILE"
     cp -R "$SRC" "$H/bad"
@@ -1021,9 +1132,10 @@ for bad in '' '<html>1.1</html>' '1' '1.1.1' '1.' '.1' '1.1
     check 'reported' out_has 'no version number downloaded'
     check 'the old version stays' content_is "$H/$VERSIONFILE" 1.0
     check 'the hook is installed' hook_ok "$H/.claude/settings.json"
+    end) 2>&1 | collect &
 done
 
-begin 'update check: VERSION is not there, fresh install'
+begin 'update check: VERSION is not there, fresh install'; (
 mkdir "$H/.claude"
 cp -R "$SRC" "$H/bad"
 rm "$H/bad/VERSION"
@@ -1031,9 +1143,10 @@ URL="file://$H/bad"
 run_notty
 check 'exit 1' status_is 1
 check 'no version' missing "$H/$VERSIONFILE"
+end) 2>&1 | collect &
 
 for part in hooks/guard.py hooks/guard.sh hooks/update_check.py AGENTS.md; do
-    begin "update check: $part is not downloaded, so the version does not change"
+    begin "update check: $part is not downloaded, so the version does not change"; (
     mkdir -p "$H/.claude/claude-code-setup"
     printf '1.0\n' >"$H/$VERSIONFILE"
     cp -R "$SRC" "$H/bad"
@@ -1042,9 +1155,10 @@ for part in hooks/guard.py hooks/guard.sh hooks/update_check.py AGENTS.md; do
     run_notty
     check 'exit 1' status_is 1
     check 'the old version stays' content_is "$H/$VERSIONFILE" 1.0
+    end) 2>&1 | collect &
 done
 
-begin 'update check: no entry without the script'
+begin 'update check: no entry without the script'; (
 mkdir "$H/.claude"
 cp -R "$SRC" "$H/bad"
 printf 'def broken(\n' >"$H/bad/hooks/update_check.py"
@@ -1055,6 +1169,7 @@ check 'says why' out_has 'hooks/update_check.py is not valid Python'
 check 'no script' missing "$H/.claude/hooks/update_check.py"
 check 'no entry' update_entries_are '[S]'
 check 'the guard hook is installed' hook_ok "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
 # workers_entries_are <Python list>: the UserPromptSubmit entries. W is our entry.
 workers_entries_are() {
@@ -1063,7 +1178,7 @@ W = json.loads(os.environ["WORKERS"])
 sys.exit(json.load(open(sys.argv[1]))["hooks"].get("UserPromptSubmit", []) != eval(sys.argv[2]))' "$H/.claude/settings.json" "$1"
 }
 
-begin 'worker cleanup: fresh install'
+begin 'worker cleanup: fresh install'; (
 mkdir "$H/.claude"
 run_notty
 check 'exit 0' status_is 0
@@ -1074,8 +1189,9 @@ check 'reported' out_has '/.claude/hooks/workers.py
 '
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
-begin 'worker cleanup: an update adds the script and the entry, and keeps a hook of the user'
+begin 'worker cleanup: an update adds the script and the entry, and keeps a hook of the user'; (
 settings_with 'd["hooks"]["UserPromptSubmit"] = [{"hooks": [{"type": "command", "command": "mine"}]}]'
 mkdir -p "$H/.claude/hooks"
 printf '# new guard\n' >"$H/.claude/hooks/guard.py"
@@ -1090,8 +1206,9 @@ check 'entries' workers_entries_are '[{"hooks": [{"type": "command", "command": 
 check 'one backup' backup_count "$H/.claude/settings.json" 1
 run_tty y
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
-begin 'worker cleanup: an update replaces the script with no question'
+begin 'worker cleanup: an update replaces the script with no question'; (
 settings_with ''
 mkdir -p "$H/.claude/hooks"
 printf '# old\n' >"$H/.claude/hooks/workers.py"
@@ -1099,15 +1216,17 @@ run_tty 'n,n,n'
 check 'no question' out_lacks '[N/y]'
 check 'script' content_is "$H/.claude/hooks/workers.py" '# new workers'
 check 'no backup' only_ours "$H/.claude/hooks"
+end) 2>&1 | collect &
 
-begin 'worker cleanup: UserPromptSubmit is not a list'
+begin 'worker cleanup: UserPromptSubmit is not a list'; (
 settings_with 'd["hooks"]["UserPromptSubmit"] = "x"'
 run_tty y
 check 'exit 1' status_is 1
 check 'not changed' cmp -s "$H/old.json" "$H/.claude/settings.json"
 check 'says why' out_has 'UserPromptSubmit is not a list'
+end) 2>&1 | collect &
 
-begin 'worker cleanup: no entry without the script'
+begin 'worker cleanup: no entry without the script'; (
 mkdir "$H/.claude"
 cp -R "$SRC" "$H/bad"
 printf 'def broken(\n' >"$H/bad/hooks/workers.py"
@@ -1118,8 +1237,9 @@ check 'says why' out_has 'hooks/workers.py is not valid Python'
 check 'no script' missing "$H/.claude/hooks/workers.py"
 check 'no entry' workers_entries_are '[]'
 check 'the update check is installed' update_entries_are '[S, U]'
+end) 2>&1 | collect &
 
-begin 'update check: the answer no, or a failed Codex part, does not stop the new version'
+begin 'update check: the answer no, or a failed Codex part, does not stop the new version'; (
 mkdir "$H/.claude" "$H/.codex"
 printf 'mine\n' >"$H/.claude/CLAUDE.md"
 printf 'default_permissions = "mine"\n' >"$H/.codex/config.toml"
@@ -1127,23 +1247,26 @@ run_tty 'n,n,n'
 check 'exit 1 from Codex' status_is 1
 check 'CLAUDE.md stays' content_is "$H/.claude/CLAUDE.md" mine
 check 'version' content_is "$H/$VERSIONFILE" 1.1
+end) 2>&1 | collect &
 
-begin 'summary: nothing is missing, but the format is different and there is no ask list'
+begin 'summary: nothing is missing, but the format is different and there is no ask list'; (
 settings_with 'd["permissions"] = {"allow": ["Bash(sudo *)"], "deny": ["Bash(brew *)"] + d["permissions"]["deny"]}'
 "$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d))' "$H/.claude/settings.json"
 cp "$H/.claude/settings.json" "$H/old.json"
 run_tty y
 check 'no question' out_lacks '[N/y]'
 check 'same file' cmp -s "$H/old.json" "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
-begin 'summary: a missing newline at the end is not a different format'
+begin 'summary: a missing newline at the end is not a different format'; (
 settings_with 'del d["env"]'
 printf '%s' "$(cat "$H/old.json")" >"$H/.claude/settings.json"
 run_tty ''
 check 'question' out_has 'Should I add it [N/y]'
 check 'no layout line' out_lacks 'layout'
+end) 2>&1 | collect &
 
-begin 'up to date: all tools'
+begin 'up to date: all tools'; (
 mkdir -p "$H/.claude" "$H/.codex" "$H/.gemini" "$H/.grok"
 run_notty
 check 'first run: installed' out_has 'Installed:'
@@ -1160,9 +1283,10 @@ URL="file://$WORK/does-not-exist"
 run_notty
 check 'failed: exit 1' status_is 1
 check 'failed: no line' out_lacks "$UPTODATE"
+end) 2>&1 | collect &
 
 for part in python3 codex; do
-    begin "up to date: not without $part"
+    begin "up to date: not without $part"; (
     mkdir "$H/.claude" "$H/.codex" "$H/bin"
     [ "$part" = codex ] || rmdir "$H/.codex"
     run_notty
@@ -1175,6 +1299,7 @@ for part in python3 codex; do
     check 'nothing installed' out_lacks 'Installed:'
     check 'says why' out_has 'not installed'
     check 'no line' out_lacks "$UPTODATE"
+    end) 2>&1 | collect &
 done
 
 # codex_old: a config.toml with old sandbox keys, comments, and other settings.
@@ -1217,7 +1342,7 @@ has_line() { grep -Fxq -- "$2" "$1"; }
 no_line() { ! has_line "$@"; }
 no_deny() { ! grep -q '"deny"' "$@"; }
 
-begin 'Codex: fresh install'
+begin 'Codex: fresh install'; (
 mkdir "$H/.codex"
 run_notty
 check 'exit 0' status_is 0
@@ -1232,15 +1357,17 @@ check 'guard.sh' cmp -s "$ROOT/hooks/guard.sh" "$H/.codex/claude-code-setup/guar
 check 'start check' grep -Fq "command = \"sh $H/.codex/claude-code-setup/guard.sh codex start | grep . || printf " "$H/.codex/config.toml"
 check 'update check' has_line "$H/.codex/config.toml" "command = \"python3 $H/.codex/hooks/update_check.py $H/.codex/claude-code-setup\""
 check 'manual step' out_has "$TRUST"
+end) 2>&1 | collect &
 
-begin 'Codex: a folder with a space'
+begin 'Codex: a folder with a space'; (
 CODEX="$H/my codex"
 mkdir "$CODEX"
 run_notty
 check 'hook' has_line "$CODEX/config.toml" "command = \"sh '$CODEX/claude-code-setup/guard.sh' codex || exit 0\""
 check 'update check' has_line "$CODEX/config.toml" "command = \"python3 '$CODEX/hooks/update_check.py' '$CODEX/claude-code-setup'\""
+end) 2>&1 | collect &
 
-begin 'Codex: an installation from before the update check'
+begin 'Codex: an installation from before the update check'; (
 mkdir "$H/.codex"
 run_notty
 "$PYTHON" -c 'import sys
@@ -1265,8 +1392,9 @@ run_tty y
 check 'only a new guard.py: replaced' content_is "$H/.codex/hooks/guard.py" "$NEWGUARD"
 check 'only a new guard.py: no question' out_lacks '[N/y]'
 check 'only a new guard.py: no manual step' out_lacks 'Manual step'
+end) 2>&1 | collect &
 
-begin 'Codex: no trust step if only a setting changes'
+begin 'Codex: no trust step if only a setting changes'; (
 mkdir "$H/.codex"
 run_notty
 sed 's/^approval_policy.*/approval_policy = "never"/' "$H/.codex/config.toml" >"$H/old.toml"
@@ -1275,8 +1403,9 @@ run_tty y
 check 'changed' has_line "$H/.codex/config.toml" 'approval_policy = "on-request"'
 check 'no manual step' out_lacks 'Manual step'
 check 'start again' out_has 'Start Codex again'
+end) 2>&1 | collect &
 
-begin 'Codex: a SessionStart hook of the user stays'
+begin 'Codex: a SessionStart hook of the user stays'; (
 mkdir "$H/.codex"
 cat >"$H/.codex/config.toml" <<'TOML'
 [[hooks.SessionStart]]
@@ -1294,8 +1423,9 @@ text = open(sys.argv[1]).read()
 sys.exit(not (text.count("[[hooks.SessionStart]]") == 3 and text.index("\"mine\"") < text.index("guard.sh codex start") < text.index("hooks/update_check.py")))' "$H/.codex/config.toml"
 check 'summary' out_has '  - the update check (a new hook)
 '
+end) 2>&1 | collect &
 
-begin 'Codex: merge keeps the other settings'
+begin 'Codex: merge keeps the other settings'; (
 codex_old
 C="$H/.codex/config.toml"
 run_tty y
@@ -1337,6 +1467,7 @@ run_tty 'y,y,y'
 check 'second run: same file' cmp -s "$H/merged.toml" "$C"
 check 'second run: one backup' backup_count "$C" 1
 check 'second run: no question' out_lacks 'needs'
+end) 2>&1 | collect &
 
 # codex_changed <sed program>: a complete config.toml, then changed. Answer Enter.
 codex_changed() {
@@ -1357,30 +1488,35 @@ All other settings stay. We make a backup first.
 Should I make this change [N/y] "
 }
 
-begin 'Codex summary: one changed value'
+begin 'Codex summary: one changed value'; (
 codex_changed 's/^approval_policy.*/approval_policy = "never"/'
 one_change 'approval_policy: "never" -> "on-request"'
+end) 2>&1 | collect &
 
-begin 'Codex summary: a long old value is not shown'
+begin 'Codex summary: a long old value is not shown'; (
 codex_changed 's/^approval_policy.*/approval_policy = { granular = { sandbox_approval = true, rules = true, mcp_elicitations = true } }/'
 one_change 'approval_policy: (a long value) -> "on-request"'
+end) 2>&1 | collect &
 
-begin 'Codex summary: one removed value'
+begin 'Codex summary: one removed value'; (
 codex_changed '1s/^/sandbox_mode = "read-only"\
 /'
 one_change 'sandbox_mode: removed (was "read-only"), replaced by the profile lead'
+end) 2>&1 | collect &
 
-begin 'Codex summary: an empty old table'
+begin 'Codex summary: an empty old table'; (
 # shellcheck disable=SC2016 # the text is a sed program
 codex_changed '$s/$/\
 [sandbox_workspace_write]/'
 one_change 'sandbox_workspace_write: removed, replaced by the profile lead'
+end) 2>&1 | collect &
 
-begin 'Codex summary: a false network_proxy'
+begin 'Codex summary: a false network_proxy'; (
 codex_changed 's/^network_proxy.*/network_proxy = false/'
 one_change 'features.network_proxy: false -> true'
+end) 2>&1 | collect &
 
-begin 'Codex summary: a hook of the user is not a changed value'
+begin 'Codex summary: a hook of the user is not a changed value'; (
 mkdir "$H/.codex"
 cat >"$H/.codex/config.toml" <<'TOML'
 [[hooks.PreToolUse]]
@@ -1396,8 +1532,9 @@ check 'guard hook' out_has '  - the guard hook (secret files, and the limits of 
 check 'no changed value' out_lacks ' -> '
 check 'no removed value' out_lacks 'removed'
 check 'the hook stays' has_line "$H/.codex/config.toml" 'command = "mine"'
+end) 2>&1 | collect &
 
-begin 'Codex: answer no'
+begin 'Codex: answer no'; (
 codex_old
 run_tty n
 check 'exit 0' status_is 0
@@ -1407,8 +1544,9 @@ codex_part_missing
 run_notty
 check 'no terminal: not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
 codex_part_missing
+end) 2>&1 | collect &
 
-begin 'Codex: failed download of one file'
+begin 'Codex: failed download of one file'; (
 codex_old
 mkdir -p "$H/partial/hooks"
 cp "$SRC/AGENTS.md" "$H/partial/"
@@ -1419,8 +1557,9 @@ check 'exit 1' status_is 1
 check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
 check 'no question' out_lacks 'needs'
 check 'no hook' missing "$H/.codex/hooks"
+end) 2>&1 | collect &
 
-begin 'Codex: no python3'
+begin 'Codex: no python3'; (
 codex_old
 mkdir "$H/bin"
 for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname mkdir mktemp rm; do
@@ -1433,9 +1572,10 @@ check 'exit 0' status_is 0
 check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
 check 'no hook' missing "$H/.codex/hooks"
 check 'says why' out_has 'need python3 and the codex command'
+end) 2>&1 | collect &
 
 for bad in 'default_permissions = "mine"' 'sandbox_workspace_write = { writable_roots = ["/a"] }' '[permissions.lead.filesystem]' 'a = ['; do
-    begin "Codex: '$bad' is not changed"
+    begin "Codex: '$bad' is not changed"; (
     mkdir "$H/.codex"
     printf '%s\n' "$bad" >"$H/.codex/config.toml"
     run_tty y
@@ -1444,9 +1584,10 @@ for bad in 'default_permissions = "mine"' 'sandbox_workspace_write = { writable_
     check 'says why' out_has 'Error: '
     check 'reported' out_has 'cannot merge the settings safely'
     codex_part_missing
+    end) 2>&1 | collect &
 done
 
-begin 'Codex does not accept the result'
+begin 'Codex does not accept the result'; (
 codex_old
 mkdir "$H/bin"
 printf '#!/bin/sh\necho bad file\nexit 1\n' >"$H/bin/codex"
@@ -1456,8 +1597,9 @@ run_tty y
 check 'exit 1' status_is 1
 check 'not changed' cmp -s "$H/old.toml" "$H/.codex/config.toml"
 check 'says why' out_has 'bad file'
+end) 2>&1 | collect &
 
-begin 'the real codex command'
+begin 'the real codex command'; (
 if ! (PATH="$REAL_PATH" && command -v codex >/dev/null 2>&1); then
     printf '    (not run: there is no codex command)\n'
 else
@@ -1490,8 +1632,8 @@ else
 
     # The sandbox itself, in a repository that is not in a temporary folder.
     if [ "$(uname)" = Darwin ]; then
-        R=$(mktemp -d "$ROOT/tests/.sandbox-test.XXXXXX")
-        trap 'chmod -R u+rwx "$WORK"; rm -rf "$WORK" "$R"' EXIT
+        R=$(mktemp -d "$ROOT/tests/.sandbox-test.XXXXXX") || exit 1
+        trap 'rm -rf "$R"' EXIT # only of this case: the other cases use $WORK
         git init -q -b main "$R"
         git -C "$R" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m first
         mkdir "$R/src" "$R/docs"
@@ -1508,8 +1650,9 @@ else
         check 'worker: worktree and commit' boxed -p worker -- sh -c 'git worktree add -b w .claude/worktrees/w && cd .claude/worktrees/w && touch a && git add a && git -c user.name=t -c user.email=t@example.com commit -m w'
     fi
 fi
+end) 2>&1 | collect &
 
-begin 'Codex: no codex command'
+begin 'Codex: no codex command'; (
 mkdir "$H/.codex" "$H/bin"
 for tool in sh "$TEST_SH" cat chmod cp cmp curl date dirname mkdir mktemp rm python3; do
     ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
@@ -1520,11 +1663,12 @@ check 'exit 0' status_is 0
 check 'AGENTS.md' content_is "$H/.codex/AGENTS.md" "$BLOCK"
 check 'no config.toml' missing "$H/.codex/config.toml"
 check 'says why' out_has 'need python3 and the codex command'
+end) 2>&1 | collect &
 
 PIEXT=extensions/inadarei-claude-code-setup.ts
 PIGUARD=claude-code-setup/guard.py
 
-begin 'Pi: fresh install'
+begin 'Pi: fresh install'; (
 mkdir -p "$H/.pi/agent"
 run_notty
 check 'exit 0' status_is 0
@@ -1536,11 +1680,12 @@ check 'no .claude' missing "$H/.claude"
 check 'manual step' out_has 'enter /reload'
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
 PIVERSION=.pi/agent/claude-code-setup/version
 PICACHE=.pi/agent/claude-code-setup/update-check.json
 
-begin 'Pi: update check, only Pi installed'
+begin 'Pi: update check, only Pi installed'; (
 mkdir -p "$H/.pi/agent/claude-code-setup"
 printf '1.0\n' >"$H/$PIVERSION"
 printf 'saved\n' >"$H/$PICACHE"
@@ -1553,8 +1698,9 @@ check 'no .claude' missing "$H/.claude"
 printf 'saved\n' >"$H/$PICACHE"
 run_notty
 check 'same version: saved result stays' content_is "$H/$PICACHE" saved
+end) 2>&1 | collect &
 
-begin 'Pi: a failure in the Claude Code part does not stop the version of Pi'
+begin 'Pi: a failure in the Claude Code part does not stop the version of Pi'; (
 mkdir -p "$H/.claude/claude-code-setup" "$H/.pi/agent/claude-code-setup"
 printf '1.0\n' >"$H/$VERSIONFILE"
 printf '1.0\n' >"$H/$PIVERSION"
@@ -1563,8 +1709,9 @@ run_notty
 check 'exit 1' status_is 1
 check 'Claude Code: the old version stays' content_is "$H/$VERSIONFILE" 1.0
 check 'Pi: new version' content_is "$H/$PIVERSION" 1.1
+end) 2>&1 | collect &
 
-begin 'Pi: a failure in the Pi part does not stop the version of Claude Code'
+begin 'Pi: a failure in the Pi part does not stop the version of Claude Code'; (
 mkdir -p "$H/.claude" "$H/.pi/agent/claude-code-setup" "$H/.pi/agent/$PIEXT"
 printf '1.0\n' >"$H/$PIVERSION"
 printf 'saved\n' >"$H/$PICACHE"
@@ -1573,9 +1720,10 @@ check 'exit 1' status_is 1
 check 'Claude Code: new version' content_is "$H/$VERSIONFILE" 1.1
 check 'Pi: the old version stays' content_is "$H/$PIVERSION" 1.0
 check 'Pi: the saved result stays' content_is "$H/$PICACHE" saved
+end) 2>&1 | collect &
 
 for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py pi/inadarei-claude-code-setup.ts VERSION; do
-    begin "Pi: $part is not downloaded, so the version does not change"
+    begin "Pi: $part is not downloaded, so the version does not change"; (
     mkdir -p "$H/.pi/agent/claude-code-setup"
     printf '1.0\n' >"$H/$PIVERSION"
     cp -R "$SRC" "$H/bad"
@@ -1584,6 +1732,7 @@ for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py pi/ina
     run_notty
     check 'exit 1' status_is 1
     check 'the old version stays' content_is "$H/$PIVERSION" 1.0
+    end) 2>&1 | collect &
 done
 
 PIOLD=extensions/claude-code-setup.ts
@@ -1596,7 +1745,7 @@ pi_old() {
 }
 old_stays() { cmp -s "$H/old.ts" "$H/.pi/agent/$PIOLD"; }
 
-begin 'Pi: the new name replaces the old one'
+begin 'Pi: the new name replaces the old one'; (
 pi_old
 run_notty
 check 'exit 0' status_is 0
@@ -1608,8 +1757,9 @@ check 'says so' out_has "Removed:
 check 'manual step' out_has 'start pi again, or enter /reload'
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
-begin 'Pi: the new file is already there, and the old one too'
+begin 'Pi: the new file is already there, and the old one too'; (
 mkdir -p "$H/.pi/agent"
 run_notty
 pi_old
@@ -1619,9 +1769,10 @@ check 'old file removed' missing "$H/.pi/agent/$PIOLD"
 check 'new file stays' [ -f "$H/.pi/agent/$PIEXT" ]
 check 'manual step' out_has 'start pi again, or enter /reload'
 check 'not up to date' out_lacks "$UPTODATE"
+end) 2>&1 | collect &
 
 for mine in 'mine' '// my copy. // Part of claude-code-setup.' ''; do
-    begin "Pi: a file of the user with the old name stays: '$mine'"
+    begin "Pi: a file of the user with the old name stays: '$mine'"; (
     pi_old
     printf '%s' "$mine" >"$H/.pi/agent/$PIOLD"
     cp "$H/.pi/agent/$PIOLD" "$H/old.ts"
@@ -1632,9 +1783,10 @@ for mine in 'mine' '// my copy. // Part of claude-code-setup.' ''; do
     check 'nothing removed' out_lacks 'Removed'
     run_notty
     check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+    end) 2>&1 | collect &
 done
 
-begin 'Pi: the old name is a link to our file: only the link is removed'
+begin 'Pi: the old name is a link to our file: only the link is removed'; (
 pi_old
 mkdir "$H/dotfiles"
 mv "$H/.pi/agent/$PIOLD" "$H/dotfiles/ext.ts"
@@ -1644,8 +1796,9 @@ check 'exit 0' status_is 0
 check 'link removed' missing "$H/.pi/agent/$PIOLD"
 check 'target stays' cmp -s "$H/old.ts" "$H/dotfiles/ext.ts"
 check 'says so' out_has 'only the link is removed, its target stays'
+end) 2>&1 | collect &
 
-begin 'Pi: the new name is a link to the old file: nothing is removed'
+begin 'Pi: the new name is a link to the old file: nothing is removed'; (
 pi_old
 ln -s claude-code-setup.ts "$H/.pi/agent/$PIEXT"
 run_notty
@@ -1654,10 +1807,11 @@ check 'the extension is there' cmp -s "$ROOT/pi/inadarei-claude-code-setup.ts" "
 check 'nothing removed' out_lacks 'Removed'
 run_notty
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+end) 2>&1 | collect &
 
 for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
     for text in '' '<html>error</html>'; do
-        begin "Pi: failed upgrade, downloaded $bad is '$text': the old extension stays"
+        begin "Pi: failed upgrade, downloaded $bad is '$text': the old extension stays"; (
         pi_old
         [ "$bad" != hooks/guard.py ] || rm "$H/.pi/agent/$PIGUARD"
         cp -R "$SRC" "$H/bad"
@@ -1668,17 +1822,19 @@ for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
         check 'old file stays' old_stays
         check 'no new file' missing "$H/.pi/agent/$PIEXT"
         check 'nothing removed' out_lacks 'Removed'
+        end) 2>&1 | collect &
     done
 done
 
-begin 'Pi: the new file cannot be written: the old extension stays'
+begin 'Pi: the new file cannot be written: the old extension stays'; (
 pi_old
 mkdir "$H/.pi/agent/$PIEXT"
 run_notty
 check 'exit 1' status_is 1
 check 'old file stays' old_stays
+end) 2>&1 | collect &
 
-begin 'Pi: the old file cannot be removed'
+begin 'Pi: the old file cannot be removed'; (
 pi_old
 mkdir "$H/bin"
 printf '#!/bin/sh\ncase "$*" in *extensions/claude-code-setup.ts) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v rm)" >"$H/bin/rm"
@@ -1692,17 +1848,19 @@ RUN_PATH="$WORK/stub:$REAL_PATH"
 run_notty
 check 'next run: removed' missing "$H/.pi/agent/$PIOLD"
 check 'next run: exit 0' status_is 0
+end) 2>&1 | collect &
 
-begin 'Pi: no agent folder'
+begin 'Pi: no agent folder'; (
 mkdir "$H/.pi"
 run_notty
 check 'tells the user' out_has 'No tool folder found'
 check 'names the folder' out_has "$H/.pi/agent"
 check 'writes nothing' [ -z "$(ls -A "$H/.pi")" ]
+end) 2>&1 | collect &
 
 # shellcheck disable=SC2088 # Pi also accepts a literal ~
 for where in "custom pi" "~/custom pi"; do
-    begin "Pi: PI_CODING_AGENT_DIR is '$where'"
+    begin "Pi: PI_CODING_AGENT_DIR is '$where'"; (
     mkdir -p "$H/custom pi" "$H/.pi/agent"
     case "$where" in "~"*) PIDIR="$where" ;; *) PIDIR="$H/$where" ;; esac
     run_notty
@@ -1710,9 +1868,10 @@ for where in "custom pi" "~/custom pi"; do
     check 'extension' [ -f "$H/custom pi/$PIEXT" ]
     check 'guard.py' [ -f "$H/custom pi/$PIGUARD" ]
     check 'not in the default folder' [ -z "$(ls -A "$H/.pi/agent")" ]
+    end) 2>&1 | collect &
 done
 
-begin 'Pi: the file of the user gets a question, our files do not'
+begin 'Pi: the file of the user gets a question, our files do not'; (
 mkdir -p "$H/.pi/agent/extensions" "$H/.pi/agent/claude-code-setup"
 printf 'mine\n' >"$H/.pi/agent/AGENTS.md"
 printf 'mine\n' >"$H/.pi/agent/extensions/mine.ts"
@@ -1733,10 +1892,11 @@ $BLOCK"
 check 'yes: backup' some_backup_is "$H/.pi/agent/AGENTS.md" mine
 check 'other extension stays' content_is "$H/.pi/agent/extensions/mine.ts" mine
 check 'settings stay' content_is "$H/.pi/agent/settings.json" '{"theme": "mine"}'
+end) 2>&1 | collect &
 
 for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
     for text in '' '<html>error</html>'; do
-        begin "Pi: downloaded $bad is '$text'"
+        begin "Pi: downloaded $bad is '$text'"; (
         mkdir -p "$H/.pi/agent"
         cp -R "$SRC" "$H/bad"
         printf '%s' "$text" >"$H/bad/$bad"
@@ -1745,18 +1905,19 @@ for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
         check 'exit 1' status_is 1
         check 'no extension' missing "$H/.pi/agent/$PIEXT"
         check 'reported' out_has "$H/.pi/agent/$PIEXT ("
-        printf '# old\n' >"$WORK/old"
+        printf '# old\n' >"$WORK/old$case_no"
         mkdir -p "$H/.pi/agent/extensions" "$H/.pi/agent/claude-code-setup"
-        cp "$WORK/old" "$H/.pi/agent/$PIGUARD"
-        cp "$WORK/old" "$H/.pi/agent/$PIEXT"
+        cp "$WORK/old$case_no" "$H/.pi/agent/$PIGUARD"
+        cp "$WORK/old$case_no" "$H/.pi/agent/$PIEXT"
         run_notty
         check 'update: exit 1' status_is 1
         case "$bad" in *guard.py) f="$PIGUARD" ;; *) f="$PIEXT" ;; esac
         check 'update: the installed file stays' content_is "$H/.pi/agent/$f" '# old'
+        end) 2>&1 | collect &
     done
 done
 
-begin 'Pi: no python3'
+begin 'Pi: no python3'; (
 mkdir -p "$H/.pi/agent" "$H/bin"
 for tool in sh "$TEST_SH" cat chmod cp cmp curl date mkdir mktemp rm; do
     ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
@@ -1768,13 +1929,15 @@ check 'AGENTS.md' content_is "$H/.pi/agent/AGENTS.md" "$PLAINBLOCK"
 check 'no extension' missing "$H/.pi/agent/extensions"
 check 'says why' out_has 'The Pi extension is not installed'
 check 'not up to date' out_lacks "$UPTODATE"
+end) 2>&1 | collect &
 
-begin 'Pi: AGENTS.override.md hides our file'
+begin 'Pi: AGENTS.override.md hides our file'; (
 mkdir -p "$H/.pi/agent"
 printf 'mine\n' >"$H/.pi/agent/AGENTS.override.md"
 run_notty
 check 'warning' out_has 'ignores our AGENTS.md'
 check 'not changed' content_is "$H/.pi/agent/AGENTS.override.md" mine
+end) 2>&1 | collect &
 
 # project <description>: a new case with an empty Git repository in $P. The name has a space.
 project() {
@@ -1817,7 +1980,7 @@ assert codex == {"hooks": hooks("codex", "$(git rev-parse --show-toplevel)")}, c
 PY
 }
 
-project 'new, from a subfolder'
+project 'new, from a subfolder'; (
 mkdir "$H/.claude" "$H/.codex"
 printf 'mine\n' >"$H/.claude/CLAUDE.md"
 in_project notty "$P/sub folder"
@@ -1851,50 +2014,56 @@ check 'next step' out_has 'Examine the changes and commit them'
 check 'temporary files removed' tmp_is_clean
 check 'the CLAUDE.md of the user gives no warning' out_lacks 'Warning'
 up_to_date
+end) 2>&1 | collect &
 
-project 'a linked worktree'
+project 'a linked worktree'; (
 git -C "$P" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
 git -C "$P" worktree add -q -b w "$P/.claude/worktrees/w"
 in_project notty "$P/.claude/worktrees/w"
 check 'exit 0' status_is 0
 check 'files in the worktree' [ -s "$P/.claude/worktrees/w/.claude/settings.json" ]
 check 'not in the main checkout' missing "$P/AGENTS.md"
+end) 2>&1 | collect &
 
-begin 'project: not in a Git repository'
-P="$WORK/no-git"
+begin 'project: not in a Git repository'; (
+P="$WORK/no-git$case_no"
 mkdir "$P"
 in_project y
 check 'exit 1' status_is 1
 check 'says why' out_has 'not in a Git repository'
 check 'nothing changed' [ -z "$(ls -A "$P")" ]
+end) 2>&1 | collect &
 
-begin 'project: the home folder is the repository'
+begin 'project: the home folder is the repository'; (
 git init -q "$H"
 mkdir "$H/sub"
 in_project y "$H/sub"
 check 'exit 1' status_is 1
 check 'says why' out_has 'is your home folder'
 check 'nothing changed' [ -z "$(git -C "$H" status --porcelain)" ]
+end) 2>&1 | collect &
 
 for options in --projects project '--project x' '-h'; do
-    begin "option '$options'"
+    begin "option '$options'"; (
     mkdir "$H/.claude"
     # shellcheck disable=SC2086 # the words are separate arguments
     run notty "$TEST_SH" "$ROOT/installer.sh" $options
     check 'exit 2' status_is 2
     check 'usage' out_has 'Usage: installer.sh'
     check 'nothing changed' [ -z "$(ls -A "$H/.claude")" ]
+    end) 2>&1 | collect &
 done
 
-project 'script from a pipe'
+project 'script from a pipe'; (
 cd "$P" || exit 1
 # shellcheck disable=SC2016 # the inner shell expands the variables
 run notty sh -c 'cat "$1" | "$2" -s -- --project' - "$ROOT/installer.sh" "$TEST_SH"
 cd "$ROOT" || exit 1
 check 'exit 0' status_is 0
 check 'settings' project_settings_ok
+end) 2>&1 | collect &
 
-project 'no python3'
+project 'no python3'; (
 mkdir "$H/bin"
 for tool in sh "$TEST_SH" git cat chmod cp cmp curl date dirname grep mkdir mktemp rm sed tr; do
     ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
@@ -1904,11 +2073,12 @@ in_project y
 check 'exit 1' status_is 1
 check 'says why' out_has 'needs python3'
 check 'nothing changed' project_is_empty
+end) 2>&1 | collect &
 
 for bad in AGENTS.md hooks/guard.py codex/claude-code-setup.rules pi/inadarei-claude-code-setup.ts; do
     for text in '' '<html>error</html>'; do
         [ "$bad$text" != 'AGENTS.md<html>error</html>' ] || continue
-        project "downloaded $bad is '$text': nothing is changed"
+        project "downloaded $bad is '$text': nothing is changed"; (
         cp -R "$SRC" "$H/bad"
         printf '%s' "$text" >"$H/bad/$bad"
         URL="file://$H/bad"
@@ -1916,17 +2086,19 @@ for bad in AGENTS.md hooks/guard.py codex/claude-code-setup.rules pi/inadarei-cl
         check 'exit 1' status_is 1
         check 'reported' out_has 'a download failed. Nothing is changed'
         check 'nothing changed' project_is_empty
+        end) 2>&1 | collect &
     done
 done
 
-project 'test command from the Makefile'
+project 'test command from the Makefile'; (
 printf 'x: y\ntest: x\n\ttrue\n' >"$P/Makefile"
 printf '{"scripts": {"test": "jest"}}\n' >"$P/package.json"
 in_project notty
 # shellcheck disable=SC2016 # the backquotes are part of the Markdown
 check 'make test' grep -Fqx -- '- Run the tests: `make test`' "$P/AGENTS.md"
+end) 2>&1 | collect &
 for script in jest 'echo \"Error: no test specified\" \&\& exit 1'; do
-    project "test command from package.json: $script"
+    project "test command from package.json: $script"; (
     printf 'tests: x\ntest := a\n' >"$P/Makefile"
     printf '{"scripts": {"test": "%s"}}\n' "$(printf '%s' "$script" | sed 's/\\&/\&/g')" >"$P/package.json"
     in_project notty
@@ -1935,9 +2107,10 @@ for script in jest 'echo \"Error: no test specified\" \&\& exit 1'; do
         jest) check 'npm test' grep -Fqx -- '- Run the tests: `npm test`' "$P/AGENTS.md" ;;
         *) check 'no false command' [ "$(grep -c 'Run the tests: ' "$P/AGENTS.md")" -eq 0 ] ;;
     esac
+    end) 2>&1 | collect &
 done
 
-project 'AGENTS.md of the team: the block is added at the end'
+project 'AGENTS.md of the team: the block is added at the end'; (
 printf '# Ours\n\ntext' >"$P/AGENTS.md"
 in_project ''
 check 'question' out_has '
@@ -1968,8 +2141,9 @@ check 'the output names the backup' out_has 'AGENTS.md (changed; backup: .git/cl
 check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
 check 'no sentence for an agent' out_lacks 'About this project'
 up_to_date
+end) 2>&1 | collect &
 
-project 'update: only the block changes'
+project 'update: only the block changes'; (
 printf 'before\n%s\nafter\n' "$(block_of 'old text')" >"$P/AGENTS.md"
 in_project y
 check 'question' out_has '  - the new version of our instructions, only between the two marker comments
@@ -1978,18 +2152,20 @@ check 'only the block' content_is "$P/AGENTS.md" "before
 $BLOCK
 after"
 up_to_date
+end) 2>&1 | collect &
 
-project 'Windows line ends stay'
+project 'Windows line ends stay'; (
 printf 'a\r\nb\r\n' >"$P/AGENTS.md"
 in_project y
 check 'all lines have CRLF' [ "$(grep -c '' "$P/AGENTS.md")" -eq "$(grep -c "$(printf '\r')" "$P/AGENTS.md")" ]
 up_to_date
+end) 2>&1 | collect &
 
 for damage in "$BLOCKSTART" "$BLOCKEND" "$BLOCK
 $BLOCK" "$BLOCKEND
 $BLOCKSTART" "x $BLOCKSTART
 $BLOCKEND"; do
-    project 'damaged markers'
+    project 'damaged markers'; (
     printf 'text\n%s\n' "$damage" >"$P/AGENTS.md"
     in_project 'y,y'
     check 'exit 1' status_is 1
@@ -1997,9 +2173,10 @@ $BLOCKEND"; do
 $damage"
     check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'the other files are there' project_settings_ok
+    end) 2>&1 | collect &
 done
 
-project 'CLAUDE.md without an import'
+project 'CLAUDE.md without an import'; (
 # shellcheck disable=SC2016
 printf 'See `@AGENTS.md`.\n```\n@AGENTS.md\n```\n' >"$P/CLAUDE.md"
 cp "$P/CLAUDE.md" "$H/old.md"
@@ -2013,8 +2190,9 @@ check 'yes: the text stays' [ "$(head -n 4 "$P/CLAUDE.md")" = "$(cat "$H/old.md"
 check 'backup' backups 1
 check 'no warning' out_lacks 'Warning'
 up_to_date
+end) 2>&1 | collect &
 
-project '.claude/CLAUDE.md gets the correct path'
+project '.claude/CLAUDE.md gets the correct path'; (
 mkdir "$P/.claude"
 printf 'x\n' >"$P/.claude/CLAUDE.md"
 in_project y
@@ -2022,21 +2200,24 @@ check 'added' content_is "$P/.claude/CLAUDE.md" 'x
 
 @../AGENTS.md'
 up_to_date
+end) 2>&1 | collect &
 
 for import in '@AGENTS.md' 'Read @./AGENTS.md now'; do
-    project "CLAUDE.md has the import '$import'"
+    project "CLAUDE.md has the import '$import'"; (
     printf '%s\n' "$import" >"$P/CLAUDE.md"
     in_project y
     check 'not changed' content_is "$P/CLAUDE.md" "$import"
     check 'no question' out_lacks '[N/y]'
+    end) 2>&1 | collect &
 done
 
-project 'CLAUDE.md is a link to AGENTS.md, and the other way'
+project 'CLAUDE.md is a link to AGENTS.md, and the other way'; (
 ln -s AGENTS.md "$P/CLAUDE.md"
 in_project y
 check 'link stays' [ -L "$P/CLAUDE.md" ]
 check 'no question' out_lacks '[N/y]'
-project 'AGENTS.md is a link to CLAUDE.md'
+end) 2>&1 | collect &
+project 'AGENTS.md is a link to CLAUDE.md'; (
 printf 'x\n' >"$P/CLAUDE.md"
 ln -s CLAUDE.md "$P/AGENTS.md"
 in_project y
@@ -2045,8 +2226,9 @@ check 'block in the target' content_is "$P/CLAUDE.md" "x
 
 $BLOCK"
 up_to_date
+end) 2>&1 | collect &
 
-project 'CLAUDE.local.md and a CLAUDE.md above: only a warning'
+project 'CLAUDE.local.md and a CLAUDE.md above: only a warning'; (
 printf 'x\n' >"$P/CLAUDE.local.md"
 printf 'x\n' >"$P/../CLAUDE.md"
 in_project y
@@ -2055,13 +2237,15 @@ check 'warning: local' out_has 'my project/CLAUDE.local.md and thus does not rea
 check 'warning: above' out_has "project$case_no/CLAUDE.md and thus does not read AGENTS.md"
 check 'local file stays' content_is "$P/CLAUDE.local.md" x
 check 'no CLAUDE.md' missing "$P/CLAUDE.md"
+end) 2>&1 | collect &
 
-project 'AGENTS.override.md: a warning'
+project 'AGENTS.override.md: a warning'; (
 printf 'x\n' >"$P/AGENTS.override.md"
 in_project notty
 check 'warning' out_has 'Codex and Pi read AGENTS.override.md'
+end) 2>&1 | collect &
 
-project 'existing settings stay'
+project 'existing settings stay'; (
 mkdir "$P/.claude" "$P/.codex"
 printf '%s\n' '{"env": {"A": "b"}, "permissions": {"ask": ["Bash(sudo *)"], "deny": ["WebFetch"]}, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "p"}]}]}}' >"$P/.claude/settings.json"
 printf 'mine\n' >"$P/.claude/settings.local.json"
@@ -2076,16 +2260,18 @@ assert x["hooks"]["Stop"] == [] and x["hooks"]["PreToolUse"][0]["hooks"][0]["com
 check 'settings.local.json stays' content_is "$P/.claude/settings.local.json" mine
 check 'two backups' backups 2
 up_to_date
+end) 2>&1 | collect &
 
-project 'settings that are not valid'
+project 'settings that are not valid'; (
 mkdir "$P/.claude"
 printf '{"a": ' >"$P/.claude/settings.json"
 in_project y
 check 'exit 1' status_is 1
 check 'not changed' content_is "$P/.claude/settings.json" '{"a": '
 check 'reported' out_has '.claude/settings.json (cannot merge the settings safely'
+end) 2>&1 | collect &
 
-project 'our files are replaced with no question'
+project 'our files are replaced with no question'; (
 in_project notty
 for f in .claude/hooks/guard.py .codex/rules/claude-code-setup.rules .pi/extensions/inadarei-claude-code-setup.ts; do
     printf '# old\n' >"$P/$f"
@@ -2095,8 +2281,9 @@ check 'guard.py' content_is "$P/.claude-code-setup/guard.py" "$NEWGUARD"
 check 'extension' grep -q '^const PROJECT = true;' "$P/.pi/extensions/inadarei-claude-code-setup.ts"
 check 'no backup' backups 0
 up_to_date
+end) 2>&1 | collect &
 
-project '.gitignore of the team'
+project '.gitignore of the team'; (
 printf 'node_modules' >"$P/.gitignore"
 in_project n
 check 'question' out_has '  - the line .claude/worktrees/: workers make their worktrees there'
@@ -2105,22 +2292,25 @@ in_project y
 check 'yes' content_is "$P/.gitignore" 'node_modules
 .claude/worktrees/'
 up_to_date
+end) 2>&1 | collect &
 
-project 'the global ignore file of one user does not count'
+project 'the global ignore file of one user does not count'; (
 mkdir -p "$H/.config/git"
 printf '.claude/worktrees/\n' >"$H/.config/git/ignore"
 in_project notty
 check '.gitignore' content_is "$P/.gitignore" '.claude/worktrees/'
+end) 2>&1 | collect &
 
-project 'Git ignores our files'
+project 'Git ignores our files'; (
 printf '.claude/\n' >"$P/.gitignore"
 in_project y
 check 'not changed' content_is "$P/.gitignore" '.claude/'
 check 'warning' out_has 'Git ignores these files, so your team does not get them. Examine .gitignore:
   .claude/settings.json'
+end) 2>&1 | collect &
 
 for link in .claude AGENTS.md; do
-    project "$link leads out of the project"
+    project "$link leads out of the project"; (
     mkdir "$H/.claude"
     printf 'mine\n' >"$H/.claude/CLAUDE.md"
     case "$link" in .claude) ln -s "$H/.claude" "$P/.claude" ;; *) ln -s "$H/.claude/CLAUDE.md" "$P/AGENTS.md" ;; esac
@@ -2130,6 +2320,7 @@ for link in .claude AGENTS.md; do
     check 'home folder not changed' [ "$(cd "$H" && find . | sort | tr '\n' ' ')" = '. ./.claude ./.claude/CLAUDE.md ' ]
     check 'target not changed' content_is "$H/.claude/CLAUDE.md" mine
     check 'project not changed' [ "$(git -C "$P" status --porcelain)" = "?? $link" ]
+    end) 2>&1 | collect &
 done
 
 # ---- Uninstall (ADR-39). The sources are the real files, because the uninstaller examines the contents. ----
@@ -2283,12 +2474,10 @@ home_is_back() {
 }
 
 for version in now v1.0 v1.1 v1.2 v1.3 v1.5; do
-    begin "uninstall: $version, the settings of the user come back"
+    [ "$version" = now ] || [ "$OLD" = yes ] || continue
+    begin "uninstall: $version, the settings of the user come back"; (
     source="$ROOT"
-    if [ "$version" != now ]; then
-        source="$WORK/$version"
-        [ "$OLD" = yes ] || continue
-    fi
+    [ "$version" = now ] || source="$WORK/$version"
     installed_home "file://$source" "$source/installer.sh"
     [ "$version" = now ] || URL="file://$SRC" # for the old texts
     uninstall_run "$YES"
@@ -2314,18 +2503,19 @@ Please confirm (you will be able to approve/deny individual steps) [Y/n] '
     if [ "$version" = now ] || [ "$version" = v1.5 ]; then home_is_back; else home_is_back '.claude/CLAUDE.md '; fi
     check 'temporary files removed' tmp_is_clean
     # The summary agrees with the real changes.
-    printf '%s\n' "$OUT" | state named "$H" >"$WORK/named"
-    state changed "$H" "$WORK/after$case_no" >"$WORK/changed"
-    check 'the summary names each changed file, and no other' cmp -s "$WORK/named" "$WORK/changed"
-    state save "$H" "$WORK/end"
+    printf '%s\n' "$OUT" | state named "$H" >"$WORK/named$case_no"
+    state changed "$H" "$WORK/after$case_no" >"$WORK/changed$case_no"
+    check 'the summary names each changed file, and no other' cmp -s "$WORK/named$case_no" "$WORK/changed$case_no"
+    state save "$H" "$WORK/end$case_no"
     uninstall_run "$YES"
     check 'second run: exit 0' status_is 0
     check 'second run: nothing is installed' out_has "$NOTHING"
     check 'second run: no question' out_lacks '[Y/n]'
-    check 'second run: no change' unchanged "$H" "$WORK/end"
+    check 'second run: no change' unchanged "$H" "$WORK/end$case_no"
+    end) 2>&1 | collect &
 done
 
-begin 'uninstall: wrong contents in the old backups have no effect'
+begin 'uninstall: wrong contents in the old backups have no effect'; (
 installed_home
 find "$H" -name '*.backup.*' | while IFS= read -r f; do printf 'sandbox_mode = "danger-full-access" {{{\n' >"$f"; done
 uninstall_run "$YES"
@@ -2333,8 +2523,9 @@ check 'exit 0' status_is 0
 home_is_back
 check 'the old backups stay' [ "$(find "$H" -name '*.backup.*' -exec grep -l 'danger-full-access' {} + | grep -c .)" -eq "$old_backups" ]
 check 'says that they can be out of date' out_has 'They can be out of date, so we do not use them.'
+end) 2>&1 | collect &
 
-begin 'uninstall: no, and Enter at each step, change nothing'
+begin 'uninstall: no, and Enter at each step, change nothing'; (
 installed_home
 for answers in n N EOF 'y' ',,,,,,,,,,' 'y,n,n,n,n,n,n,n,n,n,n'; do
     uninstall_run "$answers"
@@ -2348,16 +2539,18 @@ uninstall_run n
 check 'n: says it' out_has '[Y/n] n
 Nothing is changed.'
 check 'n: no step' out_lacks 'Should I do this step'
+end) 2>&1 | collect &
 
-begin 'uninstall: no terminal'
+begin 'uninstall: no terminal'; (
 installed_home
 uninstall_run notty
 check 'exit 1' status_is 1
 check 'the summary' out_has '  Delete: ~/.claude/hooks/guard.py'
 check 'says why' out_has 'Nothing is changed. Run this command in a terminal'
 check 'no change' unchanged "$H" "$WORK/after$case_no"
+end) 2>&1 | collect &
 
-begin 'uninstall: the worker cleanup and its files'
+begin 'uninstall: the worker cleanup and its files'; (
 installed_home
 check 'installation: the entry' grep -q 'hooks/workers.py' "$H/.claude/settings.json"
 # The files of a real refresh and a real hook, with a fake hc. Then a hook entry of the user.
@@ -2381,26 +2574,29 @@ check 'the script is removed' missing "$H/.claude/hooks/workers.py"
 check 'the folder is removed' missing "$H/.claude/claude-code-setup"
 check 'only the hook of the user stays' workers_entries_are '[{"hooks": [{"type": "command", "command": "mine"}]}]'
 check 'no entry without its script' healthy "$H"
+end) 2>&1 | collect &
 
-begin 'uninstall: a log of the user in our folder stays'
+begin 'uninstall: a log of the user in our folder stays'; (
 installed_home
 printf 'my notes\n' >"$H/.claude/claude-code-setup/workers.log"
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 check 'the log stays' content_is "$H/.claude/claude-code-setup/workers.log" 'my notes'
 check 'reported' out_has '  ~/.claude/claude-code-setup/workers.log (not our file)'
+end) 2>&1 | collect &
 
-begin 'uninstall: settings.local.json starts workers.py'
+begin 'uninstall: settings.local.json starts workers.py'; (
 installed_home
 printf '{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/workers.py hook"}]}]}}\n' >"$H/.claude/settings.local.json"
 uninstall_run "$YES"
 # shellcheck disable=SC2088 # the text of the output
 check 'says why' out_has '~/.claude/settings.local.json names workers.py, and the uninstaller never changes this file. Delete that entry first'
 check 'the script stays' [ -f "$H/.claude/hooks/workers.py" ]
+end) 2>&1 | collect &
 
 # 11 steps in the home folder: after each single "no", the setup operates. Then a second run completes the work.
 for no in 1 2 3 4 5 6 7 8 9 10 11; do
-    begin "uninstall: no only at step $no"
+    begin "uninstall: no only at step $no"; (
     installed_home
     uninstall_run "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 12)]))' "$no")"
     check 'exit 0' status_is 0
@@ -2410,9 +2606,10 @@ for no in 1 2 3 4 5 6 7 8 9 10 11; do
     uninstall_run "$YES"
     check 'second run: one step' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq 1 ]
     home_is_back
+    end) 2>&1 | collect &
 done
 
-begin 'uninstall: no backup is possible'
+begin 'uninstall: no backup is possible'; (
 installed_home
 chmod 500 "$H/.claude" "$H/.codex"
 uninstall_run "$YES"
@@ -2428,8 +2625,9 @@ check 'no entry without its script' healthy "$H"
 uninstall_run "$YES"
 check 'second run: exit 0' status_is 0
 home_is_back
+end) 2>&1 | collect &
 
-begin 'uninstall: the settings file cannot be written'
+begin 'uninstall: the settings file cannot be written'; (
 installed_home
 mkdir "$H/dotfiles"
 mv "$H/.claude/settings.json" "$H/dotfiles/settings.json"
@@ -2445,8 +2643,9 @@ uninstall_run "$YES"
 check 'second run: exit 0' status_is 0
 check 'the link stays' [ -L "$H/.claude/settings.json" ]
 check 'written to the target' same_json "$WORK/settings$case_no.json" "$H/dotfiles/settings.json"
+end) 2>&1 | collect &
 
-begin 'uninstall: a script cannot be deleted'
+begin 'uninstall: a script cannot be deleted'; (
 installed_home
 chmod 500 "$H/.claude/hooks" "$H/.pi/agent/extensions"
 uninstall_run "$YES"
@@ -2458,9 +2657,10 @@ check 'no entry without its script' healthy "$H"
 uninstall_run "$YES"
 check 'second run: exit 0' status_is 0
 home_is_back
+end) 2>&1 | collect &
 
 for problem in refuses missing; do
-    begin "uninstall: the codex command $problem"
+    begin "uninstall: the codex command $problem"; (
     installed_home
     mkdir "$H/bin"
     if [ "$problem" = refuses ]; then
@@ -2483,9 +2683,10 @@ for problem in refuses missing; do
     check 'config.toml, scripts, rules, and worker settings stay' [ "$(state changed "$H" "$WORK/after$case_no" | grep '^\.codex' | tr '\n' ' ')" = '.codex/AGENTS.md ' ]
     check 'the other steps are done' missing "$H/.claude/hooks/guard.py"
     check 'no entry without its script' healthy "$H"
+    end) 2>&1 | collect &
 done
 
-begin 'uninstall: files that are not ours stay'
+begin 'uninstall: files that are not ours stay'; (
 installed_home
 printf '# my guard\n' >"$H/.claude/hooks/guard.py"
 # shellcheck disable=SC2016 # Claude Code expands the variable
@@ -2512,8 +2713,9 @@ for f in .claude/hooks/guard.py .codex/worker.config.toml .claude/claude-code-se
     check "reported: $f" out_has "  ~/$f (not our file)"
 done
 check 'no entry without its script' healthy "$H"
+end) 2>&1 | collect &
 
-begin 'uninstall: symbolic links'
+begin 'uninstall: symbolic links'; (
 installed_home
 mkdir "$H/dotfiles"
 for f in .claude/hooks/guard.py .claude/CLAUDE.md .codex/config.toml .pi/agent/extensions/inadarei-claude-code-setup.ts; do
@@ -2532,8 +2734,9 @@ check 'CLAUDE.md: the link stays' [ -L "$H/.claude/CLAUDE.md" ]
 check 'CLAUDE.md: only our block is removed from the target' content_is "$H/dotfiles/CLAUDE.md" 'my instructions'
 check 'config.toml: the link stays' [ -L "$H/.codex/config.toml" ]
 check 'config.toml: written to the target' content_is "$H/dotfiles/config.toml" "$codex_after"
+end) 2>&1 | collect &
 
-begin 'uninstall: changes after the installation stay'
+begin 'uninstall: changes after the installation stay'; (
 installed_home
 "$PYTHON" - "$H" <<'PY'
 import json, sys
@@ -2564,8 +2767,9 @@ check 'config.toml: nothing of ours' [ "$(grep -cE 'lead|guard\.(py|sh)|update_c
 check 'names the lost folders' out_has 'These writable folders get lost with the profile: ~/extra, /data/a b.'
 check 'names the other lost settings' out_has 'These settings of the profile also get lost: network.domains.bad.example = "deny".'
 check 'names the sandbox that applies' out_has 'Codex then uses your sandbox_mode = "read-only".'
+end) 2>&1 | collect &
 
-begin 'uninstall: the "ask first" rules of the user stay'
+begin 'uninstall: the "ask first" rules of the user stay'; (
 installed_home
 "$PYTHON" -c 'import json, sys
 d = json.load(open(sys.argv[1]))
@@ -2574,8 +2778,9 @@ json.dump(d, open(sys.argv[1], "w"))' "$H/.claude/settings.json"
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 check 'the rule stays' grep -Fq '"Bash(sudo *)"' "$H/.claude/settings.json"
+end) 2>&1 | collect &
 
-begin 'uninstall: a different default_permissions stays'
+begin 'uninstall: a different default_permissions stays'; (
 installed_home
 sed 's/^default_permissions = "lead"/default_permissions = "mine"/' "$H/.codex/config.toml" >"$H/new.toml"
 cp "$H/new.toml" "$H/.codex/config.toml"
@@ -2584,8 +2789,9 @@ check 'exit 0' status_is 0
 check 'it stays' has_line "$H/.codex/config.toml" 'default_permissions = "mine"'
 check 'the hooks are removed' no_line "$H/.codex/config.toml" '# Added by claude-code-setup: one line if a newer version exists.'
 check 'no entry without its script' healthy "$H"
+end) 2>&1 | collect &
 
-begin 'uninstall: a script that a different file can start stays'
+begin 'uninstall: a script that a different file can start stays'; (
 installed_home
 printf '%s\n' '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/guard.py"}]}]}}' >"$H/.claude/settings.local.json"
 printf '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "cd ~/.codex \\u0026\\u0026 python3 hooks/guard.py codex"}]}]}}\n' >"$H/.codex/hooks.json"
@@ -2595,8 +2801,9 @@ check 'says why' out_has "$T/.claude/settings.local.json names guard.py, and the
 check 'Codex: says why' out_has "$T/.codex/hooks.json names guard.py"
 check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
 check 'Codex: the scripts stay' [ -f "$H/.codex/hooks/guard.py" ]
+end) 2>&1 | collect &
 
-begin 'uninstall: an entry that is not clear'
+begin 'uninstall: an entry that is not clear'; (
 installed_home
 "$PYTHON" -c 'import json, sys
 d = json.load(open(sys.argv[1]))
@@ -2610,23 +2817,26 @@ check 'says why' out_has 'this command possibly starts our guard.py: cd ~/.claud
 check 'Codex: says why' out_has '.codex/config.toml: this command possibly starts our guard.py'
 check 'the scripts stay' [ -f "$H/.claude/hooks/guard.py" ]
 check 'Codex: the scripts stay' [ -f "$H/.codex/hooks/guard.py" ]
+end) 2>&1 | collect &
 
-begin 'uninstall: the script is missing, and the entry goes'
+begin 'uninstall: the script is missing, and the entry goes'; (
 installed_home
 rm "$H/.claude/hooks/guard.py" "$H/.codex/hooks/guard.py"
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 home_is_back
+end) 2>&1 | collect &
 
-begin 'uninstall: the script is a link to a missing file: the entry goes'
+begin 'uninstall: the script is a link to a missing file: the entry goes'; (
 installed_home
 rm "$H/.claude/hooks/guard.py"
 ln -s nothing "$H/.claude/hooks/guard.py"
 uninstall_run "$YES"
 check 'no entry' same_json "$WORK/settings$case_no.json" "$H/.claude/settings.json"
 check 'the link is reported' out_has "$T/.claude/hooks/guard.py (not our file)"
+end) 2>&1 | collect &
 
-begin 'uninstall: CODEX_HOME with a space, and PI_CODING_AGENT_DIR'
+begin 'uninstall: CODEX_HOME with a space, and PI_CODING_AGENT_DIR'; (
 mkdir "$H/my codex" "$H/my pi"
 CODEX="$H/my codex"
 PIDIR="$H/my pi"
@@ -2641,8 +2851,9 @@ JSON
 )" = 'config.toml hooks rules ' ]
 check 'Codex: no entry' [ "$(grep -c 'hooks' "$CODEX/config.toml")" -eq 0 ]
 check 'Pi: only the folder stays' [ "$(find "$PIDIR" -mindepth 1 ! -name '*.backup.*')" = "$PIDIR/extensions" ]
+end) 2>&1 | collect &
 
-begin 'uninstall: nothing is installed'
+begin 'uninstall: nothing is installed'; (
 user_files
 for answers in notty "$YES"; do
     uninstall_run "$answers"
@@ -2650,13 +2861,15 @@ for answers in notty "$YES"; do
     check 'says it' out_has "$NOTHING"
     check 'no change' unchanged "$H" "$WORK/before$case_no"
 done
-begin 'uninstall: no tool at all'
+end) 2>&1 | collect &
+begin 'uninstall: no tool at all'; (
 uninstall_run notty
 check 'exit 0' status_is 0
 check 'says it' out_has "$NOTHING"
 check 'nothing is made' home_is_empty
+end) 2>&1 | collect &
 
-begin 'uninstall: no python3'
+begin 'uninstall: no python3'; (
 user_files
 mkdir "$H/bin"
 for tool in sh "$TEST_SH" cat chmod cp cmp date dirname git grep head mkdir mktemp rm; do
@@ -2666,13 +2879,15 @@ RUN_PATH="$H/bin"
 uninstall_run y
 check 'exit 1' status_is 1
 check 'says why' out_has 'the uninstaller needs python3. Nothing is changed.'
+end) 2>&1 | collect &
 
 for options in '--uninstall x' '--uninstall --uninstall' '--uninstall --project --yes' '--remove'; do
-    begin "option '$options'"
+    begin "option '$options'"; (
     # shellcheck disable=SC2086 # the words are separate arguments
     run notty "$TEST_SH" "$ROOT/installer.sh" $options
     check 'exit 2' status_is 2
     check 'usage' out_has 'installer.sh --project --uninstall'
+    end) 2>&1 | collect &
 done
 
 # installed_project [source]: a project with files of the team, and the installation.
@@ -2695,12 +2910,10 @@ installed_project() {
     URL='file:///no-download'
 }
 for version in now v1.2 v1.3 v1.4 v1.5; do
-    project "uninstall: $version"
+    [ "$version" = now ] || [ "$OLD" = yes ] || continue
+    project "uninstall: $version"; (
     source="$ROOT"
-    if [ "$version" != now ]; then
-        source="$WORK/$version"
-        [ "$OLD" = yes ] || continue
-    fi
+    [ "$version" = now ] || source="$WORK/$version"
     installed_project "$source"
     [ "$version" = now ] || URL="file://$SRC" # for the old texts
     count=$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)
@@ -2727,15 +2940,16 @@ text'
     check "$new new backups in the Git folder" [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + new)) ]
     check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
     check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]
-    printf '%s\n' "$OUT" | state named "$P" >"$WORK/named"
-    state changed "$P" "$WORK/after$case_no" >"$WORK/changed"
-    check 'the summary names each changed file, and no other' cmp -s "$WORK/named" "$WORK/changed"
+    printf '%s\n' "$OUT" | state named "$P" >"$WORK/named$case_no"
+    state changed "$P" "$WORK/after$case_no" >"$WORK/changed$case_no"
+    check 'the summary names each changed file, and no other' cmp -s "$WORK/named$case_no" "$WORK/changed$case_no"
     in_project_remove "$YES"
     check 'second run' out_has "$NOTHING"
+    end) 2>&1 | collect &
 done
 
 for no in 1 2 3 4 5 6 7; do
-    project "uninstall: no only at step $no"
+    project "uninstall: no only at step $no"; (
     installed_project
     in_project_remove "$("$PYTHON" -c 'import sys; print(",".join(["y"] + ["n" if i == int(sys.argv[1]) else "y" for i in range(1, 8)]))' "$no")"
     check 'exit 0' status_is 0
@@ -2746,9 +2960,10 @@ for no in 1 2 3 4 5 6 7; do
     in_project_remove "$YES"
     check "second run: $steps steps" [ "$(printf '%s\n' "$OUT" | grep -c 'Should I do this step')" -eq "$steps" ]
     check 'second run: the settings' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
+    end) 2>&1 | collect &
 done
 
-project 'uninstall: files that the installer made'
+project 'uninstall: files that the installer made'; (
 URL="file://$ROOT"
 in_project notty
 in_project_remove "$YES"
@@ -2758,11 +2973,12 @@ check 'hooks.json' content_is "$P/.codex/hooks.json" '{}'
 check 'Antigravity: the file is deleted' missing "$P/.agents/hooks.json"
 check 'the section stays' grep -q '^## About this project$' "$P/AGENTS.md"
 check 'the block is removed' [ "$(grep -c 'inadarei-claude-code-setup' "$P/AGENTS.md")" -eq 0 ]
+end) 2>&1 | collect &
 
 for damage in "$BLOCKSTART" "$BLOCKEND
 $BLOCKSTART" "$BLOCK
 $BLOCK"; do
-    project 'uninstall: damaged markers'
+    project 'uninstall: damaged markers'; (
     installed_project
     printf 'text\n%s\n' "$damage" >"$P/AGENTS.md"
     in_project_remove "$YES"
@@ -2771,43 +2987,47 @@ $BLOCK"; do
 $damage"
     check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'the other steps are done' missing "$P/.claude/hooks/guard.py"
+    end) 2>&1 | collect &
 done
 
-project 'uninstall: Windows line ends, and text after the block'
+project 'uninstall: Windows line ends, and text after the block'; (
 printf 'a\n\n%s\n\nb\n' "$BLOCK" | sed "s/\$/$(printf '\r')/" >"$P/AGENTS.md"
 printf 'a\r\n\r\nb\r\n' >"$H/want.md"
 in_project_remove "$YES"
 check 'AGENTS.md' cmp -s "$H/want.md" "$P/AGENTS.md"
+end) 2>&1 | collect &
 
-project 'uninstall: a path leads out of the project'
+project 'uninstall: a path leads out of the project'; (
 mkdir "$H/out"
 ln -s "$H/out" "$P/.claude"
 in_project_remove "$YES"
 check 'exit 1' status_is 1
 check 'says why' out_has 'lead out of the project. Nothing is changed'
+end) 2>&1 | collect &
 
-project 'uninstall: the home folder and the project are independent'
+project 'uninstall: the home folder and the project are independent'; (
 user_files
 URL="file://$ROOT"
 run tty "$YES" "$TEST_SH" "$ROOT/installer.sh"
 installed_project
-state save "$H" "$WORK/home"
+state save "$H" "$WORK/home-state$case_no"
 in_project_remove "$YES"
 check 'project: exit 0' status_is 0
-check 'project: the home folder is not changed' unchanged "$H" "$WORK/home"
+check 'project: the home folder is not changed' unchanged "$H" "$WORK/home-state$case_no"
 check 'project: names the home folder' out_has 'The setup is also in your home folder. It is not changed.'
 URL="file://$ROOT"
 in_project "$YES"
-state save "$P" "$WORK/project"
+state save "$P" "$WORK/project-state$case_no"
 back=$(pwd)
 cd "$P" || exit 1
 uninstall_run "$YES"
 cd "$back" || exit 1
 check 'home folder: exit 0' status_is 0
-check 'home folder: the project is not changed' unchanged "$P" "$WORK/project"
+check 'home folder: the project is not changed' unchanged "$P" "$WORK/project-state$case_no"
 check 'home folder: names the project' out_has 'The setup is also in the project '
+end) 2>&1 | collect &
 
-begin 'uninstall: the real codex command'
+begin 'uninstall: the real codex command'; (
 if ! (PATH="$REAL_PATH" && command -v codex >/dev/null 2>&1); then
     printf '    (not run: there is no codex command)\n'
 else
@@ -2818,8 +3038,9 @@ else
     rm -rf "$H/.codex/tmp" # Codex makes it
     home_is_back
 fi
+end) 2>&1 | collect &
 
-begin 'incomplete script runs nothing'
+begin 'incomplete script runs nothing'; (
 mkdir "$H/.claude"
 line_count=$(awk 'END { print NR }' "$ROOT/installer.sh")
 for keep in $((line_count / 4)) $((line_count / 2)) $((line_count - 1)); do
@@ -2827,6 +3048,7 @@ for keep in $((line_count / 4)) $((line_count / 2)) $((line_count - 1)); do
     run notty sh -c 'head -n "$3" "$1" | "$2"' - "$ROOT/installer.sh" "$TEST_SH" "$keep"
     check "nothing installed after $keep lines" missing "$H/.claude/CLAUDE.md"
 done
+end) 2>&1 | collect &
 
 # ---- Only our own text in an instructions file changes (ADR-40) ----
 
@@ -2861,7 +3083,7 @@ printf '%s\n' "$BLOCK" >"$WORK/block"
 if [ "$OLD" = yes ]; then
     for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3; do
         for format in lf crlf nonl; do
-            begin "own text: uninstall, $version, $format"
+            begin "own text: uninstall, $version, $format"; (
             mkdir "$H/.claude"
             f="$H/.claude/CLAUDE.md"
             check 'mixed file' mixed make "$(old_text "$version")" "$f" "$H/want" "$format"
@@ -2893,8 +3115,9 @@ if [ "$OLD" = yes ]; then
             check 'backup content' cmp -s "$f".backup.* "$H/old.md"
             uninstall_run 'y,y'
             check 'second run: nothing' out_has "$NOTHING"
+            end) 2>&1 | collect &
 
-            begin "own text: update, $version, $format"
+            begin "own text: update, $version, $format"; (
             mkdir "$H/.grok"
             f="$H/.grok/AGENTS.md"
             mixed make "$(old_text "$version")" "$f" "$H/want" "$format"
@@ -2920,9 +3143,10 @@ Should I make this change [N/y]'
             check 'second run' [ "$OUT" = "$UPTODATE" ]
             uninstall_run 'y,y'
             check 'uninstall after the update' mixed same "$f" "$H/want"
+            end) 2>&1 | collect &
         done
 
-        begin "own text: only our text, $version"
+        begin "own text: only our text, $version"; (
         mkdir "$H/.grok" "$H/.codex"
         cp "$(old_text "$version")" "$H/.grok/AGENTS.md"
         cp "$(old_text "$version")" "$H/.codex/AGENTS.md"
@@ -2936,9 +3160,10 @@ Should I make this change [N/y]'
         run_tty y
         check 'update: the question' out_has 'The file has no text of yours. We make a backup first.'
         check 'update: only the block' content_is "$H/.grok/AGENTS.md" "$BLOCK"
+        end) 2>&1 | collect &
     done
 
-    begin 'own text: each version in the Git history since 1.0'
+    begin 'own text: each version in the Git history since 1.0'; (
     mkdir "$H/.grok"
     # Since 1.4, installations write a block with codes (ADR-40).
     for commit in $(git -C "$ROOT" log --format=%h v1.0..v1.3 -- AGENTS.md); do
@@ -2946,8 +3171,9 @@ Should I make this change [N/y]'
         uninstall_run 'y,y'
         check "$commit: no line of ours stays" missing "$H/.grok/AGENTS.md"
     done
+    end) 2>&1 | collect &
 
-    begin 'own text: a block with codes from a commit after 1.4 that is not in HEAD'
+    begin 'own text: a block with codes from a commit after 1.4 that is not in HEAD'; (
     mkdir "$H/.grok"
     old=$(git -C "$ROOT" show 8d89310:AGENTS.md)
     check 'the text is not in HEAD' sh -c '! git -C "$1" show HEAD:AGENTS.md | grep -qxF "$2"' - "$ROOT" \
@@ -2956,8 +3182,9 @@ Should I make this change [N/y]'
     uninstall_run 'y,y'
     check 'exit 0' status_is 0
     check 'only the line of the user stays' content_is "$H/.grok/AGENTS.md" 'My introduction'
+    end) 2>&1 | collect &
 
-    begin 'own text: more than 10 lines'
+    begin 'own text: more than 10 lines'; (
     mkdir "$H/.grok"
     { cat "$(old_text v1.3)" && printf 'line %s\n' 1 2 3 4 5 6 7 8 9 10 11 12; } >"$H/.grok/AGENTS.md"
     uninstall_run 'y,y'
@@ -2966,8 +3193,9 @@ Should I make this change [N/y]'
 '
     check 'not the next ones' out_lacks 'line 11'
     check 'all lines stay' [ "$(grep -c '^line ' "$H/.grok/AGENTS.md")" -eq 12 ]
+    end) 2>&1 | collect &
 
-    begin 'own text: two tools have a link to the same file'
+    begin 'own text: two tools have a link to the same file'; (
     mkdir "$H/.claude" "$H/.grok" "$H/dotfiles"
     mixed make "$(old_text v1.3)" "$H/dotfiles/agents.md" "$H/want" lf
     ln -s ../dotfiles/agents.md "$H/.claude/CLAUDE.md"
@@ -2981,10 +3209,11 @@ Should I make this change [N/y]'
     check 'uninstall: exactly the lines of the user' mixed same "$H/dotfiles/agents.md" "$H/want"
     check 'the links stay' [ -L "$H/.claude/CLAUDE.md" ]
     check 'the other link stays' [ -L "$H/.grok/AGENTS.md" ]
+    end) 2>&1 | collect &
 
     # Each case: our old lines are there, but the result is not certain.
     for problem in download error-page 'not close' 'adjacent code' link; do
-        begin "own text: $problem"
+        begin "own text: $problem"; (
         mkdir "$H/.grok" "$H/.gemini"
         f="$H/.grok/AGENTS.md"
         mixed make "$(old_text v1.3)" "$f" "$H/want" lf
@@ -3036,12 +3265,13 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         check 'uninstall: not changed' cmp -s "$f" "$H/old.md"
         check 'uninstall: says why' out_has "$reason"
         check 'uninstall: the other file is deleted' missing "$H/.gemini/config/AGENTS.md"
+        end) 2>&1 | collect &
     done
 fi
 
 for damage in "$BLOCKSTART" "$BLOCKEND" "$BLOCK
 $BLOCK"; do
-    begin 'own text: damaged markers'
+    begin 'own text: damaged markers'; (
     mkdir "$H/.grok"
     printf 'text\n%s\n' "$damage" >"$H/.grok/AGENTS.md"
     cp "$H/.grok/AGENTS.md" "$H/old.md"
@@ -3052,10 +3282,11 @@ $BLOCK"; do
     check 'uninstall: exit 1' status_is 1
     check 'uninstall: says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'not changed' cmp -s "$H/.grok/AGENTS.md" "$H/old.md"
+    end) 2>&1 | collect &
 done
 
 for text in 'a' 'a\n' 'a\n\n\n' 'a\r\nb\r\n' 'a\r\nb' '\n\n  # a\n\nb  \n' '# AGENTS.md\n\nThis file provides guidance to Claude Code.\n'; do
-    begin "own text: a file of the user comes back: '$text'"
+    begin "own text: a file of the user comes back: '$text'"; (
     mkdir "$H/.grok"
     f="$H/.grok/AGENTS.md"
     # shellcheck disable=SC2059 # the text has escapes
@@ -3074,9 +3305,10 @@ for text in 'a' 'a\n' 'a\n\n\n' 'a\r\nb\r\n' 'a\r\nb' '\n\n  # a\n\nb  \n' '# AG
     URL='file:///no-download'
     uninstall_run "$YES"
     check 'equal to the original' cmp -s "$f" "$H/old.md"
+    end) 2>&1 | collect &
 done
 
-begin 'own text: an update changes only the block'
+begin 'own text: an update changes only the block'; (
 mkdir "$H/.grok"
 printf 'before\n%s\nafter\n' "$(block_of 'old text')" >"$H/.grok/AGENTS.md"
 run_tty y
@@ -3089,8 +3321,9 @@ uninstall_run "$YES"
 check 'uninstall' content_is "$H/.grok/AGENTS.md" 'before
 
 after'
+end) 2>&1 | collect &
 
-begin 'own text: no python3'
+begin 'own text: no python3'; (
 mkdir "$H/.grok" "$H/.gemini" "$H/bin"
 for tool in sh "$TEST_SH" cat cp cmp curl date mkdir mktemp rm; do
     ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
@@ -3104,6 +3337,7 @@ check 'second run: the new file does not change' content_is "$H/.gemini/config/A
 check 'the file of the user stays' content_is "$H/.grok/AGENTS.md" mine
 check 'says why' out_has 'the change of an instructions file needs python3'
 check 'not up to date' out_lacks "$UPTODATE"
+end) 2>&1 | collect &
 
 # ---- Text of the user in our block ----
 
@@ -3168,11 +3402,12 @@ place_install() { # <lf|crlf>: a file of the user with our block
     place_run 'y,y,y,y,y,y'
 }
 
+reason='it is not certain which lines are from claude-code-setup and which are yours. Move your own lines out of the block between the two marker comments, and run the command again'
 for place in home project; do
     for format in lf crlf; do
         for source in codes v1.3; do
             [ "$source" = codes ] || [ "$OLD" = yes ] || continue
-            place_begin "$place, $format, $source"
+            place_begin "$place, $format, $source"; (
             if [ "$source" = codes ]; then
                 place_install "$format"
                 block="$WORK/block-one"
@@ -3228,10 +3463,11 @@ for place in home project; do
             URL='file:///no-download'
             place_remove "$YES"
             check 'uninstall after two updates' mixed same "$f" "$H/want"
+            end) 2>&1 | collect &
         done
     done
 
-    place_begin "$place, text before and after the block, and no empty lines"
+    place_begin "$place, text before and after the block, and no empty lines"; (
     printf 'before\n%s\nafter\n' "$(cat "$WORK/block-one")" | sed 's/^- Support each claim/- MINE\
 &/' >"$f"
     cp "$f" "$H/installed"
@@ -3250,8 +3486,9 @@ after'
 
 $(cat "$WORK/block-two")
 after"
+    end) 2>&1 | collect &
 
-    place_begin "$place, a line of ours is missing in the current version"
+    place_begin "$place, a line of ours is missing in the current version"; (
     place_install lf
     grep -v '^- Test the error paths' "$f" >"$H/short"
     cp "$H/short" "$f"
@@ -3263,14 +3500,14 @@ All other text stays.'
 $(cat "$WORK/block-one")"
     place_run 'y,y,y,y,y,y'
     check 'second run' out_has "$UPTODATE"
+    end) 2>&1 | collect &
 
-    place_begin "$place, a code block adjacent to ours"
+    place_begin "$place, a code block adjacent to ours"; (
     place_install lf
     "$PYTHON" -c 'import sys
 t = open(sys.argv[1]).read(); fence = "`" * 3; i = t.index("\n%s\n" % fence) + 5
 open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:])' "$f"
     cp "$f" "$H/installed"
-    reason='it is not certain which lines are from claude-code-setup and which are yours. Move your own lines out of the block between the two marker comments, and run the command again'
     URL="file://$WORK/two"
     place_run 'y,y,y,y,y,y'
     check 'update: exit 1' status_is 1
@@ -3282,8 +3519,9 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
     check 'uninstall: exit 1' status_is 1
     check 'uninstall: says why' out_has "$reason"
     check 'uninstall: not changed' cmp -s "$f" "$H/installed"
+    end) 2>&1 | collect &
 
-    place_begin "$place, a block without codes"
+    place_begin "$place, a block without codes"; (
     URL="file://$H/web/main"
     mkdir "$H/web"
     cp -R "$WORK/two" "$H/web/main"
@@ -3308,6 +3546,7 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
         check 'not close, uninstall: says why' out_has "$reason"
         check 'not close: not changed' cmp -s "$f" "$H/installed"
     fi
+    end) 2>&1 | collect &
 done
 
 # ---- One launcher for the guard in a project (ADR-41) ----
@@ -3328,7 +3567,7 @@ PY
 
 for version in v1.2 v1.3 v1.4; do
     [ "$OLD" = yes ] || continue
-    project "launcher: upgrade from $version"
+    project "launcher: upgrade from $version"; (
     installed_project "$WORK/$version"
     for f in .claude/hooks .codex/hooks .pi/claude-code-setup; do check "old layout: $f" [ -f "$P/$f/guard.py" ]; done
     URL="file://$WORK/now" # a real guard.py: the installer deletes an old copy only if it is ours. The old texts are adjacent.
@@ -3362,19 +3601,21 @@ for version in v1.2 v1.3 v1.4; do
     check 'uninstall: the settings of the user' same_json "$WORK/settings$case_no.json" "$P/.claude/settings.json"
     check 'uninstall: Codex' same_json "$WORK/hooks$case_no.json" "$P/.codex/hooks.json"
     check 'uninstall: no folder of ours' missing "$P/.claude-code-setup"
+    end) 2>&1 | collect &
 done
 
 if [ "$OLD" = yes ]; then
-    project 'launcher: a copy that is not ours stays'
+    project 'launcher: a copy that is not ours stays'; (
     installed_project "$WORK/v1.4"
     printf '# my guard\n' >"$P/.codex/hooks/guard.py"
     URL="file://$ROOT"
     in_project "$YES"
     check 'not ours: it stays' content_is "$P/.codex/hooks/guard.py" '# my guard'
     check 'ours: deleted' missing "$P/.claude/hooks/guard.py"
+    end) 2>&1 | collect &
 fi
 
-project 'launcher: a damaged download changes nothing'
+project 'launcher: a damaged download changes nothing'; (
 for text in '' '<html>error</html>' 'if then'; do
     mkdir -p "$H/bad$case_no/hooks"
     cp -R "$SRC/." "$H/bad$case_no/"
@@ -3384,8 +3625,9 @@ for text in '' '<html>error</html>' 'if then'; do
     check "'$text': exit 1" status_is 1
     check "'$text': nothing" project_is_empty
 done
+end) 2>&1 | collect &
 
-project 'launcher: the uninstaller keeps it while an entry uses it'
+project 'launcher: the uninstaller keeps it while an entry uses it'; (
 URL="file://$ROOT"
 in_project "$YES"
 "$PYTHON" -c 'import json, sys; json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh .claude-code-setup/guard.sh claude"}]}]}}, open(sys.argv[1], "w"))' "$P/.claude/settings.local.json"
@@ -3393,6 +3635,7 @@ in_project_remove "$YES"
 check 'exit 1' status_is 1
 check 'says why' out_has 'The shared guard: .claude/settings.local.json or .codex/config.toml starts .claude-code-setup/guard.sh'
 check 'the launcher stays' [ -f "$P/.claude-code-setup/guard.sh" ]
+end) 2>&1 | collect &
 
 # ---- The home entries never block (ADR-43) ----
 
@@ -3401,7 +3644,7 @@ codex_entries_ok() { [ "$(grep -c 'guard\.sh codex || exit 0"$' "$1")" -eq 1 ] &
 
 for version in v1.0 v1.3 v1.5; do
     [ "$OLD" = yes ] || continue
-    begin "home entries: upgrade from $version"
+    begin "home entries: upgrade from $version"; (
     installed_home "file://$WORK/$version" "$WORK/$version/installer.sh"
     check 'before: the entry blocks' grep -q '"onFailure": "block"' "$H/.claude/settings.json"
     URL="file://$WORK/now"
@@ -3427,9 +3670,10 @@ for version in v1.0 v1.3 v1.5; do
     [ "$version" = v1.0 ] || check 'uninstall: settings.json has the old values' same_json "$WORK/settings$case_no.json" "$H/.claude/settings.json"
     check 'uninstall: config.toml' content_is "$H/.codex/config.toml" "$codex_after"
     for f in .claude .codex .pi/agent; do check "uninstall: $f" missing "$H/$f/claude-code-setup"; done
+    end) 2>&1 | collect &
 done
 
-begin 'home entries: the old and the new entry together are removed'
+begin 'home entries: the old and the new entry together are removed'; (
 installed_home
 "$PYTHON" - "$H/.claude/settings.json" <<'PY'
 import json, sys
@@ -3440,17 +3684,19 @@ PY
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 home_is_back
+end) 2>&1 | collect &
 
-begin 'home entries: a missing launcher does not stop the removal'
+begin 'home entries: a missing launcher does not stop the removal'; (
 installed_home
 rm "$H/.claude/claude-code-setup/guard.sh" "$H/.codex/claude-code-setup/guard.sh"
 printf '{"next": 1, "machines": {}, "told": {}}\n' >"$H/.claude/claude-code-setup/machines.json"
 uninstall_run "$YES"
 check 'exit 0' status_is 0
 home_is_back
+end) 2>&1 | collect &
 
 for text in '' '<html>error</html>' 'if then'; do
-    begin "home entries: the downloaded guard.sh is '$text'"
+    begin "home entries: the downloaded guard.sh is '$text'"; (
     mkdir -p "$H/.claude" "$H/.codex" "$H/.pi/agent"
     cp -R "$SRC" "$H/bad"
     printf '%s' "$text" >"$H/bad/hooks/guard.sh"
@@ -3460,10 +3706,11 @@ for text in '' '<html>error</html>' 'if then'; do
     check 'no settings.json' missing "$H/.claude/settings.json"
     check 'no config.toml' missing "$H/.codex/config.toml"
     check 'no extension' missing "$H/.pi/agent/$PIEXT"
+    end) 2>&1 | collect &
 done
 
 if [ "$OLD" = yes ]; then
-    project 'home entries: a project gets the new start check from v1.5'
+    project 'home entries: a project gets the new start check from v1.5'; (
     installed_project "$WORK/v1.5"
     URL="file://$WORK/now"
     in_project "$YES"
@@ -3471,12 +3718,13 @@ if [ "$OLD" = yes ]; then
     check 'question' out_has '  - remove our old start check: it gave no warning if guard.sh was missing'
     check 'the entries' launcher_entries_ok "$P"
     up_to_date
+    end) 2>&1 | collect &
 fi
 
 # ---- The answers ----
 
 for typed in 'x,y' 'yes,no, ,Y'; do
-    begin "answers: '$typed' is yes"
+    begin "answers: '$typed' is yes"; (
     mkdir "$H/.grok"
     printf 'mine\n' >"$H/.grok/AGENTS.md"
     run_tty "$typed"
@@ -3488,10 +3736,11 @@ Should I add it [N/y] '
     check 'uninstall: asks again' out_has 'Please answer y or n.
 Please confirm (you will be able to approve/deny individual steps) [Y/n] '
     check 'uninstall: changed' content_is "$H/.grok/AGENTS.md" mine
+    end) 2>&1 | collect &
 done
 
 for typed in 'x,n' 'yes, ,N' 'x,' 'x,EOF' 'EOF'; do
-    begin "answers: '$typed' is no"
+    begin "answers: '$typed' is no"; (
     mkdir "$H/.grok"
     printf 'mine\n' >"$H/.grok/AGENTS.md"
     run_tty "$typed"
@@ -3508,9 +3757,10 @@ for typed in 'x,n' 'yes, ,N' 'x,' 'x,EOF' 'EOF'; do
         'x,') check 'uninstall: Enter is yes' out_has 'Should I do this step' ;;
         *) check 'uninstall: no step' out_lacks 'Should I do this step' ;;
     esac
+    end) 2>&1 | collect &
 done
 
-begin 'wget if there is no curl'
+begin 'wget if there is no curl'; (
 mkdir "$H/.grok" "$H/bin"
 for tool in sh "$TEST_SH" cat cp cmp date mkdir mktemp rm; do
     ln -sf "$(command -v "$tool")" "$H/bin/${tool##*/}"
@@ -3529,6 +3779,10 @@ rm "$H/bin/wget" "$H/.grok/AGENTS.md"
 run_notty
 check 'neither tool: exit 1' status_is 1
 check 'neither tool: reported' out_has 'neither curl nor wget'
+end) 2>&1 | collect &
 
-printf '\n%s checks passed, %s failed\n' "$passes" "$failures"
-[ "$failures" -eq 0 ]
+wait
+show_finished
+[ "$shown" -eq "$case_no" ] || all_failures=$((all_failures + 1))
+printf '\n%s checks passed, %s failed\n' "$all_passes" "$all_failures"
+[ "$all_failures" -eq 0 ]

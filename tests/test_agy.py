@@ -1,10 +1,11 @@
 """Tests for Antigravity (ADR-44): guard.py agy, guard.sh agy, update_check.py agy, and the installer.
 The input is the one of the live probe with agy 1.6.1. No test starts agy: there is no false model for it."""
-import json, os, pty, shutil, subprocess, sys, tempfile, unittest
+import atexit, json, os, pty, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD, LAUNCHER, CHECK = (os.path.join(ROOT, "hooks", n) for n in ("guard.py", "guard.sh", "update_check.py"))
 BASE = tempfile.mkdtemp(prefix=".agy-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
+atexit.register(shutil.rmtree, BASE, True)  # a pytest worker that runs no test of this file also makes the folder
 REPO, HOME = os.path.join(BASE, "repo"), os.path.join(BASE, "home")
 SET = "inadarei-claude-code-setup"
 

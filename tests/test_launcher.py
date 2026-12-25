@@ -1,10 +1,11 @@
 """Tests for the launcher guard.sh in a project (ADR-41) and in the home folder (ADR-43): a guard that cannot run never blocks, and warns at the start.
 The commands come from a real installation. Each case runs with sh and with dash. Temporary folders only."""
-import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import atexit, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 BASE = os.path.realpath(tempfile.mkdtemp(prefix=".launcher-test-", dir=TESTS))  # not in /tmp: temporary files are free for the guard
+atexit.register(shutil.rmtree, BASE, True)  # a pytest worker that runs no test of this file also makes the folder
 SHELLS = [s for s in ("/bin/sh", shutil.which("dash")) if s]
 TOOLS = ("dirname", "grep", "git", "cat")  # the commands that guard.sh and the entries use
 GOOD = None  # the installed guard.py

@@ -17,7 +17,7 @@ This document says how the setup operates and why. [`requirements.md`](requireme
 | `codex/claude-code-setup.rules` | The Codex command rules: which commands are allowed, need a prompt, or are forbidden. |
 | `pi/inadarei-claude-code-setup.ts` | The Pi extension. It sends each tool call to `guard.py` and obeys the answer. It also starts the update check. |
 | `installer.sh` | One POSIX `sh` script. It downloads the files from `main` and installs them. It contains a Python program that changes the settings files. With `--uninstall`, it removes them again. |
-| `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them. |
+| `tests/` | The tests of the installer, the hooks, and the release script. `make test` runs them in parallel ([`testing.md`](testing.md)). |
 
 ## Sequence
 

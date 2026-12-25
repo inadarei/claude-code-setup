@@ -2,13 +2,14 @@
 
 No test uses a real model, a login, or the network. Without Node or Pi, their tests are skipped.
 """
-import http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+import atexit, http.server, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
 EXTENSION = os.path.join(ROOT, "pi", "inadarei-claude-code-setup.ts")
 BASE = os.path.realpath(tempfile.mkdtemp(prefix=".pi-test-", dir=TESTS))  # not in /tmp: temporary files are free
+atexit.register(shutil.rmtree, BASE, True)  # a pytest worker that runs no test of this file also makes the folder
 HOME, REPO, AGENT = (os.path.join(BASE, n) for n in ("home", "repo", "home/.pi/agent"))
 SECRET = "FALSE-SECRET"
 WARNING = "inadarei's Claude Code Setup: the guard is off, because %s. Agents can change code and push without the usual limits. Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
