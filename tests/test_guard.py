@@ -268,6 +268,60 @@ class Guard(unittest.TestCase):
             self.shell(None, ["cat .env.example", "ls -la .env", "grep .env README.md", "rg '\\.env' src", "git commit -m 'Read .env'", "ssh -i ~/.ssh/id host", "(cd ~/.ssh); cat id"], **extra)
         self.shell(None, ["cat .env.example 'not closed"], "worker")
 
+    def test_ssh_config_and_known_hosts_are_not_secret(self):  # ADR-46; fake files only
+        ssh = HOME + "/.ssh"
+        os.makedirs(ssh, exist_ok=True)
+        for name in ("config", "known_hosts", "id_ed25519", "work"):
+            with open(os.path.join(ssh, name), "w") as f:
+                f.write("fake\n")
+        self.addCleanup(lambda: [os.unlink(os.path.join(ssh, n)) for n in ("config", "known_hosts", "id_ed25519", "work")])
+        free, keys = ["~/.ssh/config", "~/.ssh/known_hosts", ssh + "/CONFIG"], ["~/.ssh/id_ed25519", "~/.ssh/work", "~/.ssh/config.d/x", "~/.ssh/known_hosts.old"]
+        patch = "*** Begin Patch\n*** Update File: %s\n@@\n-a\n+b\n*** End Patch\n"
+        free_pi = (None, "allow")  # Pi gets "allow" if the guard has no objection
+
+        def agy(tool, args, role):
+            env = dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, HOME=HOME, **({"AGENT_ROLE": role} if role else {}))
+            r = subprocess.run([sys.executable, GUARD, "agy"], input=json.dumps({"toolCall": {"name": tool, "args": args}, "cwd": REPO}).encode(), stdout=subprocess.PIPE, env=env, check=True)
+            return json.loads(r.stdout)["decision"] if r.stdout else None
+        for role in (None, "worker"):
+            for p in free:
+                for c in ("cat %s", "sed -n 1p %s", "grep Host %s", "cp %s /tmp/x"):
+                    with self.subTest(c % p, role=role):
+                        self.assertIsNone(run("Bash", {"command": c % p}, role))
+                        self.assertIsNone(run("Bash", {"command": c % p}, role, ["codex"]))
+                with self.subTest("file tools: " + p, role=role):
+                    self.assertIsNone(run("view_image", {"path": p}, role, ["codex"]))
+                    self.assertIn(run("read", {"path": p}, role, ["pi"]), free_pi)
+                    self.assertIsNone(agy("view_file", {"AbsolutePath": p}, role))
+            for p in keys:
+                for c in ("cat %s", "sed -n 1p %s", "cp %s /tmp/x"):
+                    with self.subTest(c % p, role=role):
+                        self.assertEqual(run("Bash", {"command": c % p}, role), "deny")
+                        self.assertEqual(run("Bash", {"command": c % p}, role, ["codex"]), "deny")
+                with self.subTest("file tools: " + p, role=role):
+                    self.assertEqual(run("read", {"path": p}, role, ["pi"]), "deny")
+                    self.assertEqual(run("apply_patch", {"command": patch % p}, role, ["codex"]), "deny")
+                    self.assertEqual(agy("view_file", {"AbsolutePath": p}, role), "deny")
+            self.assertEqual(run("Bash", {"command": "rg Host ~/.ssh"}, role), "deny")  # a recursive search stays refused (ADR-38)
+        for p in free[:2]:  # a worker can edit them, the lead cannot (lead rule)
+            with self.subTest("edit " + p):
+                self.assertIsNone(run("Bash", {"command": "sed -i '' s/a/b/ %s" % p}, "worker"))
+                self.assertIsNone(run("Edit", {"file_path": p}, "worker"))
+                self.assertIsNone(run("apply_patch", {"command": patch % p}, "worker", ["codex"]))
+                self.assertIn(run("edit", {"path": p}, "worker", ["pi"]), free_pi)
+                self.assertIsNone(agy("write_to_file", {"TargetFile": p}, "worker"))
+                self.assertEqual(run("Edit", {"file_path": p}), "deny")
+                self.assertEqual(run("edit", {"path": p}, None, ["pi"]), "deny")
+                self.assertEqual(run("Bash", {"command": "sed -i '' s/a/b/ %s" % p}), "deny")
+        # A link with a free name to a key stays secret: the real path counts.
+        os.unlink(ssh + "/config")
+        os.symlink("id_ed25519", ssh + "/config")
+        for role in (None, "worker"):
+            with self.subTest("link config -> key", role=role):
+                self.assertEqual(run("Bash", {"command": "cat ~/.ssh/config"}, role), "deny")
+                self.assertEqual(run("read", {"path": "~/.ssh/config"}, role, ["pi"]), "deny")
+                self.assertEqual(run("view_image", {"path": "~/.ssh/config"}, role, ["codex"]), "deny")
+
     def test_searches(self):
         os.makedirs(HOME + "/.ssh/sub", exist_ok=True)
         with open(REPO + "/.env", "w") as f:

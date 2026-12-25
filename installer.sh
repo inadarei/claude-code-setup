@@ -158,9 +158,11 @@ UPDATE = {
 WORKERS = {"hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/workers.py" hook', "timeout": 5}]}  # ADR-45
 TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 # Files that an agent must not read (ADR-30). Not .env.*, because .env.example must stay readable.
-SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS = ["~/.ssh/" + p for p in ("id_*", "*.pem", "*.key")]  # the guard protects all of ~/.ssh but two files (ADR-46)
+SECRETS += ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]  # at each depth of the file system
+OLD_SSH = "Read(~/.ssh/**)"  # our rule before ADR-46: an update and --uninstall remove it
 TOKEN = re.compile(r"""\"{3}(?:\\.|[^\\])*?\"{3}|'{3}.*?'{3}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|.""", re.S)
 LEAD = """
 # Added by claude-code-setup: the lead can write only documentation, temporary files, and caches.
@@ -273,6 +275,9 @@ def claude(text, update, asks, guard=None, workers=False):
     deny = permissions.get("deny", [])
     if not isinstance(deny, list):
         raise ValueError("permissions.deny is not a list")
+    old_ssh = OLD_SSH in deny
+    if old_ssh:  # our rule before ADR-46
+        deny = permissions["deny"] = [r for r in deny if r != OLD_SSH]
     paths = [p for p in SECRETS if "Read(%s)" % p not in deny]
     if paths:
         data.setdefault("permissions", {})["deny"] = deny + ["Read(%s)" % p for p in paths]
@@ -281,6 +286,8 @@ def claude(text, update, asks, guard=None, workers=False):
     if not project and TEAMS not in data.setdefault("env", {}):
         data["env"][TEAMS] = "1"
         missing.append("the agent teams setting")
+    if old_ssh:  # the last line: the summary then asks for changes, not additions
+        missing.append('remove the old "never read" rule for ~/.ssh/**: ~/.ssh/config and ~/.ssh/known_hosts are not secret, and the guard protects the other files')
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing, names
 
 
@@ -719,7 +726,7 @@ def remove_rules(text, kind):
     """kind: "deny" for the "never read" rules, "ask" for the "ask first" rules of version 1.0."""
     data = json.loads(text)
     permissions = data.get("permissions", {})
-    rules, names = permissions.get(kind, []), {"deny": ["Read(%s)" % p for p in SECRETS], "ask": ["Bash(sudo *)", "Bash(brew *)"]}[kind]
+    rules, names = permissions.get(kind, []), {"deny": ["Read(%s)" % p for p in SECRETS] + [OLD_SSH], "ask": ["Bash(sudo *)", "Bash(brew *)"]}[kind]
     ours = [r for r in rules if r in names]
     if ours:
         permissions[kind] = [r for r in rules if r not in ours]

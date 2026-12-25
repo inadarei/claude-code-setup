@@ -35,11 +35,13 @@ SANDBOX_FLAGS = {"--log-denials", "--include-managed-config"}
 HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
 # For the file tools, Claude Code gets the same list from installer.sh, and a test compares the two.
-SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS = ["~/.ssh/" + p for p in ("id_*", "*.pem", "*.key")]  # the guard protects all of ~/.ssh but two files (ADR-46)
+SECRETS += ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]
 SECRET_NAMES = [s[5:] for s in SECRETS if s.startswith("//**/")]
-SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in SECRETS if s.startswith("~/")]
+SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in ["~/.ssh"] + [s for s in SECRETS if s.startswith("~/") and not s.startswith("~/.ssh/")]]
+NOT_SECRET = [os.path.join(d, n).lower() for n in ("config", "known_hosts") for d in {os.path.expanduser("~/.ssh"), os.path.realpath(os.path.expanduser("~/.ssh"))}]  # ADR-46
 SECRET_REFUSED = "deny", "An agent cannot read or change this secret file. Ask the owner"
 READERS = {"<", "cat", "head", "tail", "less", "more", "bat", "tac", "nl", "od", "xxd", "hexdump", "strings", "base64", "cut", "sort", "uniq", "paste", "diff", "cmp", "dd"}
 PATTERN_READERS = {"sed", "awk", "jq", "perl"}  # the first argument is not a file
@@ -504,6 +506,8 @@ def decide_codex(event):
 def is_secret(path, cwd):
     path = os.path.join(cwd, os.path.expanduser(path))
     for p in {os.path.normpath(path).lower(), os.path.realpath(path).lower()}:  # macOS ignores the letter case
+        if p in NOT_SECRET:
+            continue
         if os.path.basename(p) in SECRET_NAMES or any((p + "/").startswith(f.lower() + "/") for s in SECRET_PATHS for f in (s, os.path.realpath(s))):
             return True
     return False
@@ -640,7 +644,7 @@ def names_in(text):
 
 def names_secret(text):
     """True if a command that the hook cannot read contains the name of a secret file."""
-    names = [s.replace("//**/", "").replace("~/", "").replace("/**", "") for s in SECRETS]
+    names = [os.path.relpath(s, os.path.expanduser("~")) for s in SECRET_PATHS] + SECRET_NAMES
     return re.search(r"(?i)(?<![\w.-])(%s)(?![\w.-])" % "|".join(map(re.escape, names)), command_in(text))
 
 
