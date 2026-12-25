@@ -110,22 +110,36 @@ class Guard(unittest.TestCase):
         out = tempfile.mkdtemp(prefix=".guard-test-", dir="/var/tmp")  # not in a Git repository and not a temporary folder of the guard
         self.addCleanup(shutil.rmtree, out)
         home, project = out + "/home", out + "/project"
-        os.makedirs(home + "/.claude/skills/x")
+        for d in ("/.claude/skills/x", "/.codex/x", "/.pi/agent", "/.gemini/config"):
+            os.makedirs(home + d)
         os.makedirs(project + "/sub")
+        os.makedirs(out + "/other")
         os.symlink(home + "/.claude", out + "/link")
+        os.symlink(home + "/.claude", project + "/cfg")
+        os.symlink(out + "/outside.md", project + "/escape.md")
 
-        def write(cwd, path):
-            event = {"tool_name": "Write", "tool_input": {"file_path": os.path.join(cwd, path)}, "cwd": cwd}
-            return send(json.dumps(event).encode(), HOME=home)
+        def send_to(cwd, tool, data, **env):
+            return send(json.dumps({"tool_name": tool, "tool_input": data, "cwd": cwd}).encode(), HOME=home, **env)
+
+        def write(cwd, path, **env):
+            return send_to(cwd, "Write", {"file_path": os.path.join(cwd, path)}, **env)
 
         for path in ("a.md", "sub/a.md"):
             self.assertEqual(write(project, path), "allow", path)
-            self.assertEqual(send(json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo x > " + path}, "cwd": project}).encode(), HOME=home), None, path)
-        for cwd, path in ((project, "AGENTS.md"), (project, "sub/claude.md"), (project, "a.py"), (home, "a.md"), (out, "a.md"), (home + "/.claude", "a.md"),
-                          (home + "/.claude/skills/x", "a.md"), (out + "/link", "a.md"), (project, "../a.md")):
+            self.assertEqual(send_to(project, "Bash", {"command": "echo x > " + path}), None, path)
+        refused = [(project, p) for p in ("AGENTS.md", "sub/claude.md", "a.py", "../a.md", "cfg/a.md", "escape.md")]
+        refused += [(c, "a.md") for c in (home, out, "/", out + "/link", home + "/.claude/skills/x", home + "/.codex/x", home + "/.pi/agent", home + "/.gemini/config")]
+        refused += [(home + "/" + c, "a.md") for c in (".claude", ".codex", ".pi", ".gemini")]
+        for cwd, path in refused:
             self.assertEqual(write(cwd, path), "deny", (cwd, path))
-        self.assertEqual(send(json.dumps({"tool_name": "Bash", "tool_input": {"command": "cd " + out + " && echo x > a.md"}, "cwd": project}).encode(), HOME=home), "deny")
-        self.assertEqual(send(json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm a.md"}, "cwd": project}).encode(), HOME=home), "deny")
+        for command in ("cd " + out + " && echo x > a.md", "rm a.md", "cd ../other && echo x > docs/file.py", "cd ../other && echo x > README.md"):
+            self.assertEqual(send_to(project, "Bash", {"command": command}), "deny", command)
+        self.assertEqual(send_to(project, "Bash", {"command": "echo x > docs/file.py"}), None)
+        for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"):
+            with self.subTest(variable):
+                self.assertEqual(write(out + "/other", "a.md"), "allow")
+                self.assertEqual(write(out + "/other", "a.md", **{variable: out + "/other"}), "deny")
+                self.assertEqual(write(out, "a.md", **{variable: out + "/other"}), "deny")
 
     def test_codex_mode(self):
         codex = {"args": ["codex"]}
