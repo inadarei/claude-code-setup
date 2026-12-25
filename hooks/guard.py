@@ -25,8 +25,7 @@ AGENTS = {"claude", "codex", "agy", "gemini", "grok", "pi"}
 NOT_A_START = {"--version", "-v", "-h", "mcp", "plugin", "features", "config", "doctor", "update", "models", "agents"}
 PI_NOT_A_START = {"--version", "-v", "-h", "--list-models", "install", "remove", "uninstall", "update", "list", "config", "mcp"}
 READ_ONLY_AGENTS = {"Explore", "Plan", "web-fetch", "claude-code-guide"}
-CONFIGS = [os.path.realpath(os.path.expanduser(p)) for p in ("~/.claude", "~/.codex", "~/.pi", "~/.gemini")]
-SESSION = []  # the folder of the session, from decide(): a cd in a command does not change it
+CONFIGS = [os.path.realpath(os.path.expanduser(p)) for p in ["~/.claude", "~/.codex", "~/.pi", "~/.gemini"] + [os.environ.get(v) for v in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")] if p]
 FREE = [os.path.realpath(os.path.expanduser(p)) for p in ("/tmp", "/dev", os.environ.get("TMPDIR") or "/tmp", "~/.claude/projects", "~/.claude/plans")]
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install", "patch", "unlink"}
 GIT_WRITERS = {"apply", "am", "restore", "clean", "rm", "mv", "merge", "rebase", "cherry-pick", "revert"}
@@ -62,8 +61,8 @@ INSTALL = "curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-set
 DELEGATE = "Give the work to a worker. If one is running, send it with `hc send <name>`. If not, start one."
 
 
-def is_free(path, cwd, write=False):
-    """True for documentation, temporary files, and Claude's own notes. write: create or edit, not delete or move."""
+def is_free(path, cwd, write=False, session=None):
+    """True for documentation, temporary files, and Claude's own notes. write: create or edit, not delete or move. session: the folder of the session."""
     if "$" in path:
         return False
     given, path = path, os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
@@ -72,13 +71,13 @@ def is_free(path, cwd, write=False):
     root = os.path.dirname(path)
     while root != "/" and not os.path.exists(root + "/.git"):
         root = os.path.dirname(root)
-    session = os.path.realpath(SESSION[0] if SESSION else cwd)
+    session = os.path.realpath(session or cwd)
     near = any(os.path.commonpath([session, c]) in (session, c) for c in CONFIGS)
     inside = root != "/" or not near and os.path.commonpath([path, session]) == session != path
     if write and inside and path.endswith(".md") and not {"agents.md", "claude.md"} & {os.path.basename(p).lower() for p in (given, path)}:
         return True
     if root == "/":
-        root = os.path.realpath(cwd)
+        root = session
     return path == root + "/README.md" or (path + "/").startswith((root + "/docs/", root + "/tmp/"))
 
 
@@ -361,7 +360,7 @@ def merges_pr(name, args):
     return name == "gh" and ("pr merge" in " ".join(plain(args)[:3]) or (args[:1] == ["api"] and re.search(r"pulls/[^/ ]+/merge|mergePullRequest", " ".join(args))))
 
 
-def changes_code(name, args, cwd):
+def changes_code(name, args, cwd, session):
     paths, line = plain(args), " ".join(args)
     if name == ">":
         paths = args
@@ -379,7 +378,7 @@ def changes_code(name, args, cwd):
             return rest[:1] not in (["list"], ["show"])
         if verb == "checkout":
             paths = [a for a in rest if not a.startswith("-") and os.path.exists(os.path.join(cwd, a))]
-            return "--" in rest and not paths or not all(is_free(p, cwd) for p in paths)
+            return "--" in rest and not paths or not all(is_free(p, cwd, session=session) for p in paths)
         if verb not in GIT_WRITERS:
             return False
         given = set(options(rest, "e" if verb == "clean" else "pC")[0])
@@ -398,12 +397,12 @@ def changes_code(name, args, cwd):
         return CODE_WRITES.search(re.sub(r"""open\(\s*['"]/tmp/[^'"]*['"]""", "", line))
     elif name not in WRITERS:
         return False
-    return not paths or not all(is_free(p, cwd, name in {">", "tee", "curl", "wget"}) for p in paths)
+    return not paths or not all(is_free(p, cwd, name in {">", "tee", "curl", "wget"}, session) for p in paths)
 
 
-def lead_shell(command, cwd):
+def lead_shell(command, session):
     ask = None  # a refusal of a later step is stronger than a question
-    for name, args, extra, cwd in steps(command, cwd):
+    for name, args, extra, cwd in steps(command, session):
         what = " ".join([name] + args[:4])[:200]
         if starts_agent(name, args):
             model = option(args, "--model", "-m")
@@ -416,7 +415,7 @@ def lead_shell(command, cwd):
             return "deny", "The lead cannot merge a PR. Only the owner merges"
         if name == "hc" and (args[:1] in (["exec"], ["keys"], ["put"]) or args[:2] in (["file", "write"], ["file", "edit"])):
             return "deny", "The lead cannot run: %s. %s" % (what, DELEGATE)
-        if changes_code(name, args, cwd):
+        if changes_code(name, args, cwd, session):
             return "deny", "The lead cannot change files: %s. %s" % (what, DELEGATE)
     return ask
 
@@ -458,7 +457,6 @@ def worker_shell(command, cwd):
 
 def decide(event):
     tool, data, cwd = event["tool_name"], event["tool_input"], event.get("cwd") or os.getcwd()
-    SESSION[:] = [cwd]
     worker = os.environ.get("AGENT_ROLE") == "worker" or (event.get("agent_id") and event.get("agent_type") not in READ_ONLY_AGENTS)
     if tool == "Bash":
         if reads_secret(data["command"], cwd):
@@ -480,7 +478,7 @@ def decide(event):
     if worker:
         return None
     path = data.get("file_path") or data["notebook_path"]
-    if is_free(path, cwd, write=True):
+    if is_free(path, cwd, write=True, session=cwd):
         return "allow", "Documentation or a temporary file"
     return "deny", "The lead cannot edit %s. %s" % (path, DELEGATE)
 
