@@ -106,6 +106,27 @@ class Guard(unittest.TestCase):
         self.shell("deny", ["rm GUIDE.md", "mv GUIDE.md docs/a.md", "mv docs/a.md b.md", "git rm GUIDE.md", "find . -name '*.md' -delete", "cd src && echo x > AGENTS.md",
                             "cd /no-repository && echo x > a.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
 
+    def test_lead_markdown_in_session_folder(self):
+        out = tempfile.mkdtemp(prefix=".guard-test-", dir="/var/tmp")  # not in a Git repository and not a temporary folder of the guard
+        self.addCleanup(shutil.rmtree, out)
+        home, project = out + "/home", out + "/project"
+        os.makedirs(home + "/.claude/skills/x")
+        os.makedirs(project + "/sub")
+        os.symlink(home + "/.claude", out + "/link")
+
+        def write(cwd, path):
+            event = {"tool_name": "Write", "tool_input": {"file_path": os.path.join(cwd, path)}, "cwd": cwd}
+            return send(json.dumps(event).encode(), HOME=home)
+
+        for path in ("a.md", "sub/a.md"):
+            self.assertEqual(write(project, path), "allow", path)
+            self.assertEqual(send(json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo x > " + path}, "cwd": project}).encode(), HOME=home), None, path)
+        for cwd, path in ((project, "AGENTS.md"), (project, "sub/claude.md"), (project, "a.py"), (home, "a.md"), (out, "a.md"), (home + "/.claude", "a.md"),
+                          (home + "/.claude/skills/x", "a.md"), (out + "/link", "a.md"), (project, "../a.md")):
+            self.assertEqual(write(cwd, path), "deny", (cwd, path))
+        self.assertEqual(send(json.dumps({"tool_name": "Bash", "tool_input": {"command": "cd " + out + " && echo x > a.md"}, "cwd": project}).encode(), HOME=home), "deny")
+        self.assertEqual(send(json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm a.md"}, "cwd": project}).encode(), HOME=home), "deny")
+
     def test_codex_mode(self):
         codex = {"args": ["codex"]}
         stop = ["git push origin main", "git push -f origin x", "gh pr merge 1", "codex exec x", "hc run --bg codex x", "git push origin main 'not closed"]
