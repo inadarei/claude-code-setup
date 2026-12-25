@@ -486,9 +486,10 @@ Numbers that are missing here are in "Replaced decisions".
 - **Decision in the guard:** `is_secret` returns false for `~/.ssh/config` and `~/.ssh/known_hosts`. All other paths in `~/.ssh` stay secret, also keys with unusual names such as `~/.ssh/work`. The rules for the lead do not change: the lead cannot edit these files.
 - **Links:** The guard examines the given path and the real path. If one of them is secret, the file is secret. The exception applies to the folder `~/.ssh`, and to its real path if `~/.ssh` is a link. It does not apply to the real path of the file. Thus a link `~/.ssh/config` to `~/.ssh/id_ed25519` stays refused.
 - **Searches and globs:** No change. A recursive search in `~/.ssh` stays refused (ADR-38). A search that names `~/.ssh/config` is permitted.
-- **Claude Code:** A `deny` rule always wins over an `allow` rule, so a rule cannot have an exception. The installer thus writes `Read(~/.ssh/id_*)`, `Read(~/.ssh/*.pem)`, and `Read(~/.ssh/*.key)`, not `Read(~/.ssh/**)`. The list `SECRETS` in `installer.sh` and in `guard.py` contains these three patterns. The guard adds the full folder `~/.ssh` itself.
-- **Update:** If `settings.json` contains our old rule `Read(~/.ssh/**)`, the installer removes it, and says so in the summary. All other rules stay. `--uninstall` removes the three new rules, and also the old rule if it is there.
-- **Limit:** In Claude Code, the guard does not see the Read tool. Thus the Read tool can read a key with an unusual name, such as `~/.ssh/work`, if Claude Code permits it. Shell commands such as `cat ~/.ssh/work` stay refused. A hard link to a key cannot be found.
+- **Claude Code:** A `deny` rule always wins over an `allow` rule, so a rule cannot have an exception. Thus there is no `deny` rule for `~/.ssh`. The guard protects `~/.ssh` for all tools. The matcher of the guard hook also contains `Read`, and the guard refuses a Read of each secret file (`file_path`). The list `SECRETS` in `installer.sh` and in `guard.py` does not contain `~/.ssh`. The guard adds the folder itself.
+- **Update:** If `settings.json` contains our old rule `Read(~/.ssh/**)`, the installer removes it, and says so in the summary. If our guard hook entry has exactly the old matcher, the installer adds `Read` to it. A different matcher of the user stays. All other rules stay. `--uninstall` also removes the old rule.
+- **Trade-off:** For `~/.ssh`, the guard is the only layer. If the guard is broken or does not run, an agent can read the keys in `~/.ssh`. For the other secrets, the `deny` rules stay as a second layer.
+- **Limit:** The Grep and Glob tools of Claude Code do not go to the guard. A hard link to a key cannot be found.
 
 ## Replaced decisions
 

@@ -290,6 +290,7 @@ class Guard(unittest.TestCase):
                         self.assertIsNone(run("Bash", {"command": c % p}, role))
                         self.assertIsNone(run("Bash", {"command": c % p}, role, ["codex"]))
                 with self.subTest("file tools: " + p, role=role):
+                    self.assertIsNone(run("Read", {"file_path": p}, role))
                     self.assertIsNone(run("view_image", {"path": p}, role, ["codex"]))
                     self.assertIn(run("read", {"path": p}, role, ["pi"]), free_pi)
                     self.assertIsNone(agy("view_file", {"AbsolutePath": p}, role))
@@ -299,10 +300,14 @@ class Guard(unittest.TestCase):
                         self.assertEqual(run("Bash", {"command": c % p}, role), "deny")
                         self.assertEqual(run("Bash", {"command": c % p}, role, ["codex"]), "deny")
                 with self.subTest("file tools: " + p, role=role):
+                    self.assertEqual(run("Read", {"file_path": p}, role), "deny")
                     self.assertEqual(run("read", {"path": p}, role, ["pi"]), "deny")
                     self.assertEqual(run("apply_patch", {"command": patch % p}, role, ["codex"]), "deny")
                     self.assertEqual(agy("view_file", {"AbsolutePath": p}, role), "deny")
-            self.assertEqual(run("Bash", {"command": "rg Host ~/.ssh"}, role), "deny")  # a recursive search stays refused (ADR-38)
+            self.assertEqual(run("Bash", {"command": "rg Host ~/.ssh"}, role), "deny")
+            for p in ("src/a.py", ".env.example", ".env", "~/.aws/credentials"):  # the Read tool of Claude Code: only secrets
+                with self.subTest("Read " + p, role=role):
+                    self.assertEqual(run("Read", {"file_path": p}, role), "deny" if p in (".env", "~/.aws/credentials") else None)  # a recursive search stays refused (ADR-38)
         for p in free[:2]:  # a worker can edit them, the lead cannot (lead rule)
             with self.subTest("edit " + p):
                 self.assertIsNone(run("Bash", {"command": "sed -i '' s/a/b/ %s" % p}, "worker"))
@@ -319,6 +324,7 @@ class Guard(unittest.TestCase):
         for role in (None, "worker"):
             with self.subTest("link config -> key", role=role):
                 self.assertEqual(run("Bash", {"command": "cat ~/.ssh/config"}, role), "deny")
+                self.assertEqual(run("Read", {"file_path": "~/.ssh/config"}, role), "deny")
                 self.assertEqual(run("read", {"path": "~/.ssh/config"}, role, ["pi"]), "deny")
                 self.assertEqual(run("view_image", {"path": "~/.ssh/config"}, role, ["codex"]), "deny")
 

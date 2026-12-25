@@ -93,13 +93,11 @@ The limit: an unusual form of a command can pass without a question. Examples ar
 
 ## Secret files that agents cannot read
 
-In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex, Pi, and Antigravity. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
+In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex, Pi, and Antigravity. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`, but not for `~/.ssh`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
 
 | Location | Blocked | Contents |
 |---|---|---|
-| Home folder | `~/.ssh/id_*` | SSH keys |
-| Home folder | `~/.ssh/*.pem` | SSH keys |
-| Home folder | `~/.ssh/*.key` | SSH keys |
+| Home folder, only the guard (no `deny` rule) | `~/.ssh/` | SSH keys |
 | Home folder | `~/.gnupg/` | GPG keys |
 | Home folder | `~/.aws/` | AWS credentials |
 | Home folder | `~/.azure/` | Azure credentials |
@@ -120,7 +118,7 @@ In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read
 
 The folder `~/.ssh` (ADR-46):
 
-- `guard.py` protects all files in `~/.ssh`, except the two files of the next item. This includes a key with an unusual name such as `~/.ssh/work`. The three lines for `~/.ssh` in the table are the `deny` rules for the file tools of Claude Code.
+- `guard.py` protects all files in `~/.ssh` for all tools, also the Read tool of Claude Code. This includes a key with an unusual name such as `~/.ssh/work`. There is no `deny` rule for `~/.ssh`.
 - `~/.ssh/config` and `~/.ssh/known_hosts` are not secret files. Each agent can read them, and a worker can also edit them. The lead cannot edit them, because the lead can edit only Markdown files and temporary files.
 - If `~/.ssh/config` is a link to a key, the guard refuses it.
 
@@ -517,5 +515,5 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |
 | 2026-12-24 | The lead can write a Markdown file in the current folder of the session, also outside a Git repository (L3). This does not apply near an agent configuration folder, because the instructions and the settings of the agents are there. Delete and move do not change. Codex continues to ask. |
 | 2026-12-24 | The guard also does not give L3 near the configuration folder in `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, or `$PI_CODING_AGENT_DIR`. Antigravity has no such variable that we could find, so only `~/.gemini` applies. Outside a Git repository, L2 uses the current folder of the session, not the folder after a `cd`. |
-| 2026-12-24 | `~/.ssh/config` and `~/.ssh/known_hosts` are not secret files. Each agent can read them, and a worker can edit them. All other files in `~/.ssh` stay secret for the guard. In Claude Code, three `deny` rules (`id_*`, `*.pem`, `*.key`) replace `Read(~/.ssh/**)`, and an update removes the old rule (ADR-46). |
+| 2026-12-24 | `~/.ssh/config` and `~/.ssh/known_hosts` are not secret files. Each agent can read them, and a worker can edit them. The guard protects all other files in `~/.ssh` for all tools. In Claude Code, the guard hook thus also gets the Read tool. There is no `deny` rule for `~/.ssh`, and an update removes the old rule `Read(~/.ssh/**)` (ADR-46). |
 | 2026-12-24 | The instructions do not prefer sequence diagrams. The model selects the diagram type that best shows the flow or structure. It adds a diagram only where the diagram helps the reader. |

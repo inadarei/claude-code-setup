@@ -155,7 +155,7 @@ UPTODATE='Everything is up to date.'
 
 # The rules for secrets, as a JSON list, in the order of the installer.
 # shellcheck disable=SC2089 # the quotes are part of the JSON
-SECRETS='["Read(~/.ssh/id_*)", "Read(~/.ssh/*.pem)", "Read(~/.ssh/*.key)", "Read(~/.gnupg/**)", "Read(~/.aws/**)", "Read(~/.azure/**)", "Read(~/.config/gcloud/**)", "Read(~/.config/gh/**)", "Read(~/.kube/**)", "Read(~/Library/Keychains/**)", "Read(~/.netrc)", "Read(~/.npmrc)", "Read(~/.pypirc)", "Read(~/.git-credentials)", "Read(~/.docker/config.json)", "Read(//**/.env)", "Read(//**/.env.local)", "Read(//**/.env.production)"]'
+SECRETS='["Read(~/.gnupg/**)", "Read(~/.aws/**)", "Read(~/.azure/**)", "Read(~/.config/gcloud/**)", "Read(~/.config/gh/**)", "Read(~/.kube/**)", "Read(~/Library/Keychains/**)", "Read(~/.netrc)", "Read(~/.npmrc)", "Read(~/.pypirc)", "Read(~/.git-credentials)", "Read(~/.docker/config.json)", "Read(//**/.env)", "Read(//**/.env.local)", "Read(//**/.env.production)"]'
 # shellcheck disable=SC2090
 export SECRETS
 
@@ -175,7 +175,7 @@ launcher_entry() {
     "$PYTHON" - "$@" <<'PY'
 import json, sys
 path, tool, project = sys.argv[1:4]
-command, matcher = "sh %s %s || exit 0" % (path, tool), "*" if tool == "codex" else "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"
+command, matcher = "sh %s %s || exit 0" % (path, tool), "*" if tool == "codex" else "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"
 if sys.argv[4:]:
     matcher, warning = "startup|resume", ('{"systemMessage": "inadarei\\u0027s Claude Code Setup: the guard is off, because guard.sh is missing or damaged. Agents can change code and push without the usual limits. '
         'Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh%s"}' % (" -s -- --project" if project == "yes" else ""))
@@ -732,7 +732,7 @@ one_missing 'del d["env"]' 'the agent teams setting'
 
 one_missing 'del d["permissions"]["deny"]' '"never read" rules for secrets'
 one_missing 'd["permissions"]["deny"].remove("Read(~/.npmrc)")' '"never read" rule for ~/.npmrc'
-one_missing 'd["permissions"]["deny"] = d["permissions"]["deny"][2:-1]' '"never read" rules for ~/.ssh/id_*, ~/.ssh/*.pem, .env.production'
+one_missing 'd["permissions"]["deny"] = d["permissions"]["deny"][2:-1]' '"never read" rules for ~/.gnupg, ~/.aws, .env.production'
 
 # permissions_are <Python dict>: the permissions are equal, also the order in the lists.
 permissions_are() {
@@ -803,19 +803,25 @@ check 'rules' permissions_are '{"deny": S, "ask": [], "allow": ["Bash(brew *)"]}
 run_tty y
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
 
-begin 'old ~/.ssh rule: an update replaces it, and the rules of the user stay (ADR-46)'
-settings_with 'S = json.loads(os.environ["SECRETS"]); d["permissions"] = {"deny": ["Read(~/mine)", "Read(~/.ssh/**)"] + S[3:] + ["Read(~/.ssh/work)"], "allow": ["Read(~/.ssh/**)"]}'
+begin 'old ~/.ssh rule: an update removes it, and the rules of the user stay (ADR-46)'
+settings_with 'd["permissions"] = {"deny": ["Read(~/mine)", "Read(~/.ssh/**)"] + json.loads(os.environ["SECRETS"]) + ["Read(~/.ssh/work)"], "allow": ["Read(~/.ssh/**)"]}'
 run_tty y
 check 'exit 0' status_is 0
 check 'summary' out_has '
-~/.claude/settings.json needs a few changes:
-  - add "never read" rules for ~/.ssh/id_*, ~/.ssh/*.pem, ~/.ssh/*.key
-  - remove the old "never read" rule for ~/.ssh/**: ~/.ssh/config and ~/.ssh/known_hosts are not secret, and the guard protects the other files
+~/.claude/settings.json needs one change:
+  - remove the old "never read" rule for ~/.ssh/**: ~/.ssh/config and ~/.ssh/known_hosts are not secret, and the guard protects the other files for all tools
 All other settings stay. We make a backup first.
-Should I make these changes [N/y] '
-check 'rules' permissions_are '{"deny": ["Read(~/mine)"] + S[3:] + ["Read(~/.ssh/work)"] + S[:3], "allow": ["Read(~/.ssh/**)"]}'
+Should I make this change [N/y] '
+check 'rules' permissions_are '{"deny": ["Read(~/mine)"] + S + ["Read(~/.ssh/work)"], "allow": ["Read(~/.ssh/**)"]}'
 run_tty y
 check 'second run: up to date' [ "$OUT" = "$UPTODATE" ]
+
+begin 'old matcher: an update adds Read to our guard hook (ADR-46)'
+settings_with 'd["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"'
+run_tty y
+check 'exit 0' status_is 0
+check 'summary' out_has '  - the Read tool to the guard hook: the guard protects ~/.ssh also for this tool'
+check 'hook' hook_ok "$H/.claude/settings.json"
 
 begin 'old ask rules: a different layout'
 settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)"]'
@@ -872,13 +878,13 @@ for rule in json.load(open(sys.argv[1]))["permissions"].get("deny", []):
     print("/me" + path[1:] if path.startswith("~/") else path[1:])' "$H/.claude/settings.json" >"$H/root/.git/info/exclude"
 matched() { git -C "$H/root" check-ignore -q --no-index "$1"; }
 not_matched() { ! matched "$1"; }
-for p in me/.ssh/id_ed25519 me/.ssh/id_rsa.pub me/.ssh/work.pem me/.ssh/a.key me/.gnupg/k me/.aws/credentials me/.azure/t me/.config/gcloud/c me/.config/gh/hosts.yml \
+for p in me/.gnupg/k me/.aws/credentials me/.azure/t me/.config/gcloud/c me/.config/gh/hosts.yml \
     me/.kube/config me/Library/Keychains/k me/.netrc me/.npmrc me/.pypirc me/.git-credentials me/.docker/config.json \
     me/.env me/code/p/.env me/code/p/a/b/.env.local work/p/.env.production; do
     check "blocked: /$p" matched "$p"
 done
 for p in me/code/p/.env.example me/code/p/a/.env.example me/code/p/.env.test me/code/p/env me/code/p/.npmrc \
-    me/.docker/other me/.config/other me/.sshx me/code/p/.envrc me/.ssh/config me/.ssh/known_hosts; do
+    me/.docker/other me/.config/other me/.sshx me/code/p/.envrc me/.ssh/id me/.ssh/config me/.ssh/known_hosts; do
     check "not blocked: /$p" not_matched "$p"
 done
 
@@ -2579,17 +2585,16 @@ check 'names the lost folders' out_has 'These writable folders get lost with the
 check 'names the other lost settings' out_has 'These settings of the profile also get lost: network.domains.bad.example = "deny".'
 check 'names the sandbox that applies' out_has 'Codex then uses your sandbox_mode = "read-only".'
 
-begin 'uninstall: the new and the old ~/.ssh rules go, the rules of the user stay (ADR-46)'
+begin 'uninstall: our rules and the old ~/.ssh rule go, the rules of the user stay (ADR-46)'
 installed_home
 "$PYTHON" -c 'import json, sys
 d = json.load(open(sys.argv[1]))
-assert d["permissions"]["deny"][:3] == ["Read(~/.ssh/id_*)", "Read(~/.ssh/*.pem)", "Read(~/.ssh/*.key)"], d
 d["permissions"]["deny"] += ["Read(~/.ssh/**)", "Read(~/.ssh/work)"]
 json.dump(d, open(sys.argv[1], "w"))' "$H/.claude/settings.json"
 uninstall_run "$YES"
 check 'exit 0' status_is 0
-check 'only the rule of the user stays' "$PYTHON" -c 'import json, sys
-sys.exit(json.load(open(sys.argv[1])).get("permissions", {}).get("deny") != ["Read(~/.ssh/work)"])' "$H/.claude/settings.json"
+check 'only the rules of the user stay' "$PYTHON" -c 'import json, sys
+sys.exit(json.load(open(sys.argv[1])).get("permissions", {}).get("deny") != ["WebFetch", "Read(~/.ssh/work)"])' "$H/.claude/settings.json"
 
 begin 'uninstall: the "ask first" rules of the user stay'
 installed_home

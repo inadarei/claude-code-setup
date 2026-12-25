@@ -35,12 +35,11 @@ SANDBOX_FLAGS = {"--log-denials", "--include-managed-config"}
 HC_VALUES = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout"}
 CODE_WRITES = re.compile(r"""open\([^)]*,\s*(mode=)?['"][rbt]*[wax+]|write_text|write_bytes|writeFile|appendFile|unlink|rmtree|os\.(remove|rename|replace)|shutil\.(move|copy)|File\.write""")
 # For the file tools, Claude Code gets the same list from installer.sh, and a test compares the two.
-SECRETS = ["~/.ssh/" + p for p in ("id_*", "*.pem", "*.key")]  # the guard protects all of ~/.ssh but two files (ADR-46)
-SECRETS += ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS = ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]
 SECRET_NAMES = [s[5:] for s in SECRETS if s.startswith("//**/")]
-SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in ["~/.ssh"] + [s for s in SECRETS if s.startswith("~/") and not s.startswith("~/.ssh/")]]
+SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in ["~/.ssh"] + SECRETS if s.startswith("~/")]  # ~/.ssh: only the guard, no deny rule (ADR-46)
 NOT_SECRET = [os.path.join(d, n).lower() for n in ("config", "known_hosts") for d in {os.path.expanduser("~/.ssh"), os.path.realpath(os.path.expanduser("~/.ssh"))}]  # ADR-46
 SECRET_REFUSED = "deny", "An agent cannot read or change this secret file. Ask the owner"
 READERS = {"<", "cat", "head", "tail", "less", "more", "bat", "tac", "nl", "od", "xxd", "hexdump", "strings", "base64", "cut", "sort", "uniq", "paste", "diff", "cmp", "dd"}
@@ -477,6 +476,8 @@ def decide(event):
         if worker:
             return "deny", "A worker cannot start an agent"
         return "ask", "Start sub-agent: %s | %s | model %s" % (data.get("description") or data.get("name") or "", kind, data.get("model") or "same as the lead")
+    if tool == "Read":  # ~/.ssh has no deny rule (ADR-46)
+        return SECRET_REFUSED if is_secret(data["file_path"], cwd) else None
     if worker:
         return None
     path = data.get("file_path") or data["notebook_path"]

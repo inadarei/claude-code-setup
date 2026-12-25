@@ -143,7 +143,7 @@ class Guard(unittest.TestCase):
                 values = {}
                 exec("".join(line for line in f if line.startswith(("SECRETS =", "SECRETS +="))), values)
                 lists.append(values["SECRETS"])
-        self.assertEqual(len(lists[0]), 18)
+        self.assertEqual(len(lists[0]), 15)
         self.assertEqual(*lists)
 
 

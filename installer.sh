@@ -139,7 +139,8 @@ write_merge_script() {
     cat >"$1" <<'PY'
 import base64, collections, difflib, hashlib, itertools, json, os, re, shlex, stat, subprocess, sys, tempfile
 
-MATCHER = {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
+MATCHER = {"claude": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
+OLD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"  # before ADR-46: an update adds Read, a different matcher of the user stays
 # One launcher starts the guard (ADR-41, ADR-43). A guard that cannot run does not block: no onFailure.
 # The folder: Claude Code reads the project settings only where the session starts. Codex can start in a subfolder.
 LAUNCHER = {"claude": '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"', "codex": '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"', "home": '"$HOME/.claude/claude-code-setup/guard.sh"',
@@ -158,8 +159,7 @@ UPDATE = {
 WORKERS = {"hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/workers.py" hook', "timeout": 5}]}  # ADR-45
 TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 # Files that an agent must not read (ADR-30). Not .env.*, because .env.example must stay readable.
-SECRETS = ["~/.ssh/" + p for p in ("id_*", "*.pem", "*.key")]  # the guard protects all of ~/.ssh but two files (ADR-46)
-SECRETS += ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS = ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]  # at each depth of the file system
 OLD_SSH = "Read(~/.ssh/**)"  # our rule before ADR-46: an update and --uninstall remove it
@@ -239,6 +239,10 @@ def guard_hooks(data, tool, project, *scripts):
     for event, match, command, name in (("PreToolUse", MATCHER[tool], wanted[0], "the guard hook: it starts %sclaude-code-setup/guard.sh. If the guard cannot run, the call continues" % ("." if project else "~/.claude/")),
                                         ("SessionStart", "startup|resume", wanted[1], "the start check: a warning when a session starts, if the guard cannot run")):
         entries = hooks.setdefault(event, [])
+        for e in entries:
+            if tool == "claude" and e.get("matcher") == OLD_MATCHER and any(h.get("command") == command for h in e.get("hooks", [])):
+                e["matcher"] = match
+                lines.append("the Read tool to the guard hook: the guard protects ~/.ssh also for this tool")
         if not any(h.get("command") == command for e in entries for h in e.get("hooks", [])):
             entries.append({"matcher": match, "hooks": [{"type": "command", "command": command, "timeout": 10}]})
             lines.append(name)
@@ -287,7 +291,7 @@ def claude(text, update, asks, guard=None, workers=False):
         data["env"][TEAMS] = "1"
         missing.append("the agent teams setting")
     if old_ssh:  # the last line: the summary then asks for changes, not additions
-        missing.append('remove the old "never read" rule for ~/.ssh/**: ~/.ssh/config and ~/.ssh/known_hosts are not secret, and the guard protects the other files')
+        missing.append('remove the old "never read" rule for ~/.ssh/**: ~/.ssh/config and ~/.ssh/known_hosts are not secret, and the guard protects the other files for all tools')
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing, names
 
 
