@@ -504,3 +504,4 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-21 | In Herdr, the setup removes the terminals of finished workers with no question. Only a merge commit on the default branch is evidence of a merge. The program never removes a worktree. Only a lead in Claude Code starts the cleanup. |
 | 2026-12-21 | A session removes only its own workers: the parent must be exactly the `HC_TERMINAL_ID` of the lead. The workers of other leads and of other machines stay. |
 | 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |
+| 2026-12-24 | The instructions do not prefer sequence diagrams. The model selects the diagram type that best shows the flow or structure. It adds a diagram only where the diagram helps the reader. |
