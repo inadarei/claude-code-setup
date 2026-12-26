@@ -150,7 +150,7 @@ def main(words):
     except (OSError, subprocess.CalledProcessError) as e:
         sys.exit("Error: the real files cannot be recorded, so no test started: %s" % e)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="setup-tests-", dir="/var/tmp"))  # not /tmp and not TMPDIR: the guard and the sandbox permit writes there
-    log_path, log, running, started, failed, status = folder + "/python.log", None, [], [], [], 0
+    log_path, log, running, failed, status = folder + "/python.log", None, [], [], 0
     for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(name, interrupted)
     try:
@@ -190,7 +190,6 @@ def main(words):
                         output.flush()
                     process = subprocess.Popen(command, cwd=ROOT, env=dict(env, JOBS=str(installer_jobs)) if output is None else env, stdin=subprocess.DEVNULL,
                                                stdout=output, stderr=subprocess.STDOUT if output else None, start_new_session=True)
-                    started.append(process.pid)
                     running[i] = name, process
             time.sleep(0.05)
     except KeyboardInterrupt:
@@ -205,7 +204,7 @@ def main(words):
                 except subprocess.TimeoutExpired:
                     pass
     finally:
-        stopped = stop(os.getpid(), started)
+        stopped = stop(os.getpid(), [p.pid for _, p in filter(None, running) if p.returncode is None])  # the system can use the number of a finished one again
         if log:
             log.close()
             with open(log_path, errors="replace") as f:

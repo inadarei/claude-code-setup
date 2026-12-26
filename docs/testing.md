@@ -69,7 +69,7 @@ end) 2>&1 | collect &
 
 ## Ctrl-C
 
-`run.py` and `installer_test.sh` stop the processes that they started, the descendants of these processes, and the process groups that a descendant leads. No other process is stopped, also if it uses a file of the run. They wait until the processes are gone, and only then remove the temporary folders. If this is not certain, the folder stays, and the run fails and names it. The two programs use the same function (`run.py stop`).
+`run.py` and `installer_test.sh` stop the processes that they started, the descendants of these processes, and the process groups that a descendant leads. When a command has finished, `run.py` forgets its process group, because the system can use the number again. No other process is stopped, also if it uses a file of the run. They wait until the processes are gone, and only then remove the temporary folders. If this is not certain, the folder stays, and the run fails and names it. The two programs use the same function (`run.py stop`).
 
 ## Isolation
 

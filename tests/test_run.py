@@ -265,6 +265,17 @@ class Run(Base):
         self.assertIn("it started", out)
         self.assertFalse(os.path.exists(folder))
 
+    def test_the_group_of_a_finished_command_is_forgotten(self):
+        """The system can use its number again. The first file finishes, and the second file interrupts the run."""
+        self.write("repo/tests/test_y.py", "import os, signal, time\nopen(%r, 'w').write(str(os.getpgrp()))\nos.kill(os.getppid(), signal.SIGINT)\ntime.sleep(300)\n" % (self.top + "/group"))
+        self.commit()
+        code = ("import sys; sys.path.insert(0, 'tests'); import run; real = run.stop\n"
+                "def stop(root, started=()): print('groups:', *started); return real(root, started)\n"
+                "run.stop = stop; sys.exit(run.main(['python']))")
+        r = subprocess.run([sys.executable, "-c", code], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(r.returncode, 130, r.stdout.decode())
+        self.assertIn("groups: %s\n" % read(self.top + "/group"), r.stdout.decode())
+
     def test_the_folder_stays_if_the_end_of_the_processes_is_not_certain(self):
         self.write("bin/ps", "#!/bin/sh\nexit 1\n", 0o755)
         p = self.start("python", PATH=self.top + "/bin:" + self.env["PATH"])
