@@ -2382,11 +2382,11 @@ PY
 freeze "$WORK/state.py"
 state() { "$PYTHON" "$WORK/state.py" "$@"; }
 healthy() { state healthy "$1"; }
-unchanged() { [ -z "$(state changed "$1" "$2")" ]; } # <folder> <saved state>
+unchanged() { c=$(state changed "$1" "$2") && [ -z "$c" ]; } # <folder> <saved state>
 # summary_agrees <folder>: the summary in OUT names the files that changed after the installation. If not, print the two lists.
 summary_agrees() {
-    printf '%s\n' "$OUT" | state named "$1" >"$WORK/named$case_no"
-    state changed "$1" "$WORK/after$case_no" >"$WORK/changed$case_no"
+    printf '%s\n' "$OUT" | state named "$1" >"$WORK/named$case_no" || return 1
+    state changed "$1" "$WORK/after$case_no" >"$WORK/changed$case_no" || return 1
     cmp -s "$WORK/named$case_no" "$WORK/changed$case_no" && return 0
     printf '    named in the summary:\n'
     cat -v "$WORK/named$case_no" | sed 's/^/      /' # -v: show control characters
@@ -2438,7 +2438,7 @@ installed_home() { # [source]: a home folder of a user, and the installation
     run tty "$YES" "$TEST_SH" "${2:-$ROOT/installer.sh}"
     check 'installation: exit 0' status_is 0
     check 'installation: the guard' grep -Eq 'hooks/guard.py|claude-code-setup/guard.sh' "$H/.claude/settings.json" "$H/.codex/config.toml"
-    state save "$H" "$WORK/after$case_no"
+    check 'installation: state saved' state save "$H" "$WORK/after$case_no"
     old_backups=$(all_backups "$H")
     URL='file:///no-download' # the uninstaller must not need one
 }
@@ -2911,7 +2911,7 @@ installed_project() {
     run tty "$YES" "$TEST_SH" "${1:-$ROOT}/installer.sh" --project
     cd "$back" || exit 1
     check 'installation: exit 0' status_is 0
-    state save "$P" "$WORK/after$case_no"
+    check 'installation: state saved' state save "$P" "$WORK/after$case_no"
     URL='file:///no-download'
 }
 for version in now v1.2 v1.3 v1.4 v1.5; do
