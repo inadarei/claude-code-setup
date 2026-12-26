@@ -105,7 +105,7 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Context:** We first used `~/.claude/settings.local.json`. A test with Claude Code 2.1.347 shows that Claude Code reads that file only in a session that starts in the home folder. In a project folder, the hook is then off, and there is no message. The owner confirmed this.
-- **Decision:** The installer adds our entries to `settings.json`. It never replaces the file, and it does not change or remove an entry of the user. The two `ask` rules of ADR-33 are the only entries that it removes. It adds the hook entries only if `guard.py` and `guard.sh` are installed and are not damaged.
+- **Decision:** The installer adds our entries to `settings.json`. It never replaces the file, and it does not change or remove an entry of the user. The two `ask` rules of ADR-33 and the old rule `Read(~/.ssh/**)` of ADR-46 are the only entries that it removes. It adds the hook entries only if `guard.py` and `guard.sh` are installed and are not damaged.
 - **Limit:** The installer writes the JSON with an indent of two spaces. If the file has a different format, the layout changes, but not the values.
 
 ### ADR-28: The owner of a file decides how the installer writes it
@@ -128,7 +128,7 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-15
 - **Decision:** The installer adds `Read(...)` rules to `permissions.deny` in `~/.claude/settings.json`. The full list is in [`requirements.md`](requirements.md#secret-files-that-agents-cannot-read). They apply to the lead and the workers.
-- **Syntax:** `Read(~/.ssh/**)` is for a folder in the home folder. `Read(//**/.env)` applies at each depth of the full file system. `Read(.env)` applies only below the folder where the session starts.
+- **Syntax:** `Read(~/.gnupg/**)` is for a folder in the home folder. For `~/.ssh`, see ADR-46. `Read(//**/.env)` applies at each depth of the full file system. `Read(.env)` applies only below the folder where the session starts.
 - **No pattern `.env.*`:** A `deny` rule always wins, so this pattern would also block `.env.example`.
 - **Live check (2026-12-15):** In a Claude Code session, the Read tool read a test file `.env` before the installation, and was refused after it. The session did not start again between the two.
 - **Second layer:** Since ADR-37, the hook also refuses shell commands that read these files.
@@ -478,6 +478,20 @@ Numbers that are missing here are in "Replaced decisions".
 - **Files:** `~/.claude/claude-code-setup/workers-<id>.json` (the result, with `"version": 1`), `workers-told-<id>.json`, `workers-<id>.lock`, and `workers.log`. `<id>` is the `HC_TERMINAL_ID` of the lead, so two leads never mix their results, locks, or notes. If the ID contains a character that is not a letter, a digit, `.`, `_`, or `-`, the hook does nothing. All leads write to the same log. The log has one line for each decision and is at most 100 KB. The program writes each file in one atomic step, and ignores a failure to write.
 - **Python 3.6:** The script uses only the standard library and no function that is newer than Python 3.6.
 - **Alternatives:** Run the checks in the hook: `git fetch` can take seconds. Use `gh` for the merge state: it needs a login and the network in the hook. Accept a branch tip that the default branch contains: a branch with no new commits is also contained. Ask the owner before each removal: the owner wants no questions.
+
+### ADR-46: The guard does not treat `~/.ssh/config` and `~/.ssh/known_hosts` as secret
+
+- **Date:** 2026-12-24. Changed 2026-12-25 after an adversarial review.
+- **Context:** The guard and `Read(~/.ssh/**)` blocked all of `~/.ssh`. An agent thus could not read or set up the host names in `~/.ssh/config`, or fix a line in `~/.ssh/known_hosts`. These two files contain no keys. They can contain host names, user names, and details of the network of the owner.
+- **Policy choice:** The owner decided that agents can use these two files. This is a choice, not a statement that the files never contain sensitive data.
+- **Decision in the guard:** `is_secret` returns false for exactly `~/.ssh/config` and `~/.ssh/known_hosts`. The comparison uses the letter case: `~/.ssh/CONFIG` stays secret. The check of protected paths continues to ignore the letter case. All other paths in `~/.ssh` stay secret, also keys with unusual names such as `~/.ssh/work`.
+- **Edit tools:** In Claude Code, the guard refuses Edit, Write, MultiEdit, and NotebookEdit of a secret file for each role, before the rules of the role. A worker can thus edit the two files, but not a key. The lead can edit only Markdown files and temporary files, so the lead cannot edit the two files.
+- **Links:** The guard examines the given path and the real path. If one of them is secret, the file is secret. The exception applies to the folder `~/.ssh`, and to its real path if `~/.ssh` is a link. It does not apply to the real path of the file. Thus a link `~/.ssh/config` to `~/.ssh/id_ed25519` stays refused.
+- **Searches and globs:** A recursive search in `~/.ssh` stays refused (ADR-38). A search that names only `~/.ssh/config` or `~/.ssh/known_hosts` is permitted.
+- **Claude Code:** A `deny` rule always wins over an `allow` rule, so a rule cannot have an exception. Thus there is no `deny` rule for `~/.ssh`. The matcher of the guard hook contains `Bash`, `Read`, `Grep`, `Glob`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`. These tools go through the guard. The guard refuses a Read of each secret file (`file_path`). It refuses a Grep or a Glob whose `path` is in a secret folder such as `~/.ssh`, or inside it, as for `rg` and `grep` in the shell. It also refuses it if the fixed start of the Glob `pattern` is in such a folder (for example `~/.ssh/*`), or if the glob aims at a secret file. The list `SECRETS` in `installer.sh` and in `guard.py` does not contain `~/.ssh`. The guard adds the folder itself.
+- **Update:** The installer adds `Read`, `Grep`, and `Glob` to our guard hook entry only if the entry has exactly the old matcher and contains only our hook. It then removes our old rule `Read(~/.ssh/**)`, and says so in the summary. If our entry does not cover `Read`, `Grep`, and `Glob` after the update (a different matcher of the user, or other hooks in the same entry), the old rule and the entry stay, and the installer shows a warning. If the file has `"disableAllHooks": true`, the old rule also stays, and the warning says that the hooks are off. The installer can see only this file, not a managed policy or a later change. All other rules stay. `--uninstall` also removes the old rule.
+- **Boundary:** Only the tools in the matcher go through the guard. If the guard cannot run (for example, `guard.sh` is missing or damaged), the call continues (ADR-41). Then `~/.ssh` has no second layer, and an agent can read the keys. For the other secrets, the `deny` rules stay as a second layer.
+- **Limit:** A hard link to a key cannot be found.
 
 ## Replaced decisions
 

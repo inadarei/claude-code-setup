@@ -139,7 +139,8 @@ write_merge_script() {
     cat >"$1" <<'PY'
 import base64, collections, difflib, hashlib, itertools, json, os, re, shlex, stat, subprocess, sys, tempfile
 
-MATCHER = {"claude": "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
+MATCHER = {"claude": "Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow", "codex": "*"}
+OLD_MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"  # before ADR-46: an update adds Read, Grep, and Glob; a different matcher of the user stays
 # One launcher starts the guard (ADR-41, ADR-43). A guard that cannot run does not block: no onFailure.
 # The folder: Claude Code reads the project settings only where the session starts. Codex can start in a subfolder.
 LAUNCHER = {"claude": '"${CLAUDE_PROJECT_DIR}/.claude-code-setup/guard.sh"', "codex": '"$(git rev-parse --show-toplevel)/.claude-code-setup/guard.sh"', "home": '"$HOME/.claude/claude-code-setup/guard.sh"',
@@ -158,9 +159,11 @@ UPDATE = {
 WORKERS = {"hooks": [{"type": "command", "command": 'python3 "$HOME/.claude/hooks/workers.py" hook', "timeout": 5}]}  # ADR-45
 TEAMS = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
 # Files that an agent must not read (ADR-30). Not .env.*, because .env.example must stay readable.
-SECRETS = ["~/%s/**" % p for p in (".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
+SECRETS = ["~/%s/**" % p for p in (".gnupg", ".aws", ".azure", ".config/gcloud", ".config/gh", ".kube", "Library/Keychains")]
 SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials", ".docker/config.json")]
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]  # at each depth of the file system
+OLD_SSH = "Read(~/.ssh/**)"  # our rule before ADR-46: an update removes it if our hook covers the file tools, --uninstall removes it
+WARNINGS = []  # shown with the summary, on stderr
 TOKEN = re.compile(r"""\"{3}(?:\\.|[^\\])*?\"{3}|'{3}.*?'{3}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|.""", re.S)
 LEAD = """
 # Added by claude-code-setup: the lead can write only documentation, temporary files, and caches.
@@ -237,6 +240,10 @@ def guard_hooks(data, tool, project, *scripts):
     for event, match, command, name in (("PreToolUse", MATCHER[tool], wanted[0], "the guard hook: it starts %sclaude-code-setup/guard.sh. If the guard cannot run, the call continues" % ("." if project else "~/.claude/")),
                                         ("SessionStart", "startup|resume", wanted[1], "the start check: a warning when a session starts, if the guard cannot run")):
         entries = hooks.setdefault(event, [])
+        for e in entries:  # only our hook in the entry: the matcher of a hook of the user does not change (ADR-46)
+            if tool == "claude" and e.get("matcher") == OLD_MATCHER and [h.get("command") for h in e.get("hooks", [])] == [command]:
+                e["matcher"] = match
+                lines.append("the Read, Grep, and Glob tools to the guard hook: the guard then refuses the files in ~/.ssh also for these tools")
         if not any(h.get("command") == command for e in entries for h in e.get("hooks", [])):
             entries.append({"matcher": match, "hooks": [{"type": "command", "command": command, "timeout": 10}]})
             lines.append(name)
@@ -245,6 +252,13 @@ def guard_hooks(data, tool, project, *scripts):
     if any(x.startswith("the start check") for x in old):
         lines.append("remove our old start check: it gave no warning if guard.sh was missing")
     return data, lines
+
+
+def covers_files(data, project):
+    """True if our guard hook entry gets the tools Read, Grep, and Glob."""
+    command = commands(LAUNCHER["claude" if project else "home"], "claude", project)[0]
+    return any(any(h.get("command") == command for h in e.get("hooks", [])) and (e.get("matcher") in (None, "", "*") or {"Read", "Grep", "Glob"} <= set(e["matcher"].split("|")))
+               for e in data.get("hooks", {}).get("PreToolUse", []) if isinstance(e, dict))
 
 
 def claude(text, update, asks, guard=None, workers=False):
@@ -273,6 +287,15 @@ def claude(text, update, asks, guard=None, workers=False):
     deny = permissions.get("deny", [])
     if not isinstance(deny, list):
         raise ValueError("permissions.deny is not a list")
+    old_ssh = OLD_SSH in deny
+    if old_ssh and data.get("disableAllHooks") is True:  # keep our old rule: else ~/.ssh has no protection (ADR-46)
+        old_ssh = False
+        WARNINGS.append('the old rule Read(~/.ssh/**) stays, because "disableAllHooks" is true in this file, so the guard hook does not run')
+    elif old_ssh and not covers_files(data, project):
+        old_ssh = False
+        WARNINGS.append("the old rule Read(~/.ssh/**) stays, because our guard hook does not get Read, Grep, and Glob (a different matcher, or other hooks in its entry). Agents thus cannot read ~/.ssh/config and ~/.ssh/known_hosts with these tools")
+    if old_ssh:  # our rule before ADR-46
+        deny = permissions["deny"] = [r for r in deny if r != OLD_SSH]
     paths = [p for p in SECRETS if "Read(%s)" % p not in deny]
     if paths:
         data.setdefault("permissions", {})["deny"] = deny + ["Read(%s)" % p for p in paths]
@@ -281,6 +304,8 @@ def claude(text, update, asks, guard=None, workers=False):
     if not project and TEAMS not in data.setdefault("env", {}):
         data["env"][TEAMS] = "1"
         missing.append("the agent teams setting")
+    if old_ssh:  # the last line: the summary then asks for changes, not additions
+        missing.append('remove the old "never read" rule for ~/.ssh/**: the guard hook gets Read, Grep, Glob, and the edit tools, and refuses all files in ~/.ssh except config and known_hosts. If the guard cannot run, ~/.ssh has no second layer')
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n", missing, names
 
 
@@ -719,7 +744,7 @@ def remove_rules(text, kind):
     """kind: "deny" for the "never read" rules, "ask" for the "ask first" rules of version 1.0."""
     data = json.loads(text)
     permissions = data.get("permissions", {})
-    rules, names = permissions.get(kind, []), {"deny": ["Read(%s)" % p for p in SECRETS], "ask": ["Bash(sudo *)", "Bash(brew *)"]}[kind]
+    rules, names = permissions.get(kind, []), {"deny": ["Read(%s)" % p for p in SECRETS] + [OLD_SSH], "ask": ["Bash(sudo *)", "Bash(brew *)"]}[kind]
     ours = [r for r in rules if r in names]
     if ours:
         permissions[kind] = [r for r in rules if r not in ours]
@@ -934,6 +959,9 @@ def merge(action, kind, name, guard):
         new, lines = claude_md(old, name)
     else:
         new, lines = {"codex-hooks": codex_hooks, "gitignore": gitignore}[kind](old)
+    if action == "check":
+        for w in WARNINGS:
+            print("Warning: %s: %s." % (name, w), file=sys.stderr)
     if new == old:
         return 0
     if not lines and not removed:

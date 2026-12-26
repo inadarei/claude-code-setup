@@ -93,11 +93,11 @@ The limit: an unusual form of a command can pass without a question. Examples ar
 
 ## Secret files that agents cannot read
 
-In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex, Pi, and Antigravity. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
+In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read these files. `guard.py` contains this list and refuses the usual shell commands that read these files. For the file tools, `guard.py` does this in Codex, Pi, and Antigravity. For Claude Code, the installer adds one `deny` rule for each line to `~/.claude/settings.json`, but not for `~/.ssh`. If the hook cannot read a command that contains the name of one of these files, it refuses the command.
 
 | Location | Blocked | Contents |
 |---|---|---|
-| Home folder | `~/.ssh/` | SSH keys |
+| Home folder, only the guard (no `deny` rule) | `~/.ssh/` | SSH keys |
 | Home folder | `~/.gnupg/` | GPG keys |
 | Home folder | `~/.aws/` | AWS credentials |
 | Home folder | `~/.azure/` | Azure credentials |
@@ -116,9 +116,17 @@ In Claude Code, Codex, Pi, and Antigravity, the lead and the workers cannot read
 
 `.env.example` stays readable.
 
+The folder `~/.ssh` (ADR-46):
+
+- In Claude Code, these tools go through `guard.py`: Bash, Read, Grep, Glob, Edit, Write, MultiEdit, and NotebookEdit. In Codex, Pi, and Antigravity, all tools go through it. `guard.py` refuses all files in `~/.ssh` for these tools, also a key with an unusual name such as `~/.ssh/work`. There is no `deny` rule for `~/.ssh`.
+- If the guard cannot run, the call continues. Then `~/.ssh` has no second layer.
+- As a policy choice of the owner, the guard does not treat exactly `~/.ssh/config` and `~/.ssh/known_hosts` as secret. These files can contain host names and user names. Each agent can read them, and a worker can also edit them. The lead cannot edit them, because the lead can edit only Markdown files and temporary files. The name must have the same letter case: `~/.ssh/CONFIG` is refused.
+- If `~/.ssh/config` is a link to a key, the guard refuses it.
+- An update removes our old rule `Read(~/.ssh/**)` only if our guard hook then covers Read, Grep, and Glob, and the file does not have `"disableAllHooks": true`. If not, the rule stays, and the installer shows a warning with the reason. The installer can see only this file, not a managed policy or a later change.
+
 Searches:
 
-- A recursive search (`rg`, `grep -r`, the tool `grep` of Pi, or the tool `grep_search` of Antigravity) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it.
+- A recursive search (`rg`, `grep -r`, the tool `grep` of Pi, the tool `grep_search` of Antigravity, or the tools Grep and Glob of Claude Code) is refused only if it starts in a secret folder such as `~/.ssh`, or inside it. For Glob, the fixed start of the pattern also counts, for example `~/.ssh/*`.
 - A search of a project is permitted, also if the project contains a `.env` file.
 - A search is refused if it names a `.env` file, or has a glob for such files, for example `rg -g '.env*'`. A glob for all files (`*`, `**/*`) and a glob that only excludes files (`!dist`) are permitted.
 - A search that starts above a secret folder or file of the home folder is refused if its glob aims at it, for example `rg -g '.ssh/**' KEY ~`. The same glob is permitted in a project, because the project does not contain this folder.
@@ -509,6 +517,8 @@ These decisions are in force. Technical decisions are in [`architecture.md`](arc
 | 2026-12-21 | Antigravity gets the guard with a hook, as Claude Code. Each built-in sub-agent of Antigravity is a worker, and the owner approves its start. |
 | 2026-12-24 | The lead can write a Markdown file in the current folder of the session, also outside a Git repository (L3). This does not apply near an agent configuration folder, because the instructions and the settings of the agents are there. Delete and move do not change. Codex continues to ask. |
 | 2026-12-24 | The guard also does not give L3 near the configuration folder in `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, or `$PI_CODING_AGENT_DIR`. Antigravity has no such variable that we could find, so only `~/.gemini` applies. Outside a Git repository, L2 uses the current folder of the session, not the folder after a `cd`. |
+| 2026-12-24 | The guard does not treat `~/.ssh/config` and `~/.ssh/known_hosts` as secret files. Each agent can read them, and a worker can edit them. The guard protects all other files in `~/.ssh` for all tools. In Claude Code, the guard hook thus also gets the Read, Grep, and Glob tools. There is no `deny` rule for `~/.ssh`, and an update removes the old rule `Read(~/.ssh/**)` (ADR-46). |
+| 2026-12-25 | After an adversarial review of ADR-46: the update removes `Read(~/.ssh/**)` only if our guard hook covers Read, Grep, and Glob; it changes the matcher only if our entry contains only our hook; if not, the rule stays with a warning. The guard refuses edit tools on secret files for each role. The two exceptions use the letter case. Not treating `~/.ssh/config` as secret is a policy choice. |
 | 2026-12-24 | The instructions do not prefer sequence diagrams. The model selects the diagram type that best shows the flow or structure. It adds a diagram only where the diagram helps the reader. |
 | 2026-12-24 | `make test` runs the tests in parallel, because one run took about 25 minutes. The Python tests use pytest and pytest-xdist through `uv`, with no permanent dependency, and plain `unittest` if `uv` is missing. Each installer case is a process with its own folders. See [`testing.md`](testing.md). |
 | 2026-12-25 | `tests/run.py` starts all tests with a temporary home folder and without the variables of agents. It records the real settings, hooks, and instructions files, the repository, and the tags before and after the run. Each change fails the run. |
