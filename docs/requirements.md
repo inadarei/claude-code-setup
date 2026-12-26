@@ -122,7 +122,7 @@ The folder `~/.ssh` (ADR-46):
 - If the guard cannot run, the call continues. Then `~/.ssh` has no second layer.
 - As a policy choice of the owner, the guard does not treat exactly `~/.ssh/config` and `~/.ssh/known_hosts` as secret. These files can contain host names and user names. Each agent can read them, and a worker can also edit them. The lead cannot edit them, because the lead can edit only Markdown files and temporary files. The name must have the same letter case: `~/.ssh/CONFIG` is refused.
 - If `~/.ssh/config` is a link to a key, the guard refuses it.
-- An update removes our old rule `Read(~/.ssh/**)` only if our guard hook then covers Read, Grep, and Glob. If not, the rule stays, and the installer shows a warning.
+- An update removes our old rule `Read(~/.ssh/**)` only if our guard hook then covers Read, Grep, and Glob, and the file does not have `"disableAllHooks": true`. If not, the rule stays, and the installer shows a warning with the reason. The installer can see only this file, not a managed policy or a later change.
 
 Searches:
 

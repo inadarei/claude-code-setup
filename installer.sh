@@ -288,7 +288,10 @@ def claude(text, update, asks, guard=None, workers=False):
     if not isinstance(deny, list):
         raise ValueError("permissions.deny is not a list")
     old_ssh = OLD_SSH in deny
-    if old_ssh and not covers_files(data, project):  # keep our old rule: else ~/.ssh has no protection for these tools (ADR-46)
+    if old_ssh and data.get("disableAllHooks") is True:  # keep our old rule: else ~/.ssh has no protection (ADR-46)
+        old_ssh = False
+        WARNINGS.append('the old rule Read(~/.ssh/**) stays, because "disableAllHooks" is true in this file, so the guard hook does not run')
+    elif old_ssh and not covers_files(data, project):
         old_ssh = False
         WARNINGS.append("the old rule Read(~/.ssh/**) stays, because our guard hook does not get Read, Grep, and Glob (a different matcher, or other hooks in its entry). Agents thus cannot read ~/.ssh/config and ~/.ssh/known_hosts with these tools")
     if old_ssh:  # our rule before ADR-46

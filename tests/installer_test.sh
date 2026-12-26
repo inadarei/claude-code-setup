@@ -865,6 +865,16 @@ old_ssh_stays() {
 old_ssh_stays 'a matcher of the user' 'e["matcher"] = "Bash|Edit"'
 old_ssh_stays 'our old matcher, and a hook of the user in the same entry' 'e["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"; e["hooks"].append({"type": "command", "command": "mine"})'
 
+begin 'old ~/.ssh rule: it stays with a warning: "disableAllHooks" is true'; (
+settings_with 'd["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|Workflow"; d["disableAllHooks"] = True; d["permissions"]["deny"] += ["Read(~/.ssh/**)"]'
+run_tty y
+check 'exit 0' status_is 0
+check 'warning' out_has "Warning: $H/.claude/settings.json: the old rule Read(~/.ssh/**) stays, because \"disableAllHooks\" is true in this file, so the guard hook does not run."
+check 'no removal' out_lacks 'remove the old'
+check 'the rule stays' "$PYTHON" -c 'import json, sys
+sys.exit("Read(~/.ssh/**)" not in json.load(open(sys.argv[1]))["permissions"]["deny"])' "$H/.claude/settings.json"
+end) 2>&1 | collect &
+
 begin 'old ask rules: a different layout'; (
 settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)"]'
 "$PYTHON" -c 'import json, sys; d = json.load(open(sys.argv[1])); open(sys.argv[1], "w").write(json.dumps(d))' "$H/.claude/settings.json"
