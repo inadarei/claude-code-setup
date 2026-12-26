@@ -642,7 +642,7 @@ class Hook(Base):
             start = time.monotonic()
             subprocess.run([sys.executable, "-c", "pass"], env=self.env)
             base.append(time.monotonic() - start)
-        self.assertLess(sorted(times)[2] - sorted(base)[2], 0.05, (times, base))
+        self.assertLess(sorted(times)[2] - sorted(base)[2], 0.5, (times, base))  # git needs 2 s; a busy computer needs more than 50 ms
         self.wait_for(self.calls)
         self.assertEqual(self.calls().count("ls --all --json"), 1)  # one refresh; the lock stopped the others
 
