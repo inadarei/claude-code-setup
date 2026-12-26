@@ -193,7 +193,7 @@ class Run(Base):
 
     def start(self, *words, **env):
         p = subprocess.Popen([sys.executable, "tests/run.py"] + list(words), cwd=self.repo, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, start_new_session=True)
+                             stderr=subprocess.STDOUT, start_new_session=True, bufsize=0)  # communicate() does not see the buffer of readline()
         self.addCleanup(self.end, p)
         return p
 
