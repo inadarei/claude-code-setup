@@ -6,7 +6,7 @@ SHELLS = [s for s in ("/bin/sh", shutil.which("dash")) if s]
 SCRIPT = """#!/bin/sh
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 WORK=$(mktemp -d "$TMPDIR/cases.XXXXXX") || exit 1
-trap 'rm -rf "$WORK"' EXIT
+trap 'chmod -R u+rwx "$WORK"; rm -rf "$WORK"' EXIT
 PYTHON=%s
 case_start() { :; }
 . "$ROOT/tests/cases.sh"
@@ -62,7 +62,8 @@ class Base(unittest.TestCase):
         r = subprocess.run([sys.executable, "tests/run.py"] + list(words or ("installer", "python")), cwd=self.repo, env=dict(self.env, **env), stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
         self.out = r.stdout.decode()
-        self.assertEqual((os.listdir(self.tmp), [n for n in os.listdir(self.repo + "/tests") if n.startswith(".run-")]), ([], []), self.out)
+        if "The output of the Python tests: " in self.out:
+            self.assertFalse(os.path.exists(self.out.split("The output of the Python tests: ")[1].split("\n")[0]), self.out)
         return r.returncode
 
 
@@ -108,8 +109,8 @@ class Run(Base):
         self.python("names = [k for k in os.environ if k.startswith(('CODEX', 'CLAUDE', 'HC_', 'AGENT_ROLE', 'GIT_'))]\n"
                     "        self.assertEqual(names, [])\n"
                     "        self.assertFalse(os.path.exists(os.path.expanduser('~/.claude')))\n"
-                    "        self.assertTrue(os.environ['TMPDIR'].startswith(%r) and os.path.isdir(os.environ['TEST_BASE']))\n"
-                    "        self.assertEqual([subprocess.run([n, 'ls'], stderr=subprocess.DEVNULL).returncode for n in ('hc', 'gh')], [1, 1])" % (self.tmp + "/setup-tests-"))
+                    "        self.assertTrue(os.path.isdir(os.environ['TMPDIR']) and os.path.isdir(os.environ['TEST_BASE']))\n"
+                    "        self.assertEqual([subprocess.run([n, 'ls'], stderr=subprocess.DEVNULL).returncode for n in ('hc', 'gh')], [1, 1])")
         self.commit()
         self.write("bin/hc", "#!/bin/sh\nexit 0\n", 0o755)
         env = {"HC_TERMINAL_ID": "t0", "CLAUDE_CONFIG_DIR": self.home + "/.claude", "AGENT_ROLE": "worker", "GIT_EDITOR": "x", "PATH": self.top + "/bin:" + self.env["PATH"]}
@@ -137,32 +138,148 @@ class Run(Base):
         self.assertNotIn("good", self.out)
         self.assertEqual(self.run_py(PATH=path), 0, self.out)  # PYTEST=0 does not need uv
 
-    def test_interrupt(self):
-        """Processes in other sessions also stop, before the program removes the folders."""
-        sleep = "%s -c \"import os, time; os.setsid(); open('%%s', 'w').close(); time.sleep(300)\" \"$TMPDIR\"" % sys.executable
-        one, two = self.top + "/one", self.top + "/two"
-        self.installer(GOOD + "begin 'slow'; (\n%s\nend) 2>&1 | collect &\n" % (sleep % one))
-        self.python("print('it started', flush=True); subprocess.call(%r, shell=True)" % (sleep % two))
+    def test_no_record_no_success(self):
+        """A failure of Git before the tests, and after them."""
+        self.python("open(%r, 'w').close()" % (self.top + "/started"))
         self.commit()
-        for number, status in ((signal.SIGINT, 130), (signal.SIGTERM, 130)):
+        real = shutil.which("git")
+        self.write("bin/git", "#!/bin/sh\ncase \"$*\" in *for-each-ref*) [ -n \"$LATE\" ] && [ ! -e '%s/started' ] || exit 1 ;; esac\nexec '%s' \"$@\"\n" % (self.top, real), 0o755)
+        path = self.top + "/bin:" + self.env["PATH"]
+        self.assertEqual(self.run_py("python", PATH=path), 1, self.out)
+        self.assertIn("Error: the real files cannot be recorded, so no test started", self.out)
+        self.assertFalse(os.path.exists(self.top + "/started"))
+        self.assertEqual(self.run_py("python", PATH=path, LATE="1"), 1, self.out)
+        self.assertIn("Failed: the real files cannot be compared", self.out)
+
+    def test_the_record_uses_only_this_repository(self):
+        subprocess.run(["git", "init", "-q", self.top + "/other"], env=self.env, check=True)
+        self.python("subprocess.check_call(['git', 'tag', 'v9.9'], cwd=ROOT)")
+        self.commit()
+        self.assertEqual(self.run_py("python", GIT_DIR=self.top + "/other/.git"), 1, self.out)
+        self.assertIn("the tag refs/tags/v9.9", self.out)
+        shutil.rmtree(self.repo + "/.git")
+        self.assertEqual(self.run_py("python"), 1, self.out)
+        self.assertIn("cannot be recorded", self.out)
+
+    def test_links_in_the_watched_folders(self):
+        """The record has the link, and not the contents of its target. A cycle has no effect."""
+        hooks = self.home + "/.claude/hooks"
+        os.makedirs(hooks)
+        os.symlink(hooks, hooks + "/cycle")
+        os.symlink("self", hooks + "/self")
+        self.write("outside/file", "1")
+        os.symlink(self.top + "/outside", hooks + "/outside")
+        self.python("open(%r, 'w').write('2')" % (self.top + "/outside/file"))
+        self.commit()
+        self.assertEqual(self.run_py("python"), 0, self.out)
+        self.python("os.remove(%r); os.symlink('new', %r)" % ((hooks + "/self",) * 2))
+        self.commit()
+        self.assertEqual(self.run_py("python"), 1, self.out)
+        self.assertIn("changed a real file: %s\n" % (hooks + "/self"), self.out)
+
+    def test_two_runs_in_one_checkout(self):
+        """A starts before B records the repository, and ends before B ends. Each run writes files."""
+        self.python("open(os.environ['TEST_BASE'] + '/file', 'w').close(); open(os.environ['MARK'], 'w').close()\n"
+                    "        while not os.path.exists(os.environ['MARK'] + '.end'): time.sleep(0.05)")
+        self.commit()
+        a = self.start("python", MARK=self.top + "/a")
+        self.wait_for(self.top + "/a")
+        b = self.start("python", MARK=self.top + "/b")
+        self.wait_for(self.top + "/b")
+        for p, mark in ((a, "/a.end"), (b, "/b.end")):
+            self.write(mark[1:], "")
+            out = p.communicate(timeout=60)[0].decode()
+            self.assertEqual(p.returncode, 0, out)
+
+    def start(self, *words, **env):
+        p = subprocess.Popen([sys.executable, "tests/run.py"] + list(words), cwd=self.repo, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        self.addCleanup(self.end, p)
+        return p
+
+    def end(self, p):
+        """Also after a failure: the run stops its own processes."""
+        if p.poll() is None:
+            p.terminate()
+            p.communicate(timeout=60)
+
+    def wait_for(self, *paths):
+        end = time.time() + 60
+        while not all(os.path.exists(p) for p in paths):
+            self.assertLess(time.time(), end)
+            time.sleep(0.05)
+
+    def interrupt(self, words, marks, number, **env):
+        """Interrupt a run when all marks exist. Return its output and its folder."""
+        p = self.start(*words, **env)
+        self.wait_for(*marks)
+        out = ""
+        while "The output of the Python tests: " not in out:
+            line = p.stdout.readline().decode()
+            self.assertTrue(line, out)
+            out += line
+        folder = os.path.dirname(line.split(": ")[1].strip())
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", folder + "/tmp"], start_new_session=True)  # it reads the folder, but it is not ours
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        log = read(folder + "/python.log")  # the owner can read it during the run
+        p.send_signal(number)
+        out += p.communicate(timeout=60)[0].decode()
+        self.assertEqual(p.returncode, 130, out)
+        self.assertIsNone(other.poll())
+        for mark in marks:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(read(mark)), 0)
+        return log, out, folder
+
+    def slow(self):
+        """Both parts start a process in a new session, which writes its number."""
+        one, two = self.top + "/one", self.top + "/two"
+        sleep = "%s -c \"import os, time; os.setsid(); f = open('%%s.new', 'w'); f.write(str(os.getpid())); f.close(); os.rename('%%s.new', '%%s'); time.sleep(300)\"" % sys.executable
+        self.installer(GOOD + "begin 'slow'; (\n%s\nend) 2>&1 | collect &\n" % (sleep % (one, one, one)))
+        self.python("print('it started', flush=True); subprocess.call(%r, shell=True)" % (sleep % (two, two, two)))
+        self.commit()
+        return one, two
+
+    @unittest.skipIf((os.cpu_count() or 1) < 2, "one core: the parts do not run at the same time")
+    def test_interrupt_parallel(self):
+        one, two = self.slow()
+        for number in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(number):
-                p = subprocess.Popen([sys.executable, "tests/run.py", "installer", "python"], cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-                end = time.time() + 60
-                while not (os.path.exists(one) and os.path.exists(two)):
-                    self.assertLess(time.time(), end)
-                    time.sleep(0.05)
-                log = [os.path.join(d, "python.log") for d, _, files in os.walk(self.tmp) if "python.log" in files]
-                self.assertIn("it started", read(log[0]))  # the owner can read it during the run
-                p.send_signal(number)
-                out = p.communicate(timeout=60)[0].decode()
-                self.assertEqual(p.returncode, status, out)
-                self.assertIn("- good\n", out)
+                log, out, folder = self.interrupt(("installer", "python"), (one, two), number, JOBS="2")
+                self.assertIn("it started", log)
                 self.assertIn("it started", out)
-                self.assertEqual(os.listdir(self.tmp), [])
-                self.assertNotIn(self.tmp, subprocess.check_output(["ps", "-A", "-o", "command="]).decode("utf-8", "replace"))
+                self.assertIn("- good\n", out)
+                self.assertFalse(os.path.exists(folder))
                 os.remove(one)
                 os.remove(two)
+
+    def test_interrupt_one_by_one(self):
+        """First in the installer tests, then in the Python tests."""
+        one, two = self.slow()
+        _, out, folder = self.interrupt(("installer", "python"), (one,), signal.SIGINT, JOBS="1")
+        self.assertIn("- good\n", out)
+        self.assertFalse(os.path.exists(two))
+        self.assertFalse(os.path.exists(folder))
+        _, out, folder = self.interrupt(("python",), (two,), signal.SIGINT, JOBS="1")
+        self.assertIn("it started", out)
+        self.assertFalse(os.path.exists(folder))
+
+    def test_the_folder_stays_if_the_end_of_the_processes_is_not_certain(self):
+        self.write("bin/ps", "#!/bin/sh\nexit 1\n", 0o755)
+        p = self.start("python", PATH=self.top + "/bin:" + self.env["PATH"])
+        out = p.communicate(timeout=60)[0].decode()
+        self.assertEqual(p.returncode, 1, out)
+        folder = out.split("Their folder stays: ")[1].split("\n")[0]
+        self.assertTrue(os.path.isfile(folder + "/python.log"))
+        subprocess.run(["chmod", "-R", "u+w", folder], check=True)
+        shutil.rmtree(folder)
+
+    def test_the_shared_home_is_read_only(self):
+        self.python("open(os.path.expanduser('~/x'), 'w')")
+        self.commit()
+        self.assertEqual(self.run_py("python"), 0 if os.getuid() == 0 else 1, self.out)
+        self.assertIn("PermissionError", self.out)
 
 
 class Cases(Base):
@@ -187,6 +304,19 @@ class Cases(Base):
             with self.subTest(result):
                 bad = "begin 'bad'; (\ncheck 'x' false\nprintf '%s' >\"$WORK/count$case_no\"\n) 2>&1 | collect &\n" % result
                 self.assertEqual(self.cases(bad + GOOD), (1, "1 checks passed, 1 failed"), self.out)
+
+    def test_each_command_of_a_case_has_the_home_folder_of_the_case(self):
+        case = "begin 'x'; (\ncheck 'home' [ \"$HOME\" = \"$WORK/home$case_no\" ]\ncheck 'tmp' [ \"$TMPDIR\" = \"$WORK/shell-tmp$case_no\" -a -d \"$TMPDIR\" ]\nend) 2>&1 | collect &\n"
+        self.assertEqual(self.cases(case * 4), (0, "8 checks passed, 0 failed"), self.out)
+
+    @unittest.skipIf(os.getuid() == 0, "root ignores folder permissions")
+    def test_a_write_to_a_shared_file_fails(self):
+        shared = "mkdir \"$WORK/shared\"\necho old >\"$WORK/shared/file\"\nfreeze \"$WORK/shared\"\n"
+        case = "begin 'x'; (\ncheck 'write' sh -c 'echo new >\"$1\"' - \"$WORK/shared/%s\"\ncheck 'old' [ \"$(cat \"$WORK/shared/file\")\" = old ]\nend) 2>&1 | collect &\n"
+        self.assertEqual(self.cases(shared + case % "file" + case % "new"), (1, "2 checks passed, 2 failed"), self.out)
+        self.assertIn("ermission denied", self.out)
+        copy = "begin 'x'; (\ncopy_of \"$WORK/shared\" \"$H/copy\"\necho new >\"$H/copy/file\"\ncheck 'copy' [ \"$(cat \"$H/copy/file\")\" = new ]\nend) 2>&1 | collect &\n"
+        self.assertEqual(self.cases(shared + copy), (0, "1 checks passed, 0 failed"), self.out)
 
     def test_a_case_that_stops_is_a_failure(self):
         self.assertEqual(self.cases("begin 'bad'; (\nexit 0\nend) 2>&1 | collect &\n" + GOOD), (1, "1 checks passed, 1 failed"))

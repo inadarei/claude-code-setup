@@ -65,11 +65,11 @@ end) 2>&1 | collect &
 - The case runs in a subshell. Its variables, functions, traps, and current folder do not go to other cases. Thus a function that more than one case uses must be outside the cases.
 - `end` writes the numbers of passed and failed checks to a temporary file, and then gives the file its name. Only two whole numbers are a result. All other contents, and a missing file, are one failure.
 - `collect` keeps the output in a file. The script prints the outputs in case order. If `collect` stops without a result, this is one failure, and the other cases continue.
-- A case writes only to `$H`, to `$CASE_TMP`, or to a file with `$case_no` in its name. Files that more than one case reads are complete before the first of these cases starts, and do not change after that.
+- A case writes only to `$H`, to `$CASE_TMP`, or to a file with `$case_no` in its name. Files that more than one case reads are complete before the first of these cases starts, and are then read-only (`freeze`). A write to them fails. `copy_of` makes a copy that a case can change.
 
 ## Ctrl-C
 
-`run.py` and `installer_test.sh` stop all processes that they started, with their process groups, also in other sessions. They wait until the processes are gone, and only then remove the temporary folders. The two programs use the same function (`run.py stop`).
+`run.py` and `installer_test.sh` stop the processes that they started, the descendants of these processes, and the process groups that a descendant leads. No other process is stopped, also if it uses a file of the run. They wait until the processes are gone, and only then remove the temporary folders. If this is not certain, the folder stays, and the run fails and names it. The two programs use the same function (`run.py stop`).
 
 ## Isolation
 
@@ -77,24 +77,25 @@ end) 2>&1 | collect &
 
 | Resource | In the tests |
 |---|---|
-| `~/.claude`, `~/.codex`, `~/.pi`, `~/.gemini`, `~/.grok`, `~/.gitconfig` | `HOME` is a temporary folder. |
+| `~/.claude`, `~/.codex`, `~/.pi`, `~/.gemini`, `~/.grok`, `~/.gitconfig` | `HOME` is an empty folder of this run. It is read-only, because all tests share it. A test that writes to a home folder must make its own. |
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `AGENT_ROLE`, `HC_*`, `GIT_*`, `XDG_*`, and other variables of agents and tools | Removed. |
 | The real `hc` and `gh` | Programs with the same names that only fail are first in the `PATH`. |
-| Temporary files | `TMPDIR` is a temporary folder of this run. |
-| Folders that must not be in a temporary folder | One folder `tests/.run-*` of this run (`TEST_BASE`), because the guard and the sandbox permit writes in temporary folders. |
+| All files of a run | One new folder `/var/tmp/setup-tests-*`. Two runs in one checkout thus do not see each other. |
+| Temporary files | `TMPDIR` is a folder in it. |
+| Folders that must not be in a temporary folder | `TEST_BASE` is a different folder in it. The guard and the sandbox permit writes in `/tmp` and in `TMPDIR`, but not in `/var/tmp`. |
 | This repository | The tests only read it. |
-| The bytecode of the Python library | One new folder for the run. `run.py` fills it before the first test, and the tests only read it. Without it, the `python3` of macOS compiles its library again at each start in a new `HOME`. |
+| The bytecode of the Python library | One new folder for the run. `run.py` fills it before the first test, and it is then read-only. Without it, the `python3` of macOS compiles its library again at each start in a new `HOME`. |
 | The cache of `uv` | The real one. `uv` locks it, and only `uv` writes to it. The tests run offline. |
 
 Each file also has its own isolation:
 
 | File | Home folder and settings | Repository | Programs and network |
 |---|---|---|---|
-| `installer_test.sh` | `HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, and `TMPDIR` for each case | A new one for each project case | Downloads are `file://`. Codex is a stand-in. Two cases use the real Codex, without a login or a session. |
+| `installer_test.sh` | `HOME` and `TMPDIR` for each case, from its first command. The installer also gets `CODEX_HOME` and `PI_CODING_AGENT_DIR` | A new one for each project case | Downloads are `file://`. Codex is a stand-in. Two cases use the real Codex, without a login or a session. |
 | `test_agy.py` | New `HOME` in `TEST_BASE` | New, in `TEST_BASE` | Port 9 on this computer, which has no server. |
 | `test_claude.py` | New `HOME` and `CLAUDE_CONFIG_DIR` | New, in `TEST_BASE` | The real Claude Code, with a false model on a free port, a false key, and a dead proxy. |
 | `test_codex.py` | New `HOME`; new `CODEX_HOME` for each live test | New, in `TEST_BASE` | The real Codex, with a false model on a free port, no login, and a dead proxy. |
-| `test_guard.py` | New `HOME` in `TEST_BASE` | New, in `TEST_BASE` | The guard only examines the commands. No command runs. One test makes a folder with a new name in `/var/tmp`. |
+| `test_guard.py` | New `HOME` in `TEST_BASE` | New, in `TEST_BASE` | The guard only examines the commands. No command runs. |
 | `test_launcher.py` | New `HOME` for each home folder | New for each project | None. Codex is a stand-in. |
 | `test_pi.py` | New `HOME` with the agent folder in it | New, in `TEST_BASE` | The real Pi, offline, with a false model on a free port. `hc` is a stand-in. |
 | `test_release.py` | New `HOME` for each test | A clone with a local origin for each test | `gh` is a stand-in. |
@@ -110,5 +111,7 @@ Before and after each run, `run.py` records:
 
 - in the real `~/.claude`, `~/.codex`, `~/.pi/agent`, `~/.gemini`, and `~/.grok` (and the folders in the variables): the settings, the hooks, the rules, the extensions, and the instructions files, with their backups
 - the commit, the tags, and the changed files of this repository
+
+The record does not follow symbolic links: it has the target name of a link, not the contents of the target. If a file cannot be read, or a Git command fails, there is no record, and the run fails.
 
 If one of them is different after the run, the run fails and names it. The record has only checksums, and no contents go to the output. The state files of open sessions, such as `workers-*.json`, are not in the record, because these sessions change them at all times. If the owner changes a setting or edits this checkout during a run, the run also fails. Then run the tests again.

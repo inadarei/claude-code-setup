@@ -28,7 +28,10 @@ esac
 
 cancel() {
     trap '' INT TERM HUP
-    "$PYTHON" "$ROOT/tests/run.py" stop $$ "$WORK"
+    "$PYTHON" "$ROOT/tests/run.py" stop $$ || {
+        trap - EXIT # some processes possibly use WORK
+        printf 'Some processes possibly did not stop. Their folder stays: %s\n' "$WORK"
+    }
     show_finished
     exit 130 # the script removes WORK
 }
@@ -42,9 +45,17 @@ begin() {
     printf '%s\n' "- $1" >"$WORK/title$case_no"
     H="$WORK/home$case_no"
     CASE_TMP="$WORK/tmp$case_no"
-    mkdir "$H" "$CASE_TMP"
+    # All commands of the case get its HOME and TMPDIR. CASE_TMP is only for the installer: the shell also makes files in TMPDIR.
+    HOME="$H"
+    TMPDIR="$WORK/shell-tmp$case_no"
+    export HOME TMPDIR
+    mkdir "$H" "$CASE_TMP" "$TMPDIR"
     case_start
 }
+# freeze <path...>: files that more than one case reads. A write to them fails.
+freeze() { chmod -R a-w "$@"; }
+# copy_of <folder> <new folder>: a copy of frozen files that a case can change.
+copy_of() { cp -R "$1" "$2" && chmod -R u+w "$2"; }
 end() { printf '%s %s\n' "$passes" "$failures" >"$WORK/new-count$case_no" && mv "$WORK/new-count$case_no" "$WORK/count$case_no"; }
 collect() {
     cat "$WORK/title$case_no" - >"$WORK/new-log$case_no"

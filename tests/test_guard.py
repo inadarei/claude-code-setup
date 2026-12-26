@@ -107,7 +107,7 @@ class Guard(unittest.TestCase):
                             "cd /no-repository && echo x > a.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
 
     def test_lead_markdown_in_session_folder(self):
-        out = tempfile.mkdtemp(prefix=".guard-test-", dir="/var/tmp")  # not in a Git repository and not a temporary folder of the guard
+        out = tempfile.mkdtemp(prefix=".guard-test-", dir=os.environ.get("TEST_BASE") or "/var/tmp")  # not in a Git repository and not a temporary folder of the guard
         self.addCleanup(shutil.rmtree, out)
         home, project = out + "/home", out + "/project"
         for d in ("/.claude/skills/x", "/.codex/x", "/.pi/agent", "/.gemini/config"):

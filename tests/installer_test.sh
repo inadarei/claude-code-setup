@@ -36,6 +36,7 @@ printf '# new check\n' >"$SRC/hooks/update_check.py"
 printf '# new workers\n' >"$SRC/hooks/workers.py"
 printf '1.1\n' >"$SRC/VERSION"
 printf 'new agents\n' >"$SRC/AGENTS.md"
+freeze "$SRC" "$WORK/stub"
 
 # run.py tty <answers> <command>: run in a new pty. Send one answer per prompt.
 #   Answers are separated by commas. An empty answer is Enter only. EOF is the end of the input.
@@ -69,6 +70,7 @@ _, status = os.waitpid(pid, 0)
 sys.stdout.write(out.decode().replace("\r\n", "\n"))
 sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 99)
 PY
+freeze "$WORK/run.py"
 
 case_start() {
     URL="file://$SRC"
@@ -134,6 +136,7 @@ for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3 v1.4 v1.5; do
         OLD=no
     fi
 done
+freeze "$WORK/now" "$WORK"/prototype-* "$WORK"/v1.*
 NEWGUARD='# new guard'
 UPTODATE='Everything is up to date.'
 
@@ -642,7 +645,7 @@ end) 2>&1 | collect &
 for bad in '' '<html>error</html>' 'def broken('; do
     begin "our files: downloaded guard.py is '$bad'"; (
     ours_old
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     printf '%s' "$bad" >"$H/bad/hooks/guard.py"
     URL="file://$H/bad"
     run_tty 'y,y,y,y'
@@ -657,7 +660,7 @@ done
 
 begin 'a guard.py that is not valid Python: fresh install'; (
 mkdir "$H/.claude" "$H/.codex"
-cp -R "$SRC" "$H/bad"
+copy_of "$SRC" "$H/bad"
 printf 'def broken(\n' >"$H/bad/hooks/guard.py"
 URL="file://$H/bad"
 run_notty
@@ -671,7 +674,7 @@ end) 2>&1 | collect &
 
 begin 'our files: the downloaded rules are empty'; (
 ours_old
-cp -R "$SRC" "$H/bad"
+copy_of "$SRC" "$H/bad"
 : >"$H/bad/codex/claude-code-setup.rules"
 URL="file://$H/bad"
 run_tty 'y,y,y,y'
@@ -844,7 +847,7 @@ for bad in '' 'def broken('; do
     settings_with 'd["permissions"]["ask"] = ["Bash(sudo *)", "Bash(brew *)"]'
     mkdir -p "$H/.claude/hooks"
     printf '# old guard\n' >"$H/.claude/hooks/guard.py"
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     printf '%s' "$bad" >"$H/bad/hooks/guard.py"
     URL="file://$H/bad"
     run_tty 'y,y,y'
@@ -979,7 +982,7 @@ for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py codex/
     begin "update check: $part is not downloaded, so the version of Codex does not change"; (
     mkdir -p "$H/.codex/claude-code-setup"
     printf '1.0\n' >"$H/$CXVERSION"
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     rm "$H/bad/$part"
     URL="file://$H/bad"
     run_notty
@@ -1019,7 +1022,7 @@ end) 2>&1 | collect &
 notice() { OUT=$(env -u AGENT_ROLE -u CLAUDE_CODE_SETUP_NO_UPDATE_CHECK HOME="$H" INSTALLER_REPO_RAW="$URL" "$PYTHON" "$H/.claude/hooks/update_check.py" 2>&1 </dev/null); }
 
 begin 'update check: the old notice does not appear after the update'; (
-cp -R "$SRC" "$H/real"
+copy_of "$SRC" "$H/real"
 cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
 URL="file://$H/real"
 printf '1.0\n' >"$H/real/VERSION"
@@ -1036,7 +1039,7 @@ end) 2>&1 | collect &
 
 # The first build had the number 3.0. The first official version is 1.0.
 begin 'update check: 1.0 replaces the saved 3.0 of the first build'; (
-cp -R "$SRC" "$H/real"
+copy_of "$SRC" "$H/real"
 cp "$ROOT/hooks/update_check.py" "$H/real/hooks/"
 printf '1.0\n' >"$H/real/VERSION"
 URL="file://$H/real"
@@ -1058,7 +1061,7 @@ for bad in '' '<html>1.1</html>' '1' '1.1.1' '1.' '.1' '1.1
     begin "update check: the downloaded VERSION is '$bad'"; (
     mkdir -p "$H/.claude/claude-code-setup"
     printf '1.0\n' >"$H/$VERSIONFILE"
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     printf '%s' "$bad" >"$H/bad/VERSION"
     URL="file://$H/bad"
     run_notty
@@ -1071,7 +1074,7 @@ done
 
 begin 'update check: VERSION is not there, fresh install'; (
 mkdir "$H/.claude"
-cp -R "$SRC" "$H/bad"
+copy_of "$SRC" "$H/bad"
 rm "$H/bad/VERSION"
 URL="file://$H/bad"
 run_notty
@@ -1083,7 +1086,7 @@ for part in hooks/guard.py hooks/guard.sh hooks/update_check.py AGENTS.md; do
     begin "update check: $part is not downloaded, so the version does not change"; (
     mkdir -p "$H/.claude/claude-code-setup"
     printf '1.0\n' >"$H/$VERSIONFILE"
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     rm "$H/bad/$part"
     URL="file://$H/bad"
     run_notty
@@ -1094,7 +1097,7 @@ done
 
 begin 'update check: no entry without the script'; (
 mkdir "$H/.claude"
-cp -R "$SRC" "$H/bad"
+copy_of "$SRC" "$H/bad"
 printf 'def broken(\n' >"$H/bad/hooks/update_check.py"
 URL="file://$H/bad"
 run_notty
@@ -1162,7 +1165,7 @@ end) 2>&1 | collect &
 
 begin 'worker cleanup: no entry without the script'; (
 mkdir "$H/.claude"
-cp -R "$SRC" "$H/bad"
+copy_of "$SRC" "$H/bad"
 printf 'def broken(\n' >"$H/bad/hooks/workers.py"
 URL="file://$H/bad"
 run_notty
@@ -1660,7 +1663,7 @@ for part in AGENTS.md hooks/guard.py hooks/guard.sh hooks/update_check.py pi/ina
     begin "Pi: $part is not downloaded, so the version does not change"; (
     mkdir -p "$H/.pi/agent/claude-code-setup"
     printf '1.0\n' >"$H/$PIVERSION"
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     rm "$H/bad/$part"
     URL="file://$H/bad"
     run_notty
@@ -1748,7 +1751,7 @@ for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
         begin "Pi: failed upgrade, downloaded $bad is '$text': the old extension stays"; (
         pi_old
         [ "$bad" != hooks/guard.py ] || rm "$H/.pi/agent/$PIGUARD"
-        cp -R "$SRC" "$H/bad"
+        copy_of "$SRC" "$H/bad"
         printf '%s' "$text" >"$H/bad/$bad"
         URL="file://$H/bad"
         run_notty
@@ -1832,7 +1835,7 @@ for bad in hooks/guard.py pi/inadarei-claude-code-setup.ts; do
     for text in '' '<html>error</html>'; do
         begin "Pi: downloaded $bad is '$text'"; (
         mkdir -p "$H/.pi/agent"
-        cp -R "$SRC" "$H/bad"
+        copy_of "$SRC" "$H/bad"
         printf '%s' "$text" >"$H/bad/$bad"
         URL="file://$H/bad"
         run_notty
@@ -2013,7 +2016,7 @@ for bad in AGENTS.md hooks/guard.py codex/claude-code-setup.rules pi/inadarei-cl
     for text in '' '<html>error</html>'; do
         [ "$bad$text" != 'AGENTS.md<html>error</html>' ] || continue
         project "downloaded $bad is '$text': nothing is changed"; (
-        cp -R "$SRC" "$H/bad"
+        copy_of "$SRC" "$H/bad"
         printf '%s' "$text" >"$H/bad/$bad"
         URL="file://$H/bad"
         in_project 'y,y'
@@ -2332,6 +2335,7 @@ else:
             else:
                 assert "guard.py" not in text or os.path.exists(os.path.join(top, pi, "claude-code-setup/guard.py")), "Pi has no guard"
 PY
+freeze "$WORK/state.py"
 state() { "$PYTHON" "$WORK/state.py" "$@"; }
 healthy() { state healthy "$1"; }
 unchanged() { [ -z "$(state changed "$1" "$2")" ]; } # <folder> <saved state>
@@ -3013,6 +3017,7 @@ old_text() { # <version>
     case "$1" in prototype-1) printf '%s' "$WORK/$1/.claude/CLAUDE.md" ;; *) printf '%s' "$WORK/$1/AGENTS.md" ;; esac
 }
 printf '%s\n' "$BLOCK" >"$WORK/block"
+freeze "$WORK/mixed.py" "$WORK/block"
 
 if [ "$OLD" = yes ]; then
     for version in prototype-1 prototype-2 v1.0 v1.1 v1.2 v1.3; do
@@ -3308,13 +3313,14 @@ PY
 inside() { "$PYTHON" "$WORK/inside.py" "$@"; }
 
 # Three versions of a long text. The old versions are adjacent to them.
-for version in one two three; do cp -R "$SRC" "$WORK/$version"; done
+for version in one two three; do copy_of "$SRC" "$WORK/$version"; done
 cp "$ROOT/AGENTS.md" "$WORK/one/AGENTS.md"
 # shellcheck disable=SC2016 # the backticks are text
 sed -e '/^- `fd` instead of/a\
 - a new line of ours' -e '/^- Test the error paths/d' "$ROOT/AGENTS.md" >"$WORK/two/AGENTS.md"
 sed -e 's/^## Worker$/## The worker/' "$WORK/two/AGENTS.md" >"$WORK/three/AGENTS.md"
 for version in one two three; do block_of "$(cat "$WORK/$version/AGENTS.md")" >"$WORK/block-$version"; done
+freeze "$WORK/inside.py" "$WORK/one" "$WORK/two" "$WORK/three" "$WORK"/block-*
 ours_in() { grep -c '[^[:space:]]' "$1"; } # the number of our lines
 
 # place_run <answers>, place_remove <answers>: for the home folder or the project.
@@ -3458,7 +3464,7 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
     place_begin "$place, a block without codes"; (
     URL="file://$H/web/main"
     mkdir "$H/web"
-    cp -R "$WORK/two" "$H/web/main"
+    copy_of "$WORK/two" "$H/web/main"
     inside plain "$ROOT/AGENTS.md" "$f" lf
     inside add "$f" "$H/want"
     cp "$f" "$H/installed"
@@ -3553,6 +3559,7 @@ project 'launcher: a damaged download changes nothing'; (
 for text in '' '<html>error</html>' 'if then'; do
     mkdir -p "$H/bad$case_no/hooks"
     cp -R "$SRC/." "$H/bad$case_no/"
+    chmod -R u+w "$H/bad$case_no"
     printf '%s' "$text" >"$H/bad$case_no/hooks/guard.sh"
     URL="file://$H/bad$case_no"
     in_project "$YES"
@@ -3632,7 +3639,7 @@ end) 2>&1 | collect &
 for text in '' '<html>error</html>' 'if then'; do
     begin "home entries: the downloaded guard.sh is '$text'"; (
     mkdir -p "$H/.claude" "$H/.codex" "$H/.pi/agent"
-    cp -R "$SRC" "$H/bad"
+    copy_of "$SRC" "$H/bad"
     printf '%s' "$text" >"$H/bad/hooks/guard.sh"
     URL="file://$H/bad"
     run_notty
