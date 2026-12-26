@@ -4,12 +4,16 @@ import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
-BASE = os.path.realpath(tempfile.mkdtemp(prefix=".launcher-test-", dir=TESTS))  # not in /tmp: temporary files are free for the guard
+BASE = os.path.realpath(tempfile.mkdtemp(prefix=".launcher-test-", dir=os.environ.get("TEST_BASE") or TESTS))  # not in /tmp: temporary files are free for the guard
 SHELLS = [s for s in ("/bin/sh", shutil.which("dash")) if s]
 TOOLS = ("dirname", "grep", "git", "cat")  # the commands that guard.sh and the entries use
 GOOD = None  # the installed guard.py
 REPAIR = "curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"
 FOLDERS = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent"}  # in the home folder
+
+
+def setUpModule():
+    os.makedirs(BASE, exist_ok=True)  # pytest can use the module again after tearDownModule
 
 
 def tearDownModule():

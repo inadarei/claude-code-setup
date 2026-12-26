@@ -9,7 +9,7 @@ import fcntl, http.server, json, os, pty, re, select, shutil, signal, struct, su
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
-BASE = os.path.realpath(tempfile.mkdtemp(prefix=".codex-test-", dir=TESTS))  # not in /tmp: the sandbox permits writes there
+BASE = os.path.realpath(tempfile.mkdtemp(prefix=".codex-test-", dir=os.environ.get("TEST_BASE") or TESTS))  # not in /tmp: the sandbox permits writes there
 HOME, REPO = os.path.join(BASE, "home"), os.path.join(BASE, "repo")
 DEAD = "http://127.0.0.1:9"  # no server uses this port
 SECRET = "FALSE-SECRET"

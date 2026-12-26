@@ -10,11 +10,15 @@ import http.server, json, os, pty, select, shutil, signal, subprocess, sys, temp
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
-BASE = os.path.realpath(tempfile.mkdtemp(prefix=".claude-test-", dir=TESTS))
+BASE = os.path.realpath(tempfile.mkdtemp(prefix=".claude-test-", dir=os.environ.get("TEST_BASE") or TESTS))
 HOME, CONFIG, REPO = (os.path.join(BASE, n) for n in ("home", "home/.claude-config", "repo"))
 DEAD = "http://127.0.0.1:9"  # no server uses this port
 KEY = "sk-ant-false-key-for-the-test-0000000000"
 NOTE = "Tell the owner once, at the start of your first reply: inadarei's Claude Code Setup 9.9 is available (you have 1.0)."
+
+
+def setUpModule():
+    os.makedirs(BASE, exist_ok=True)  # pytest can use the module again after tearDownModule
 
 
 def tearDownModule():

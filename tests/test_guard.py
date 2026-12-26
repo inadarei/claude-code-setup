@@ -2,7 +2,7 @@
 import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "guard.py")
-BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
+BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.environ.get("TEST_BASE") or os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
 REPO = os.path.join(BASE, "repo")
 HOME = os.path.join(BASE, "home")  # the hook reads the allow rules of the user
 WORKERS = ({"role": "worker"}, {"agent_id": "a1", "agent_type": "general-purpose"})
@@ -107,7 +107,7 @@ class Guard(unittest.TestCase):
                             "cd /no-repository && echo x > a.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
 
     def test_lead_markdown_in_session_folder(self):
-        out = tempfile.mkdtemp(prefix=".guard-test-", dir="/var/tmp")  # not in a Git repository and not a temporary folder of the guard
+        out = tempfile.mkdtemp(prefix=".guard-test-", dir=os.environ.get("TEST_BASE") or "/var/tmp")  # not in a Git repository and not a temporary folder of the guard
         self.addCleanup(shutil.rmtree, out)
         home, project = out + "/home", out + "/project"
         for d in ("/.claude/skills/x", "/.codex/x", "/.pi/agent", "/.gemini/config"):
