@@ -182,7 +182,7 @@ def main(words):
                 except subprocess.TimeoutExpired:
                     pass
     finally:
-        if not all(stop(os.getpid(), f) for f in (folder + "/home", folder + "/tmp", base)):  # not the log: the owner can read it
+        if not all(stop(os.getpid(), f) for f in (folder + "/bin", folder + "/home", folder + "/tmp", base)):  # not the log: the owner can read it
             failed.append("some processes did not stop")
         if log:
             log.close()
