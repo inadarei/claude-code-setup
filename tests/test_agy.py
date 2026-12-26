@@ -4,7 +4,7 @@ import json, os, pty, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD, LAUNCHER, CHECK = (os.path.join(ROOT, "hooks", n) for n in ("guard.py", "guard.sh", "update_check.py"))
-BASE = tempfile.mkdtemp(prefix=".agy-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
+BASE = tempfile.mkdtemp(prefix=".agy-test-", dir=os.environ.get("TEST_BASE") or os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
 REPO, HOME = os.path.join(BASE, "repo"), os.path.join(BASE, "home")
 SET = "inadarei-claude-code-setup"
 

@@ -2,7 +2,7 @@
 import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "guard.py")
-BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
+BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.environ.get("TEST_BASE") or os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
 REPO = os.path.join(BASE, "repo")
 HOME = os.path.join(BASE, "home")  # the hook reads the allow rules of the user
 WORKERS = ({"role": "worker"}, {"agent_id": "a1", "agent_type": "general-purpose"})
@@ -107,7 +107,7 @@ class Guard(unittest.TestCase):
                             "cd /no-repository && echo x > a.md", "echo x | tee a.md src/a.py", "echo x > a.md && rm src/a.py", "mv tmp/a.py src/a.py"])
 
     def test_lead_markdown_in_session_folder(self):
-        out = tempfile.mkdtemp(prefix=".guard-test-", dir="/var/tmp")  # not in a Git repository and not a temporary folder of the guard
+        out = tempfile.mkdtemp(prefix=".guard-test-", dir=os.environ.get("TEST_BASE") or "/var/tmp")  # not in a Git repository and not a temporary folder of the guard
         self.addCleanup(shutil.rmtree, out)
         home, project = out + "/home", out + "/project"
         for d in ("/.claude/skills/x", "/.codex/x", "/.pi/agent", "/.gemini/config"):
@@ -275,7 +275,7 @@ class Guard(unittest.TestCase):
             with open(os.path.join(ssh, name), "w") as f:
                 f.write("fake\n")
         self.addCleanup(lambda: [os.unlink(os.path.join(ssh, n)) for n in ("config", "known_hosts", "id_ed25519", "work")])
-        free, keys = ["~/.ssh/config", "~/.ssh/known_hosts", ssh + "/CONFIG"], ["~/.ssh/id_ed25519", "~/.ssh/work", "~/.ssh/config.d/x", "~/.ssh/known_hosts.old"]
+        free, keys = ["~/.ssh/config", "~/.ssh/known_hosts", ssh + "/config"], ["~/.ssh/id_ed25519", "~/.ssh/work", "~/.ssh/config.d/x", "~/.ssh/known_hosts.old", "~/.ssh/CONFIG", ssh + "/Known_Hosts"]
         patch = "*** Begin Patch\n*** Update File: %s\n@@\n-a\n+b\n*** End Patch\n"
         free_pi = (None, "allow")  # Pi gets "allow" if the guard has no objection
 
@@ -319,10 +319,18 @@ class Guard(unittest.TestCase):
             for p in ("src/a.py", ".env.example", ".env", "~/.aws/credentials"):  # the Read tool of Claude Code: only secrets
                 with self.subTest("Read " + p, role=role):
                     self.assertEqual(run("Read", {"file_path": p}, role), "deny" if p in (".env", "~/.aws/credentials") else None)  # a recursive search stays refused (ADR-38)
+        for p in keys:  # the edit tools of Claude Code, for each role, before the rules of the role (ADR-46)
+            for role in (None, "worker"):
+                for tool, data in (("Edit", {"file_path": p}), ("Write", {"file_path": p}), ("MultiEdit", {"file_path": p}), ("NotebookEdit", {"notebook_path": p})):
+                    with self.subTest(tool + " " + p, role=role):
+                        self.assertEqual(run(tool, data, role), "deny")
+                with self.subTest("sub-agent Write " + p):
+                    self.assertEqual(run("Write", {"file_path": p}, agent_id="a1", agent_type="general-purpose"), "deny")
         for p in free[:2]:  # a worker can edit them, the lead cannot (lead rule)
             with self.subTest("edit " + p):
                 self.assertIsNone(run("Bash", {"command": "sed -i '' s/a/b/ %s" % p}, "worker"))
                 self.assertIsNone(run("Edit", {"file_path": p}, "worker"))
+                self.assertIsNone(run("Write", {"file_path": p}, "worker"))
                 self.assertIsNone(run("apply_patch", {"command": patch % p}, "worker", ["codex"]))
                 self.assertIn(run("edit", {"path": p}, "worker", ["pi"]), free_pi)
                 self.assertIsNone(agy("write_to_file", {"TargetFile": p}, "worker"))

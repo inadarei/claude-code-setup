@@ -8,7 +8,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
 EXTENSION = os.path.join(ROOT, "pi", "inadarei-claude-code-setup.ts")
-BASE = os.path.realpath(tempfile.mkdtemp(prefix=".pi-test-", dir=TESTS))  # not in /tmp: temporary files are free
+BASE = os.path.realpath(tempfile.mkdtemp(prefix=".pi-test-", dir=os.environ.get("TEST_BASE") or TESTS))  # not in /tmp: temporary files are free
 HOME, REPO, AGENT = (os.path.join(BASE, n) for n in ("home", "repo", "home/.pi/agent"))
 SECRET = "FALSE-SECRET"
 WARNING = "inadarei's Claude Code Setup: the guard is off, because %s. Agents can change code and push without the usual limits. Repair: curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setup/main/installer.sh | sh"

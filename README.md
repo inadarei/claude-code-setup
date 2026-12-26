@@ -131,7 +131,7 @@ To remove the hook, see [Uninstall](#uninstall). After the removal, this setup d
 
 In Claude Code, Codex, and Pi, the lead and the workers cannot read these files with the file tools, or with usual commands such as `cat`:
 
-- **In your home folder:** `.ssh` (but not `.ssh/config` and `.ssh/known_hosts`), `.gnupg`, `.aws`, `.azure`, `.config/gcloud`, `.config/gh`, `.kube`, `Library/Keychains`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and `.docker/config.json`.
+- **In your home folder:** `.ssh` (but agents can use `.ssh/config` and `.ssh/known_hosts`; only the guard protects `.ssh`, so if the guard cannot run, it has no protection), `.gnupg`, `.aws`, `.azure`, `.config/gcloud`, `.config/gh`, `.kube`, `Library/Keychains`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and `.docker/config.json`.
 - **In each project:** `.env`, `.env.local`, and `.env.production`. An agent can read `.env.example`.
 
 The limits:
@@ -260,6 +260,6 @@ make release VERSION=2.0   # select the number
 
 Run it on `main`, with no local changes and with `gh` logged in. It runs `make lint` but not the tests (run `make test` separately), shows the changes, and asks before it changes anything. If the push fails, it removes its commit and tag, and you can run it again.
 
-`make test` also starts the real Codex and Pi, if they are installed. They run in temporary folders with a false model, without a login or other network access, and cost nothing.
+`make test` runs all tests in parallel; [`docs/testing.md`](docs/testing.md) says how to run one file. It also starts the real Codex and Pi, if they are installed. They run in temporary folders with a false model, without a login or other network access, and cost nothing.
 
 An early prototype is available at the [`prototype-1` tag](https://github.com/inadarei/claude-code-setup/tree/prototype-1).

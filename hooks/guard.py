@@ -40,7 +40,7 @@ SECRETS += ["~/" + p for p in (".netrc", ".npmrc", ".pypirc", ".git-credentials"
 SECRETS += ["//**/" + p for p in (".env", ".env.local", ".env.production")]
 SECRET_NAMES = [s[5:] for s in SECRETS if s.startswith("//**/")]
 SECRET_PATHS = [os.path.expanduser(s[:-3] if s.endswith("/**") else s) for s in ["~/.ssh"] + SECRETS if s.startswith("~/")]  # ~/.ssh: only the guard, no deny rule (ADR-46)
-NOT_SECRET = [os.path.join(d, n).lower() for n in ("config", "known_hosts") for d in {os.path.expanduser("~/.ssh"), os.path.realpath(os.path.expanduser("~/.ssh"))}]  # ADR-46
+NOT_SECRET = [os.path.join(d, n) for n in ("config", "known_hosts") for d in {os.path.expanduser("~/.ssh"), os.path.realpath(os.path.expanduser("~/.ssh"))}]  # exactly, with the letter case (ADR-46)
 SECRET_REFUSED = "deny", "An agent cannot read or change this secret file. Ask the owner"
 READERS = {"<", "cat", "head", "tail", "less", "more", "bat", "tac", "nl", "od", "xxd", "hexdump", "strings", "base64", "cut", "sort", "uniq", "paste", "diff", "cmp", "dd"}
 PATTERN_READERS = {"sed", "awk", "jq", "perl"}  # the first argument is not a file
@@ -488,9 +488,11 @@ def decide(event):
         if is_secret(start, cwd) or is_secret(full, cwd) or (pattern and aims_at_secret(pattern, [start])):
             return SECRET_REFUSED
         return None
+    path = data.get("file_path") or data["notebook_path"]
+    if is_secret(path, cwd):  # Edit, Write, MultiEdit, NotebookEdit: for each role (ADR-46)
+        return SECRET_REFUSED
     if worker:
         return None
-    path = data.get("file_path") or data["notebook_path"]
     if is_free(path, cwd, write=True, session=cwd):
         return "allow", "Documentation or a temporary file"
     return "deny", "The lead cannot edit %s. %s" % (path, DELEGATE)
@@ -516,9 +518,10 @@ def decide_codex(event):
 
 def is_secret(path, cwd):
     path = os.path.join(cwd, os.path.expanduser(path))
-    for p in {os.path.normpath(path).lower(), os.path.realpath(path).lower()}:  # macOS ignores the letter case
+    for p in {os.path.normpath(path), os.path.realpath(path)}:
         if p in NOT_SECRET:
             continue
+        p = p.lower()  # macOS ignores the letter case
         if os.path.basename(p) in SECRET_NAMES or any((p + "/").startswith(f.lower() + "/") for s in SECRET_PATHS for f in (s, os.path.realpath(s))):
             return True
     return False
