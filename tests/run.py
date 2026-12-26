@@ -10,6 +10,7 @@ ROOT = os.path.dirname(TESTS)
 PACKAGES = ("pytest==8.4.2", "pytest-xdist==3.8.0")
 # Variables of agents and tools that can lead a test to real files.
 REMOVED = ("AGENT_ROLE", "AI_AGENT", "ANTHROPIC_", "CLAUDE", "CODEX_", "GEMINI_", "GIT_", "HC_", "INSTALLER_", "JOBS", "MAKE", "MFLAGS", "OPENAI_", "PI_", "PYTEST", "TEST_BASE", "XDG_")
+LIBRARY = "ast, base64, fcntl, fnmatch, glob, hashlib, http.server, json, pty, re, select, shlex, shutil, subprocess, tempfile, threading, unittest, urllib.request"
 KEPT = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")
 OURS = ("claude-code-setup/guard.*", "claude-code-setup/version", "hooks/**")
 WATCHED = {  # the settings, hooks, and instructions files. Not the state files: open sessions change them.
@@ -89,7 +90,7 @@ def environment(folder, base):
         with open(path, "w") as f:
             f.write("#!/bin/sh\necho 'The tests do not start the real %s.' >&2\nexit 1\n" % name)
         os.chmod(path, 0o755)
-    env.update({"HOME": folder + "/home", "TMPDIR": folder + "/tmp", "TEST_BASE": base, "PATH": folder + "/bin:" + env["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
+    env.update({"HOME": folder + "/home", "TMPDIR": folder + "/tmp", "TEST_BASE": base, "PATH": folder + "/bin:" + env["PATH"], "PYTHONPYCACHEPREFIX": folder + "/bytecode"})
     return env
 
 
@@ -103,7 +104,7 @@ def pytest_command():
         print("Error: uv cannot supply %s. This is not a test failure: no test started.\nExamine the network, or use the standard library: PYTEST=0 make test" % " and ".join(PACKAGES))
         sys.exit(3)
     os.environ["UV_CACHE_DIR"] = subprocess.check_output(["uv", "cache", "dir"]).decode().strip()  # HOME changes
-    return command[:2] + ["--offline"] + command[2:] + ["pytest", "-v", "-p", "no:cacheprovider"]
+    return command[:2] + ["--offline"] + command[2:]
 
 
 def remove(folder):
@@ -127,7 +128,7 @@ def main(words):
         sys.exit("JOBS must be a number from 1.")
     jobs = min(int(jobs), cores)
     both = parts["installer"] and parts["python"] and jobs > 1
-    python_jobs = max(1, jobs // 4) if both else jobs
+    python_jobs = max(1, jobs // 3) if both else jobs
     installer_jobs = jobs - python_jobs if both else jobs
 
     pytest = pytest_command() if parts["python"] else None
@@ -139,6 +140,10 @@ def main(words):
         signal.signal(name, interrupted)
     try:
         env = environment(folder, base)
+        # The bytecode of the library, one time for all tests. The tests only read it.
+        python, modules = (pytest + ["python"], LIBRARY + ", pytest, xdist.dsession, xdist.workermanage") if pytest else ([sys.executable], LIBRARY)
+        subprocess.run(python + ["-c", "import " + modules], cwd=ROOT, env=env, check=True)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         queues = []  # (part, command) one after the other in each queue
         if parts["installer"]:
             queues.append([("the installer tests", ["sh", TESTS + "/installer_test.sh"])])
@@ -146,7 +151,7 @@ def main(words):
             log = open(log_path, "wb")
             print("The output of the Python tests: " + log_path, flush=True)
             if pytest:
-                commands = [("the Python tests", pytest + (["-n", str(python_jobs)] if python_jobs > 1 else ["-p", "no:xdist"]) + files)]
+                commands = [("the Python tests", pytest + ["pytest", "-v", "-p", "no:cacheprovider"] + (["-n", str(python_jobs)] if python_jobs > 1 else ["-p", "no:xdist"]) + files)]
             else:
                 commands = [(os.path.relpath(f, ROOT), [sys.executable, f, "-v"]) for f in files]
             queues.append(commands)

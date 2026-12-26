@@ -12,6 +12,10 @@ REPAIR = "curl -fsSL https://raw.githubusercontent.com/inadarei/claude-code-setu
 FOLDERS = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent"}  # in the home folder
 
 
+def setUpModule():
+    os.makedirs(BASE, exist_ok=True)  # pytest can use the module again after tearDownModule
+
+
 def tearDownModule():
     shutil.rmtree(BASE)
 

@@ -31,8 +31,8 @@ flowchart TD
     M[make test] --> R[tests/run.py]
     R --> A[Record the real files, the repository, and the tags]
     A --> E[Make a temporary HOME and a clean environment]
-    E --> I[tests/installer_test.sh: three quarters of the cores]
-    E --> P[Python tests: one quarter of the cores]
+    E --> I[tests/installer_test.sh: two thirds of the cores]
+    E --> P[Python tests: one third of the cores]
     I --> D[Remove the temporary folders]
     P --> D
     D --> B[Record again and compare]
@@ -46,7 +46,7 @@ flowchart TD
 
 - `uv` gets pytest 8.4.2 and pytest-xdist 3.8.0 into its cache. The project has no permanent dependency. pytest 8.4 is the last version for the `python3` of macOS (3.9). The first run needs the network.
 - `run.py` gets the packages before the first test. If this fails, no test starts, and the message says it. `PYTEST=0` does not need them. Without `uv`, the tests always use `unittest`.
-- A worker of pytest imports each file, but runs only some of its tests. Thus a test must not use the result of another test.
+- A worker of pytest imports each file, but runs only some of its tests. Thus a test must not use the result of another test, and `setUpModule` must make all that `tearDownModule` removes.
 - If a subtest fails, pytest does not run the subsequent subtests of that test. `PYTEST=0` runs all of them.
 
 ## Installer cases
@@ -82,7 +82,8 @@ end) 2>&1 | collect &
 | The real `hc` and `gh` | Programs with the same names that only fail are first in the `PATH`. |
 | Temporary files | `TMPDIR` is a temporary folder of this run. |
 | Folders that must not be in a temporary folder | One folder `tests/.run-*` of this run (`TEST_BASE`), because the guard and the sandbox permit writes in temporary folders. |
-| This repository | The tests only read it. Python writes no bytecode. |
+| This repository | The tests only read it. |
+| The bytecode of the Python library | One new folder for the run. `run.py` fills it before the first test, and the tests only read it. Without it, the `python3` of macOS compiles its library again at each start in a new `HOME`. |
 | The cache of `uv` | The real one. `uv` locks it, and only `uv` writes to it. The tests run offline. |
 
 Each file also has its own isolation:

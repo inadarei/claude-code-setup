@@ -17,6 +17,10 @@ KEY = "sk-ant-false-key-for-the-test-0000000000"
 NOTE = "Tell the owner once, at the start of your first reply: inadarei's Claude Code Setup 9.9 is available (you have 1.0)."
 
 
+def setUpModule():
+    os.makedirs(BASE, exist_ok=True)  # pytest can use the module again after tearDownModule
+
+
 def tearDownModule():
     shutil.rmtree(BASE)
 
