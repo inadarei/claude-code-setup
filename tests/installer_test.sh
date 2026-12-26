@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests for installer.sh. HOME and CODEX_HOME are always temporary folders.
 # TEST_SH selects the shell that runs the installer (default: sh).
-# JOBS is the number of cases that run at the same time (default: the number of cores). See docs/testing.md.
+# tests/cases.sh runs the cases in parallel. See docs/testing.md.
 # Each case is a subshell, so that its variables and functions do not go to other cases.
 # shellcheck disable=SC2030,SC2031,SC2329
 
@@ -9,32 +9,12 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 TEST_SH="${TEST_SH:-sh}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/installer-test.XXXXXX") || exit 1
 trap 'chmod -R u+rwx "$WORK"; rm -rf "$WORK"' EXIT
-# shellcheck disable=SC2046 # one argument for each job
-trap 'kill $(jobs -p) 2>/dev/null; exit 130' INT TERM
-JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN)}"
-case "$JOBS" in
-    '' | 0* | *[!0-9]*)
-        printf 'JOBS must be a number from 1.\n' >&2
-        exit 1
-        ;;
-esac
-
-passes=0
-failures=0
-case_no=0
-shown=0
-all_passes=0
-all_failures=0
-OUT=''
-
-# One line in this pipe for each case that can start now.
-mkfifo "$WORK/free"
-exec 9<>"$WORK/free"
-i=0
-while [ "$i" -lt "$JOBS" ]; do
-    echo >&9
-    i=$((i + 1))
-done
+PYTHON=$(command -v python3) || {
+    printf 'python3 is necessary for the tests.\n' >&2
+    exit 1
+}
+# shellcheck source=tests/cases.sh
+. "$ROOT/tests/cases.sh"
 
 # Sources with known content, served through a file:// URL.
 SRC="$WORK/src"
@@ -63,7 +43,7 @@ printf 'new agents\n' >"$SRC/AGENTS.md"
 cat >"$WORK/run.py" <<'PY'
 import os, pty, signal, subprocess, sys
 
-signal.alarm(30)
+signal.alarm(120)  # only for a run that hangs: with a high load, a run is slow
 if sys.argv[1] == "notty":
     sys.exit(subprocess.call(sys.argv[2:], start_new_session=True))
 
@@ -90,53 +70,11 @@ sys.stdout.write(out.decode().replace("\r\n", "\n"))
 sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 99)
 PY
 
-# A case: begin '<name>'; ( <commands> end) 2>&1 | collect &
-begin() {
-    show_finished
-    read -r _ <&9
-    TITLE="$1"
-    case_no=$((case_no + 1))
-    H="$WORK/home$case_no"
-    CASE_TMP="$WORK/tmp$case_no"
-    mkdir "$H" "$CASE_TMP"
+case_start() {
     URL="file://$SRC"
     CODEX="$H/.codex"
     PIDIR=""
     RUN_PATH="$PATH"
-}
-end() { printf '%s %s\n' "$passes" "$failures" >"$WORK/count$case_no"; }
-collect() {
-    {
-        printf '%s\n' "- $TITLE"
-        cat
-        [ -f "$WORK/count$case_no" ] || printf '    FAIL: the case stopped before its end\n'
-    } >"$WORK/part$case_no"
-    mv "$WORK/part$case_no" "$WORK/log$case_no"
-    echo >&9
-}
-# show_finished: print the next cases in their order, until one that is not complete. Add their counts.
-show_finished() {
-    while [ -f "$WORK/log$((shown + 1))" ]; do
-        shown=$((shown + 1))
-        cat "$WORK/log$shown"
-        passed=0
-        failed=1
-        [ ! -f "$WORK/count$shown" ] || read -r passed failed <"$WORK/count$shown"
-        all_passes=$((all_passes + passed))
-        all_failures=$((all_failures + failed))
-    done
-}
-
-check() { # <description> <command...>
-    what="$1"
-    shift
-    if "$@"; then
-        passes=$((passes + 1))
-    else
-        failures=$((failures + 1))
-        printf '    FAIL: %s\n' "$what"
-        printf '%s\n' "$OUT" | sed 's/^/    | /'
-    fi
 }
 
 # run <run.py arguments>: sets OUT and STATUS.
@@ -171,10 +109,6 @@ some_backup_is() { # <file> <content>
 }
 tmp_is_clean() { [ -z "$(ls -A "$CASE_TMP")" ]; }
 
-PYTHON=$(command -v python3) || {
-    printf 'python3 is necessary for the tests.\n' >&2
-    exit 1
-}
 BLOCKSTART='<!-- inadarei-claude-code-setup: start -->'
 BLOCKEND='<!-- inadarei-claude-code-setup: end -->'
 # block_of <text>: our block, with the comment that has a code of 4 characters for each line (ADR-40).
@@ -1632,7 +1566,7 @@ else
 
     # The sandbox itself, in a repository that is not in a temporary folder.
     if [ "$(uname)" = Darwin ]; then
-        R=$(mktemp -d "$ROOT/tests/.sandbox-test.XXXXXX") || exit 1
+        R=$(mktemp -d "${TEST_BASE:-$ROOT/tests}/.sandbox-test.XXXXXX") || exit 1
         trap 'rm -rf "$R"' EXIT # only of this case: the other cases use $WORK
         git init -q -b main "$R"
         git -C "$R" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m first
@@ -3781,8 +3715,4 @@ check 'neither tool: exit 1' status_is 1
 check 'neither tool: reported' out_has 'neither curl nor wget'
 end) 2>&1 | collect &
 
-wait
-show_finished
-[ "$shown" -eq "$case_no" ] || all_failures=$((all_failures + 1))
-printf '\n%s checks passed, %s failed\n' "$all_passes" "$all_failures"
-[ "$all_failures" -eq 0 ]
+finish

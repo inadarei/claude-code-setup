@@ -1,9 +1,8 @@
 """Tests for hooks/guard.py. Each test runs the hook as Claude Code does."""
-import atexit, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "guard.py")
-BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
-atexit.register(shutil.rmtree, BASE, True)  # a pytest worker that runs no test of this file also makes the folder
+BASE = tempfile.mkdtemp(prefix=".guard-test-", dir=os.environ.get("TEST_BASE") or os.path.dirname(os.path.abspath(__file__)))  # not in /tmp: temporary files are free
 REPO = os.path.join(BASE, "repo")
 HOME = os.path.join(BASE, "home")  # the hook reads the allow rules of the user
 WORKERS = ({"role": "worker"}, {"agent_id": "a1", "agent_type": "general-purpose"})

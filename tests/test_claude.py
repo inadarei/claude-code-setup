@@ -6,12 +6,11 @@ a temporary HOME and CLAUDE_CONFIG_DIR (so not the real ~/.claude and not its Ke
 to the false model on 127.0.0.1, a false key, no login, and a dead proxy for all other network access.
 One run with -p and one run in a pseudo terminal. Only Live.start() starts claude, and it examines the limits first.
 """
-import atexit, http.server, json, os, pty, select, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import http.server, json, os, pty, select, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
-BASE = os.path.realpath(tempfile.mkdtemp(prefix=".claude-test-", dir=TESTS))
-atexit.register(shutil.rmtree, BASE, True)  # a pytest worker that runs no test of this file also makes the folder
+BASE = os.path.realpath(tempfile.mkdtemp(prefix=".claude-test-", dir=os.environ.get("TEST_BASE") or TESTS))
 HOME, CONFIG, REPO = (os.path.join(BASE, n) for n in ("home", "home/.claude-config", "repo"))
 DEAD = "http://127.0.0.1:9"  # no server uses this port
 KEY = "sk-ant-false-key-for-the-test-0000000000"

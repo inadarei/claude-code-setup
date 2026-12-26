@@ -4,13 +4,12 @@ The owner permits that these tests start the real Codex, but only with these lim
 a temporary HOME and CODEX_HOME, the false model on 127.0.0.1, no login, and a dead proxy for all other network access.
 Only Live.start() starts Codex, and it examines the limits first. Without Codex, the live tests are skipped.
 """
-import atexit, fcntl, http.server, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, threading, time, unittest
+import fcntl, http.server, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, threading, time, unittest
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 GUARD = os.path.join(ROOT, "hooks", "guard.py")
-BASE = os.path.realpath(tempfile.mkdtemp(prefix=".codex-test-", dir=TESTS))  # not in /tmp: the sandbox permits writes there
-atexit.register(shutil.rmtree, BASE, True)  # a pytest worker that runs no test of this file also makes the folder
+BASE = os.path.realpath(tempfile.mkdtemp(prefix=".codex-test-", dir=os.environ.get("TEST_BASE") or TESTS))  # not in /tmp: the sandbox permits writes there
 HOME, REPO = os.path.join(BASE, "home"), os.path.join(BASE, "repo")
 DEAD = "http://127.0.0.1:9"  # no server uses this port
 SECRET = "FALSE-SECRET"
