@@ -1,6 +1,6 @@
 """Tests for Antigravity (ADR-44): guard.py agy, guard.sh agy, update_check.py agy, and the installer.
 The input is the one of the live probe with agy 1.6.1. No test starts agy: there is no false model for it."""
-import json, os, pty, shutil, subprocess, sys, tempfile, unittest
+import json, os, pty, re, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD, LAUNCHER, CHECK = (os.path.join(ROOT, "hooks", n) for n in ("guard.py", "guard.sh", "update_check.py"))
@@ -223,7 +223,7 @@ def installer(home, *options, answers="", cwd=None):
             os.write(fd, (answers[sent] if sent < len(answers) else "").encode() + b"\n")
             sent += 1
     os.close(fd)
-    return os.waitpid(pid, 0)[1] >> 8, out.decode().replace("\r\n", "\n")
+    return os.waitpid(pid, 0)[1] >> 8, re.sub("\r+\n", "\n", out.decode())
 
 
 class Installer(unittest.TestCase):

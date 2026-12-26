@@ -42,7 +42,7 @@ freeze "$SRC" "$WORK/stub"
 #   Answers are separated by commas. An empty answer is Enter only. EOF is the end of the input.
 # run.py notty <command>: run in a new session without a terminal.
 cat >"$WORK/run.py" <<'PY'
-import os, pty, signal, subprocess, sys
+import os, pty, re, signal, subprocess, sys
 
 signal.alarm(120)  # only for a run that hangs: with a high load, a run is slow
 if sys.argv[1] == "notty":
@@ -67,7 +67,8 @@ while True:
         os.write(fd, b"\x04" if answer == "EOF" else answer.encode() + b"\n")
         sent += 1
 _, status = os.waitpid(pid, 0)
-sys.stdout.write(out.decode().replace("\r\n", "\n"))
+# With a high load, the terminal of macOS sometimes sends \r\r\n for one \n.
+sys.stdout.write(re.sub("\r+\n", "\n", out.decode()))
 sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 99)
 PY
 freeze "$WORK/run.py"
@@ -2252,8 +2253,9 @@ end) 2>&1 | collect &
 
 project 'our files are replaced with no question'; (
 in_project notty
-for f in .claude/hooks/guard.py .codex/rules/claude-code-setup.rules .pi/extensions/inadarei-claude-code-setup.ts; do
-    printf '# old\n' >"$P/$f"
+write_old() { [ -f "$1" ] && printf '# old\n' >"$1"; }
+for f in .claude-code-setup/guard.py .codex/rules/claude-code-setup.rules .pi/extensions/inadarei-claude-code-setup.ts; do
+    check "old file: $f" write_old "$P/$f"
 done
 in_project notty
 check 'guard.py' content_is "$P/.claude-code-setup/guard.py" "$NEWGUARD"
@@ -2381,6 +2383,19 @@ freeze "$WORK/state.py"
 state() { "$PYTHON" "$WORK/state.py" "$@"; }
 healthy() { state healthy "$1"; }
 unchanged() { [ -z "$(state changed "$1" "$2")" ]; } # <folder> <saved state>
+# summary_agrees <folder>: the summary in OUT names the files that changed after the installation. If not, print the two lists.
+summary_agrees() {
+    printf '%s\n' "$OUT" | state named "$1" >"$WORK/named$case_no"
+    state changed "$1" "$WORK/after$case_no" >"$WORK/changed$case_no"
+    cmp -s "$WORK/named$case_no" "$WORK/changed$case_no" && return 0
+    printf '    named in the summary:\n'
+    cat -v "$WORK/named$case_no" | sed 's/^/      /' # -v: show control characters
+    printf '    changed:\n'
+    sed 's/^/      /' "$WORK/changed$case_no"
+    printf '    difference (< only named, > only changed):\n'
+    diff "$WORK/named$case_no" "$WORK/changed$case_no" | cat -v | sed 's/^/      /'
+    return 1
+}
 all_backups() { find "$1" -name '*.backup.*' | grep -c .; }
 
 # user_files: a home folder with the files of a user, from before the installation.
@@ -2483,9 +2498,7 @@ Please confirm (you will be able to approve/deny individual steps) [Y/n] '
     if [ "$version" = now ] || [ "$version" = v1.5 ]; then home_is_back; else home_is_back '.claude/CLAUDE.md '; fi
     check 'temporary files removed' tmp_is_clean
     # The summary agrees with the real changes.
-    printf '%s\n' "$OUT" | state named "$H" >"$WORK/named$case_no"
-    state changed "$H" "$WORK/after$case_no" >"$WORK/changed$case_no"
-    check 'the summary names each changed file, and no other' cmp -s "$WORK/named$case_no" "$WORK/changed$case_no"
+    check 'the summary names each changed file, and no other' summary_agrees "$H"
     state save "$H" "$WORK/end$case_no"
     uninstall_run "$YES"
     check 'second run: exit 0' status_is 0
@@ -2932,9 +2945,7 @@ text'
     check "$new new backups in the Git folder" [ "$(find "$P/.git/claude-code-setup-backups" -type f | grep -c .)" -eq $((count + new)) ]
     check 'no backup that Git can commit' [ -z "$(git -C "$P" status --porcelain -uall | grep backup)" ]
     check 'no commit' [ -z "$(git -C "$P" rev-list --all)" ]
-    printf '%s\n' "$OUT" | state named "$P" >"$WORK/named$case_no"
-    state changed "$P" "$WORK/after$case_no" >"$WORK/changed$case_no"
-    check 'the summary names each changed file, and no other' cmp -s "$WORK/named$case_no" "$WORK/changed$case_no"
+    check 'the summary names each changed file, and no other' summary_agrees "$P"
     in_project_remove "$YES"
     check 'second run' out_has "$NOTHING"
     end) 2>&1 | collect &
