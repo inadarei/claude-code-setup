@@ -110,6 +110,21 @@ some_backup_is() { # <file> <content>
     done
     return 1
 }
+# check_reset <file> <copy of the old file> <start of the backup name>: the user accepted a new file (ADR-47).
+QUESTION='it is not certain which lines are from claude-code-setup and which are yours. Should I move it to a backup and install the new one [N/y] '
+check_reset() {
+    old_copy=$2
+    file=$1
+    set -- "$3".backup.*
+    check 'yes: exit 0' status_is 0
+    check 'yes: only our block' content_is "$file" "$BLOCK"
+    check 'yes: one backup' [ "$#" -eq 1 ]
+    check 'yes: the backup is the old file' cmp -s "$1" "$old_copy"
+    check 'yes: the summary names the backup' out_has "  $file (new file; backup: ${1#"${P:+$P/}"})
+    Copy your own lines from the backup to the end of the new file."
+    check 'yes: no failure' out_lacks 'Failed:'
+    check 'yes: no manual solution' out_lacks 'Move the file away'
+}
 tmp_is_clean() { [ -z "$(ls -A "$CASE_TMP")" ]; }
 
 BLOCKSTART='<!-- inadarei-claude-code-setup: start -->'
@@ -2147,12 +2162,21 @@ $BLOCKSTART" "x $BLOCKSTART
 $BLOCKEND"; do
     project 'damaged markers'; (
     printf 'text\n%s\n' "$damage" >"$P/AGENTS.md"
-    in_project 'y,y'
+    cp "$P/AGENTS.md" "$H/old.md"
+    in_project 'n,y'
     check 'exit 1' status_is 1
-    check 'not changed' content_is "$P/AGENTS.md" "text
-$damage"
+    check 'question' out_has "AGENTS.md: $QUESTION"
+    check 'not changed' cmp -s "$P/AGENTS.md" "$H/old.md"
     check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'the other files are there' project_settings_ok
+    in_project notty
+    check 'no terminal: exit 1' status_is 1
+    check 'no terminal: not changed' cmp -s "$P/AGENTS.md" "$H/old.md"
+    check 'no: no backup' backups 0
+    in_project y
+    cd "$P" || exit 1
+    check_reset AGENTS.md "$H/old.md" "$P/.git/claude-code-setup-backups/AGENTS.md"
+    up_to_date
     end) 2>&1 | collect &
 done
 
@@ -3247,7 +3271,11 @@ t = open(sys.argv[1]).read(); i = t.index("\n```\n") + 5
 open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text v1.3)" "$f" ;;
         esac
         cp "$f" "$H/old.md"
-        run_tty 'y,y'
+        run_notty
+        check 'no terminal: exit 1' status_is 1
+        check 'no terminal: not changed' cmp -s "$f" "$H/old.md"
+        run_tty n
+        check 'install: question' out_has "$f: $QUESTION"
         check 'install: exit 1' status_is 1
         check 'install: not changed' cmp -s "$f" "$H/old.md"
         check 'install: no backup' backup_count "$f" 0
@@ -3269,6 +3297,15 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         check 'uninstall: not changed' cmp -s "$f" "$H/old.md"
         check 'uninstall: says why' out_has "$reason"
         check 'uninstall: the other file is deleted' missing "$H/.gemini/config/AGENTS.md"
+        rm -r "$H/.gemini" # some of these sources have only the instructions
+        run_tty y
+        check_reset "$f" "$H/old.md" "$f"
+        if [ "$problem" = link ]; then
+            check 'yes: the link stays' [ -L "$f" ]
+            check 'yes: the target is new' content_is "$H/real.md" "$BLOCK"
+        fi
+        run_tty y
+        check 'yes: second run' [ "$OUT" = "$UPTODATE" ]
         end) 2>&1 | collect &
     done
 fi
@@ -3279,15 +3316,43 @@ $BLOCK"; do
     mkdir "$H/.grok"
     printf 'text\n%s\n' "$damage" >"$H/.grok/AGENTS.md"
     cp "$H/.grok/AGENTS.md" "$H/old.md"
-    run_tty 'y,y'
+    run_tty n
     check 'install: exit 1' status_is 1
+    check 'install: question' out_has "$H/.grok/AGENTS.md: $QUESTION"
     check 'install: says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     uninstall_run 'y,y'
     check 'uninstall: exit 1' status_is 1
     check 'uninstall: says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'not changed' cmp -s "$H/.grok/AGENTS.md" "$H/old.md"
+    run_tty y
+    check_reset "$H/.grok/AGENTS.md" "$H/old.md" "$H/.grok/AGENTS.md"
     end) 2>&1 | collect &
 done
+
+begin 'own text: a new file for each tool'; (
+mkdir -p "$H/.claude" "$H/.codex" "$H/.gemini/config" "$H/.grok" "$H/.pi/agent"
+printf 'text\n%s\n' "$BLOCKSTART" >"$H/old.md"
+for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md .pi/agent/AGENTS.md; do
+    cp "$H/old.md" "$H/$f"
+done
+run_tty 'y,y,y,y,y'
+for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md .pi/agent/AGENTS.md; do
+    check_reset "$H/$f" "$H/old.md" "$H/$f"
+done
+end) 2>&1 | collect &
+
+begin 'own text: a new file, but no backup is possible'; (
+mkdir "$H/.grok"
+f="$H/.grok/AGENTS.md"
+printf 'text\n%s\n' "$BLOCKSTART" >"$f"
+cp "$f" "$H/old.md"
+chmod a-w "$H/.grok"
+run_tty y
+chmod u+w "$H/.grok"
+check 'exit 1' status_is 1
+check 'says why' out_has "$f (cannot make a backup; file not changed)"
+check 'not changed' cmp -s "$f" "$H/old.md"
+end) 2>&1 | collect &
 
 for text in 'a' 'a\n' 'a\n\n\n' 'a\r\nb\r\n' 'a\r\nb' '\n\n  # a\n\nb  \n' '# AGENTS.md\n\nThis file provides guidance to Claude Code.\n'; do
     begin "own text: a file of the user comes back: '$text'"; (
@@ -3514,7 +3579,7 @@ t = open(sys.argv[1]).read(); fence = "`" * 3; i = t.index("\n%s\n" % fence) + 5
 open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:])' "$f"
     cp "$f" "$H/installed"
     URL="file://$WORK/two"
-    place_run 'y,y,y,y,y,y'
+    place_run 'n,y,y,y,y,y'
     check 'update: exit 1' status_is 1
     check 'update: a warning' out_has "Warning: "
     check 'update: says why' out_has "$reason. The installer continues with the other parts."
@@ -3533,7 +3598,7 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
     inside plain "$ROOT/AGENTS.md" "$f" lf
     inside add "$f" "$H/want"
     cp "$f" "$H/installed"
-    place_run 'y,y,y,y,y,y'
+    place_run 'n,y,y,y,y,y'
     check 'failed download, update: exit 1' status_is 1
     check 'failed download, update: says why' out_has 'the download of the old text for the comparison failed'
     check 'failed download, update: not changed' cmp -s "$f" "$H/installed"
@@ -3545,7 +3610,7 @@ open(sys.argv[1], "w").write(t[:i] + "%ssh\nmine\n%s\n" % (fence, fence) + t[i:]
         printf 'outside\n%s\nsome text\n%s\n' "$BLOCKSTART" "$BLOCKEND" >"$f"
         cp "$f" "$H/installed"
         URL="file://$WORK/two"
-        place_run 'y,y,y,y,y,y'
+        place_run 'n,y,y,y,y,y'
         check 'not close, update: says why' out_has "$reason"
         place_remove "$YES"
         check 'not close, uninstall: says why' out_has "$reason"

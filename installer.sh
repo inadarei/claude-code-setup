@@ -1106,6 +1106,21 @@ install_instructions() {
     fi
 }
 
+# reset_instructions <file>: move it to a backup, and write a new one with only our block (ADR-47).
+reset_instructions() {
+    if ! make_backup "$1"; then
+        add_failed "$1 (cannot make a backup; file not changed)"
+        return 1
+    fi
+    if ! python3 -I "$merge" write home "$tmp_dir/new.md" "$agents" </dev/null ||
+        ! python3 -I "$merge" replace "$tmp_dir/new.md" "$1" </dev/null; then
+        add_failed "$1 (cannot write; file not changed)"
+        return 1
+    fi
+    add_installed "$1 (new file; backup: $backup)
+    Copy your own lines from the backup to the end of the new file."
+}
+
 # merge_settings <kind> <file> <hook script or new AGENTS.md>: see write_merge_script for the kinds.
 # Exit 0: the file was changed. Exit 2: no change is necessary. Exit 1: not changed.
 merge_settings() {
@@ -1121,8 +1136,19 @@ merge_settings() {
     fi
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
-    summary=$(python3 -I "$merge" check "$1" "$2" "$3" </dev/null)
-    case $? in
+    summary=$(python3 -I "$merge" check "$1" "$2" "$3" </dev/null 2>"$tmp_dir/messages")
+    checked=$?
+    case "$1:$checked" in
+        *:0 | *:10) ;;
+        agents:* | home:* | old:*)
+            if confirm "$2: it is not certain which lines are from claude-code-setup and which are yours. Should I move it to a backup and install the new one"; then
+                reset_instructions "$2"
+                return
+            fi
+            ;;
+    esac
+    cat "$tmp_dir/messages" >&2
+    case $checked in
         0) return 2 ;;
         10) ;;
         *)
