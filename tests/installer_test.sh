@@ -110,20 +110,30 @@ some_backup_is() { # <file> <content>
     done
     return 1
 }
-# check_reset <file> <copy of the old file> <start of the backup name>: the user accepted a new file (ADR-47).
-QUESTION='it is not certain which lines are from claude-code-setup and which are yours. Should I move it to a backup and install the new one [N/y] '
+# The questions about a new file, with the reason (ADR-47).
+RESET='Should I move it to a backup and install a new one [N/y] '
+UNSURE="it is not certain which lines are from claude-code-setup and which are yours. $RESET"
+DAMAGED="the two marker comments of inadarei-claude-code-setup are damaged. $RESET"
+NODOWNLOAD="it has instructions of an earlier version, and the download of the old text for the comparison failed. $RESET"
+NOTUTF8="'utf-8' codec can't decode byte 0xff in position 0: invalid start byte. $RESET"
+# check_reset <file> <copy of the old file> <start of the backup name> <question> [content]: the user accepted a new file.
 check_reset() {
     old_copy=$2
     file=$1
+    question=$4
+    content=${5:-$BLOCK}
     set -- "$3".backup.*
     check 'yes: exit 0' status_is 0
-    check 'yes: only our block' content_is "$file" "$BLOCK"
+    check 'yes: the question gives the reason' out_has "$file: $question"
+    check 'yes: the file of a first installation' content_is "$file" "$content"
     check 'yes: one backup' [ "$#" -eq 1 ]
     check 'yes: the backup is the old file' cmp -s "$1" "$old_copy"
     check 'yes: the summary names the backup' out_has "  $file (new file; backup: ${1#"${P:+$P/}"})
     Copy your own lines from the backup to the end of the new file."
     check 'yes: no failure' out_lacks 'Failed:'
-    check 'yes: no manual solution' out_lacks 'Move the file away'
+    for text in 'Move the file away' 'Correct them' 'Try again later'; do
+        check "yes: no manual solution: $text" out_lacks "$text"
+    done
 }
 tmp_is_clean() { [ -z "$(ls -A "$CASE_TMP")" ]; }
 
@@ -2162,10 +2172,11 @@ $BLOCKSTART" "x $BLOCKSTART
 $BLOCKEND"; do
     project 'damaged markers'; (
     printf 'text\n%s\n' "$damage" >"$P/AGENTS.md"
+    printf 'test:\n' >"$P/Makefile"
     cp "$P/AGENTS.md" "$H/old.md"
     in_project 'n,y'
     check 'exit 1' status_is 1
-    check 'question' out_has "AGENTS.md: $QUESTION"
+    check 'question' out_has "AGENTS.md: $DAMAGED"
     check 'not changed' cmp -s "$P/AGENTS.md" "$H/old.md"
     check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'the other files are there' project_settings_ok
@@ -2175,8 +2186,19 @@ $BLOCKEND"; do
     check 'no: no backup' backups 0
     in_project y
     cd "$P" || exit 1
-    check_reset AGENTS.md "$H/old.md" "$P/.git/claude-code-setup-backups/AGENTS.md"
+    # shellcheck disable=SC2016 # the backquotes are part of the Markdown
+    check_reset AGENTS.md "$H/old.md" "$P/.git/claude-code-setup-backups/AGENTS.md" "$DAMAGED" '# AGENTS.md
+
+## About this project
+
+- Run the tests: `make test`
+
+'"$BLOCK"
+    check 'yes: sentence for an agent' out_has 'Read this repository and complete the section'
     up_to_date
+    mv AGENTS.md "$H/reset.md"
+    in_project notty
+    check 'yes: equal to a first installation' cmp -s AGENTS.md "$H/reset.md"
     end) 2>&1 | collect &
 done
 
@@ -3274,8 +3296,10 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         run_notty
         check 'no terminal: exit 1' status_is 1
         check 'no terminal: not changed' cmp -s "$f" "$H/old.md"
+        question=$UNSURE
+        case "$problem" in download | error-page) question=$NODOWNLOAD ;; esac
         run_tty n
-        check 'install: question' out_has "$f: $QUESTION"
+        check 'install: question' out_has "$f: $question"
         check 'install: exit 1' status_is 1
         check 'install: not changed' cmp -s "$f" "$H/old.md"
         check 'install: no backup' backup_count "$f" 0
@@ -3299,7 +3323,7 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         check 'uninstall: the other file is deleted' missing "$H/.gemini/config/AGENTS.md"
         rm -r "$H/.gemini" # some of these sources have only the instructions
         run_tty y
-        check_reset "$f" "$H/old.md" "$f"
+        check_reset "$f" "$H/old.md" "$f" "$question"
         if [ "$problem" = link ]; then
             check 'yes: the link stays' [ -L "$f" ]
             check 'yes: the target is new' content_is "$H/real.md" "$BLOCK"
@@ -3318,14 +3342,14 @@ $BLOCK"; do
     cp "$H/.grok/AGENTS.md" "$H/old.md"
     run_tty n
     check 'install: exit 1' status_is 1
-    check 'install: question' out_has "$H/.grok/AGENTS.md: $QUESTION"
+    check 'install: question' out_has "$H/.grok/AGENTS.md: $DAMAGED"
     check 'install: says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     uninstall_run 'y,y'
     check 'uninstall: exit 1' status_is 1
     check 'uninstall: says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'not changed' cmp -s "$H/.grok/AGENTS.md" "$H/old.md"
     run_tty y
-    check_reset "$H/.grok/AGENTS.md" "$H/old.md" "$H/.grok/AGENTS.md"
+    check_reset "$H/.grok/AGENTS.md" "$H/old.md" "$H/.grok/AGENTS.md" "$DAMAGED"
     end) 2>&1 | collect &
 done
 
@@ -3337,8 +3361,20 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENT
 done
 run_tty 'y,y,y,y,y'
 for f in .claude/CLAUDE.md .codex/AGENTS.md .gemini/config/AGENTS.md .grok/AGENTS.md .pi/agent/AGENTS.md; do
-    check_reset "$H/$f" "$H/old.md" "$H/$f"
+    check_reset "$H/$f" "$H/old.md" "$H/$f" "$DAMAGED"
 done
+end) 2>&1 | collect &
+
+begin 'own text: not UTF-8'; (
+mkdir "$H/.grok"
+f="$H/.grok/AGENTS.md"
+printf '\377text\n' >"$f"
+cp "$f" "$H/old.md"
+run_tty n
+check 'no: exit 1' status_is 1
+check 'no: not changed' cmp -s "$f" "$H/old.md"
+run_tty y
+check_reset "$f" "$H/old.md" "$f" "$NOTUTF8"
 end) 2>&1 | collect &
 
 begin 'own text: a new file, but no backup is possible'; (

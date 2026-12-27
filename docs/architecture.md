@@ -497,9 +497,9 @@ Numbers that are missing here are in "Replaced decisions".
 
 - **Date:** 2026-12-27
 - **Context:** If it is not certain which lines are ours, the installer changed nothing and gave `mv` commands (ADR-40). The user had to do these steps manually and start the installer again.
-- **Decision:** If there is a terminal, the installer asks if it should move the file to a backup and install the new one. The default is "no".
-- **Cases:** Each failure of the check of an instructions file gets the question: an uncertain result, a failed download of the old texts, and damaged markers. It applies to the instructions files of the home folder and to `AGENTS.md` in a project.
-- **"Yes":** The installer makes a backup with `make_backup`, as for each other change. It then writes a file that contains only our block. The summary names the backup and tells the user to copy their own lines from it. The file is not a failure, so the other parts continue as after a usual update.
+- **Decision:** If there is a terminal, the installer asks if it should move the file to a backup and install a new one. The question gives the real reason, for example: `<file>: the two marker comments of inadarei-claude-code-setup are damaged. Should I move it to a backup and install a new one [N/y]`. The default is "no".
+- **Cases:** Each failure of the check of an instructions file gets the question: an uncertain result, a failed download of the old texts, damaged markers, and a file that is not UTF-8. It applies to the instructions files of the home folder and to `AGENTS.md` in a project.
+- **"Yes":** The installer makes a backup with `make_backup`, as for each other change. It then writes the same file as a first installation. In the home folder, this is only our block. In a project, it is the heading, the section "About this project" with the test command, and our block. The installer then also shows the sentence for an agent that completes this section. The summary names the backup and tells the user to copy their own lines from it. The file is not a failure, so the other parts continue as after a usual update.
 - **"No", or no terminal:** The result is the same as before: a warning or an error with the manual solution, no change, and a nonzero exit status. The manual solution appears only in this case, because after "yes" it is not necessary.
 - **Links:** The installer writes to the target of a symbolic link, and the link stays (ADR-7).
 - **Uninstallation:** No change. A backup is never an input (ADR-39).

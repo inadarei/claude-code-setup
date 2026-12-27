@@ -132,7 +132,7 @@ install_file() {
 #      merge.py remove check|write hooks|deny|ask|teams|codex|agy|agents|home|old <file> [our script...]
 #      merge.py replace <new file> <destination>
 #      merge.py outside <folder> <file>...: print each file that leads out of the folder
-# "check" prints a summary and the question for a file that exists, and changes nothing.
+# "check" prints a summary and the question for a file that exists, and changes nothing. After an error, it prints the reason.
 # Exit 0: nothing to change, or written. Exit 10: there is a change to make.
 # Exit 11, only for "remove check home|old": nothing of the user is in the file.
 write_merge_script() {
@@ -980,6 +980,8 @@ try:
     sys.exit({"replace": replace, "outside": outside, "remove": remove}.get(sys.argv[1], lambda *a: merge(sys.argv[1], *a))(*sys.argv[2:]))
 except Exception as error:
     name = sys.argv[4 if sys.argv[1] == "remove" else 3]
+    if sys.argv[1] == "check":  # the reason, for the question of the installer (ADR-47)
+        print(str(error).split(". ")[0])
     if sys.argv[1] == "remove" or not isinstance(error, Unsure):
         sys.exit("Error: %s: %s" % (name, error))
     text = str(error)
@@ -1106,18 +1108,21 @@ install_instructions() {
     fi
 }
 
-# reset_instructions <file>: move it to a backup, and write a new one with only our block (ADR-47).
+# reset_instructions <kind> <file>: move it to a backup, and write the file of a first installation (ADR-47).
 reset_instructions() {
-    if ! make_backup "$1"; then
-        add_failed "$1 (cannot make a backup; file not changed)"
+    if ! make_backup "$2"; then
+        add_failed "$2 (cannot make a backup; file not changed)"
         return 1
     fi
-    if ! python3 -I "$merge" write home "$tmp_dir/new.md" "$agents" </dev/null ||
-        ! python3 -I "$merge" replace "$tmp_dir/new.md" "$1" </dev/null; then
-        add_failed "$1 (cannot write; file not changed)"
+    new_kind=home
+    [ "$1" != agents ] || new_kind=agents
+    if ! python3 -I "$merge" write "$new_kind" "$tmp_dir/new.md" "$agents" </dev/null ||
+        ! python3 -I "$merge" replace "$tmp_dir/new.md" "$2" </dev/null; then
+        add_failed "$2 (cannot write; file not changed)"
         return 1
     fi
-    add_installed "$1 (new file; backup: $backup)
+    [ "$1" != agents ] || new_agents=yes # for the hint in install_project
+    add_installed "$2 (new file; backup: $backup)
     Copy your own lines from the backup to the end of the new file."
 }
 
@@ -1141,8 +1146,8 @@ merge_settings() {
     case "$1:$checked" in
         *:0 | *:10) ;;
         agents:* | home:* | old:*)
-            if confirm "$2: it is not certain which lines are from claude-code-setup and which are yours. Should I move it to a backup and install the new one"; then
-                reset_instructions "$2"
+            if confirm "$2: $summary. Should I move it to a backup and install a new one"; then
+                reset_instructions "$1" "$2"
                 return
             fi
             ;;
