@@ -111,27 +111,49 @@ some_backup_is() { # <file> <content>
     return 1
 }
 # The questions about a new file, with the reason (ADR-47).
-RESET='Should I move it to a backup and install a new one [N/y] '
-UNSURE="it is not certain which lines are from claude-code-setup and which are yours. $RESET"
-DAMAGED="the two marker comments of inadarei-claude-code-setup are damaged. $RESET"
-NODOWNLOAD="it has instructions of an earlier version, and the download of the old text for the comparison failed. $RESET"
-NOTUTF8="'utf-8' codec can't decode byte 0xff in position 0: invalid start byte. $RESET"
-# check_reset <file> <copy of the old file> <start of the backup name> <question> [content]: the user accepted a new file.
+UNSURE='it is not certain which lines are from claude-code-setup and which are yours'
+DAMAGED='the two marker comments of inadarei-claude-code-setup are damaged'
+NODOWNLOAD='it has instructions of an earlier version, and the download of the old text for the comparison failed'
+NOTUTF8='the file is not UTF-8 text'
+question_for() { # <file> <reason>
+    if [ -L "$1" ]; then
+        target=$("$PYTHON" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")
+        target="~${target#"$H"}"
+        printf '%s' "~${1#"$H"} is a link to $target: $2. Should I back up and replace $target (the link stays) [N/y] "
+    else
+        printf '%s' "$1: $2. Should I move it to a backup and install a new one [N/y] "
+    fi
+}
+# fake_python <lines of case>: a python3 that fails for some calls. The words are: action, kind or source, file.
+fake_python() {
+    mkdir "$H/bin"
+    # shellcheck disable=SC2016 # the new script expands the variables
+    printf '#!/bin/sh\ncase "$3 $4 $5" in\n%s\nesac\nexec "%s" "$@"\n' "$1" "$PYTHON" >"$H/bin/python3"
+    chmod +x "$H/bin/python3"
+    RUN_PATH="$H/bin:$PATH"
+}
+# damaged_file <file>: a file with damaged markers, and a copy of it.
+damaged_file() {
+    mkdir -p "$(dirname "$1")"
+    printf 'text\n%s\n' "$BLOCKSTART" >"$1"
+    cp "$1" "$H/old.md"
+}
+# check_reset <file> <copy of the old file> <start of the backup name> <reason> [content]: the user accepted a new file.
 check_reset() {
     old_copy=$2
     file=$1
-    question=$4
+    reason=$4
     content=${5:-$BLOCK}
     set -- "$3".backup.*
     check 'yes: exit 0' status_is 0
-    check 'yes: the question gives the reason' out_has "$file: $question"
+    check 'yes: the question gives the reason' out_has "$(question_for "$file" "$reason")"
     check 'yes: the file of a first installation' content_is "$file" "$content"
     check 'yes: one backup' [ "$#" -eq 1 ]
     check 'yes: the backup is the old file' cmp -s "$1" "$old_copy"
     check 'yes: the summary names the backup' out_has "  $file (new file; backup: ${1#"${P:+$P/}"})
     Copy your own lines from the backup to the end of the new file."
     check 'yes: no failure' out_lacks 'Failed:'
-    for text in 'Move the file away' 'Correct them' 'Try again later'; do
+    for text in 'Move the file away' 'Correct them' 'Try again later' 'Save it as'; do
         check "yes: no manual solution: $text" out_lacks "$text"
     done
 }
@@ -2176,7 +2198,7 @@ $BLOCKEND"; do
     cp "$P/AGENTS.md" "$H/old.md"
     in_project 'n,y'
     check 'exit 1' status_is 1
-    check 'question' out_has "AGENTS.md: $DAMAGED"
+    check 'question' out_has "$(question_for AGENTS.md "$DAMAGED")"
     check 'not changed' cmp -s "$P/AGENTS.md" "$H/old.md"
     check 'says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     check 'the other files are there' project_settings_ok
@@ -3296,10 +3318,10 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         run_notty
         check 'no terminal: exit 1' status_is 1
         check 'no terminal: not changed' cmp -s "$f" "$H/old.md"
-        question=$UNSURE
-        case "$problem" in download | error-page) question=$NODOWNLOAD ;; esac
+        why=$UNSURE
+        case "$problem" in download | error-page) why=$NODOWNLOAD ;; esac
         run_tty n
-        check 'install: question' out_has "$f: $question"
+        check 'install: question' out_has "$(question_for "$f" "$why")"
         check 'install: exit 1' status_is 1
         check 'install: not changed' cmp -s "$f" "$H/old.md"
         check 'install: no backup' backup_count "$f" 0
@@ -3323,7 +3345,7 @@ open(sys.argv[2], "w").write(t[:i] + "```sh\nmine\n```\n" + t[i:])' "$(old_text 
         check 'uninstall: the other file is deleted' missing "$H/.gemini/config/AGENTS.md"
         rm -r "$H/.gemini" # some of these sources have only the instructions
         run_tty y
-        check_reset "$f" "$H/old.md" "$f" "$question"
+        check_reset "$f" "$H/old.md" "$f" "$why"
         if [ "$problem" = link ]; then
             check 'yes: the link stays' [ -L "$f" ]
             check 'yes: the target is new' content_is "$H/real.md" "$BLOCK"
@@ -3342,7 +3364,7 @@ $BLOCK"; do
     cp "$H/.grok/AGENTS.md" "$H/old.md"
     run_tty n
     check 'install: exit 1' status_is 1
-    check 'install: question' out_has "$H/.grok/AGENTS.md: $DAMAGED"
+    check 'install: question' out_has "$(question_for "$H/.grok/AGENTS.md" "$DAMAGED")"
     check 'install: says why' out_has 'marker comments of inadarei-claude-code-setup are damaged'
     uninstall_run 'y,y'
     check 'uninstall: exit 1' status_is 1
@@ -3388,6 +3410,91 @@ chmod u+w "$H/.grok"
 check 'exit 1' status_is 1
 check 'says why' out_has "$f (cannot make a backup; file not changed)"
 check 'not changed' cmp -s "$f" "$H/old.md"
+end) 2>&1 | collect &
+
+# Failures that are not a condition of the file: no question (ADR-47).
+for problem in 'bad source' 'no reason' 'stopped check'; do
+    begin "own text: no new file is offered: $problem"; (
+    f="$H/.grok/AGENTS.md"
+    damaged_file "$f"
+    case "$problem" in
+        'bad source')
+            copy_of "$SRC" "$H/bad"
+            printf '\377\n' >"$H/bad/AGENTS.md"
+            URL="file://$H/bad"
+            ;;
+        'no reason') fake_python '"check home "*) exit 12 ;;' ;;
+        *) fake_python '"check home "*) kill -9 $$ ;;' ;;
+    esac
+    run_tty y
+    check 'exit 1' status_is 1
+    check 'no question' out_lacks '[N/y]'
+    check 'reported' out_has "$f (cannot change it safely; file not changed)"
+    check 'not changed' cmp -s "$f" "$H/old.md"
+    check 'no backup' backup_count "$f" 0
+    end) 2>&1 | collect &
+done
+
+begin 'own text: the new file cannot be made'; (
+f="$H/.grok/AGENTS.md"
+damaged_file "$f"
+fake_python '"write home "*/new.md) exit 1 ;;'
+run_tty y
+check 'exit 1' status_is 1
+check 'reported' out_has "$f (cannot make the new file; file not changed)"
+check 'not changed' cmp -s "$f" "$H/old.md"
+check 'no backup' backup_count "$f" 0
+end) 2>&1 | collect &
+
+begin 'own text: the replacement fails after the backup'; (
+f="$H/.grok/AGENTS.md"
+damaged_file "$f"
+fake_python '"replace "*"/new.md "*) exit 1 ;;'
+run_tty y
+check 'exit 1' status_is 1
+check 'not changed' cmp -s "$f" "$H/old.md"
+check 'one backup' backup_count "$f" 1
+check 'the backup is the old file' cmp -s "$f".backup.* "$H/old.md"
+check 'the failure names the backup' out_has "
+Failed:
+  $f (cannot write; file not changed; backup: $(echo "$f".backup.*))"
+end) 2>&1 | collect &
+
+begin 'own text: a different answer for each tool'; (
+damaged_file "$H/.claude/CLAUDE.md"
+damaged_file "$H/.codex/AGENTS.md"
+run_tty 'y,n'
+check 'exit 1' status_is 1
+check 'two questions' [ "$(printf '%s\n' "$OUT" | grep -c 'Should I move it to a backup')" -eq 2 ]
+check 'yes: new' content_is "$H/.claude/CLAUDE.md" "$BLOCK"
+check 'yes: one backup' backup_count "$H/.claude/CLAUDE.md" 1
+check 'yes: no failure' out_lacks "$H/.claude/CLAUDE.md (cannot"
+check 'no: not changed' cmp -s "$H/.codex/AGENTS.md" "$H/old.md"
+check 'no: no backup' backup_count "$H/.codex/AGENTS.md" 0
+check 'no: reported' out_has "$H/.codex/AGENTS.md (cannot change it safely; file not changed)"
+end) 2>&1 | collect &
+
+begin 'own text: a new file for two links to one target'; (
+damaged_file "$H/dotfiles/agents.md"
+mkdir "$H/.claude" "$H/.grok"
+ln -s ../dotfiles/agents.md "$H/.claude/CLAUDE.md"
+ln -s ../dotfiles/agents.md "$H/.grok/AGENTS.md"
+run_tty 'y,y'
+check_reset "$H/.claude/CLAUDE.md" "$H/old.md" "$H/.claude/CLAUDE.md" "$DAMAGED"
+check 'one question' [ "$(printf '%s\n' "$OUT" | grep -c '\[N/y\]')" -eq 1 ]
+check 'no second backup' [ "$(find "$H" -name '*.backup.*' | grep -c .)" -eq 1 ]
+check 'the first link stays' [ -L "$H/.claude/CLAUDE.md" ]
+check 'the second link stays' [ -L "$H/.grok/AGENTS.md" ]
+end) 2>&1 | collect &
+
+begin 'own text: the end of the input at the question'; (
+f="$H/.grok/AGENTS.md"
+damaged_file "$f"
+run_tty EOF
+check 'exit 1' status_is 1
+check 'question' out_has "$(question_for "$f" "$DAMAGED")"
+check 'not changed' cmp -s "$f" "$H/old.md"
+check 'no backup' backup_count "$f" 0
 end) 2>&1 | collect &
 
 for text in 'a' 'a\n' 'a\n\n\n' 'a\r\nb\r\n' 'a\r\nb' '\n\n  # a\n\nb  \n' '# AGENTS.md\n\nThis file provides guidance to Claude Code.\n'; do
