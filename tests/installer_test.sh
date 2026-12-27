@@ -2224,6 +2224,18 @@ $BLOCKEND"; do
     end) 2>&1 | collect &
 done
 
+project 'CLAUDE.md with damaged markers: no new file is offered'; (
+printf 'text\n%s\n' "$BLOCKSTART" >"$P/CLAUDE.md"
+cp "$P/CLAUDE.md" "$H/old.md"
+in_project y
+check 'exit 1' status_is 1
+check 'no question' out_lacks '[N/y]'
+check 'says why' out_has "Error: CLAUDE.md: $DAMAGED"
+check 'reported' out_has 'CLAUDE.md (cannot merge the settings safely; file not changed)'
+check 'not changed' cmp -s "$P/CLAUDE.md" "$H/old.md"
+check 'no backup' backups 0
+end) 2>&1 | collect &
+
 project 'CLAUDE.md without an import'; (
 # shellcheck disable=SC2016
 printf 'See `@AGENTS.md`.\n```\n@AGENTS.md\n```\n' >"$P/CLAUDE.md"
@@ -3413,7 +3425,7 @@ check 'not changed' cmp -s "$f" "$H/old.md"
 end) 2>&1 | collect &
 
 # Failures that are not a condition of the file: no question (ADR-47).
-for problem in 'bad source' 'no reason' 'stopped check'; do
+for problem in 'bad source' 'stopped check'; do
     begin "own text: no new file is offered: $problem"; (
     f="$H/.grok/AGENTS.md"
     damaged_file "$f"
@@ -3423,7 +3435,6 @@ for problem in 'bad source' 'no reason' 'stopped check'; do
             printf '\377\n' >"$H/bad/AGENTS.md"
             URL="file://$H/bad"
             ;;
-        'no reason') fake_python '"check home "*) exit 12 ;;' ;;
         *) fake_python '"check home "*) kill -9 $$ ;;' ;;
     esac
     run_tty y

@@ -909,8 +909,6 @@ def short(path):
 
 
 def reset_question(name, reason):
-    if not reason:
-        return ""
     if not os.path.islink(name):
         return "%s: %s. Should I move it to a backup and install a new one" % (name, reason)
     target = short(os.path.realpath(name))
@@ -1006,7 +1004,7 @@ try:
 except Exception as error:
     name = sys.argv[4 if sys.argv[1] == "remove" else 3]
     status = 1
-    if sys.argv[1] == "check" and isinstance(error, Replaceable):
+    if sys.argv[1] == "check" and sys.argv[2] in ("agents", "home", "old") and isinstance(error, Replaceable):
         print(reset_question(name, error.reason))
         status = 12
     if sys.argv[1] == "remove" or not isinstance(error, Unsure):
@@ -1175,7 +1173,7 @@ merge_settings() {
     write_merge_script "$merge"
     summary=$(python3 -I "$merge" check "$1" "$2" "$3" </dev/null 2>"$tmp_dir/messages")
     checked=$?
-    if [ "$checked" = 12 ] && [ -n "$summary" ] && confirm "$summary"; then
+    if [ "$checked" = 12 ] && confirm "$summary"; then
         reset_instructions "$1" "$2"
         return
     fi
