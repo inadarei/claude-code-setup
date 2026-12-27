@@ -2,7 +2,7 @@
 
 The script always uses the repository that contains it. The tests start only the copy in the temporary clone.
 """
-import os, pty, shutil, signal, subprocess, sys, tempfile, unittest
+import os, pty, re, shutil, signal, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 LINT_FILES = ("installer.sh", "hooks/guard.py", "hooks/guard.sh", "tests/test_launcher.py", "hooks/update_check.py", "hooks/workers.py", "tests/test_workers.py", "tests/installer_test.sh", "tests/test_guard.py", "tests/test_codex.py", "tests/test_claude.py", "tests/test_pi.py", "tests/test_update_check.py", "tests/test_release.py", "tests/test_agy.py", "tests/run.py", "tests/cases.sh", "tests/test_run.py")
@@ -96,7 +96,7 @@ class Release(unittest.TestCase):
                 os.write(fd, text.encode() if text == "\x04" else text.encode() + b"\n")
                 asked += 1
         os.close(fd)
-        self.out = out.decode().replace("\r\n", "\n")
+        self.out = re.sub("\r+\n", "\n", out.decode())
         return os.waitpid(pid, 0)[1] >> 8
 
     def gh_calls(self):
