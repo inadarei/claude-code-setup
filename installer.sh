@@ -134,6 +134,7 @@ install_file() {
 #      merge.py outside <folder> <file>...: print each file that leads out of the folder
 # "check" prints a summary and the question for a file that exists, and changes nothing.
 # Exit 0: nothing to change, or written. Exit 10: there is a change to make.
+# Exit 12, only for "check": the installer can offer a new instructions file, and the output is the question (ADR-47).
 # Exit 11, only for "remove check home|old": nothing of the user is in the file.
 write_merge_script() {
     cat >"$1" <<'PY'
@@ -367,13 +368,20 @@ def codes(lines):
     return [base64.b64encode(hashlib.sha256(line.rstrip().encode()).digest()[:3]).decode() for line in filled(lines)]
 
 
-class Unsure(ValueError):
+class Replaceable(ValueError):
+    """A condition of an instructions file for which the installer offers a new file (ADR-47)."""
+    def __init__(self, reason, advice):
+        self.reason = reason
+        ValueError.__init__(self, "%s. %s" % (reason, advice))
+
+
+class Unsure(Replaceable):
     """It is not certain which lines of an instructions file are ours."""
-    WHY = "it is not certain which lines are from claude-code-setup and which are yours. "
+    WHY = "it is not certain which lines are from claude-code-setup and which are yours"
 
     def __init__(self, in_block):
         self.in_block = in_block
-        ValueError.__init__(self, self.WHY + (
+        Replaceable.__init__(self, self.WHY, (
             "Move your own lines out of the block between the two marker comments" if in_block else "Delete our old lines from this file") + ", and run the command again")
 
 
@@ -386,7 +394,7 @@ def own_text(text, in_block=False, installed=None):
     if not installed:
         folder = os.path.join(os.path.dirname(sys.argv[0]), "old")
         if not os.path.isdir(folder):
-            raise ValueError("it has instructions of an earlier version, and the download of the old text for the comparison failed. Try again later, or delete our old lines from this file")
+            raise Replaceable("it has instructions of an earlier version, and the download of the old text for the comparison failed", "Try again later, or delete our old lines from this file")
         known = [codes(read(os.path.join(folder, name)).splitlines()) for name in sorted(os.listdir(folder))]
     lines = text.splitlines()
     rows, found = [i for i, line in enumerate(lines) if line.strip()], codes(lines)
@@ -423,7 +431,7 @@ def split_block(text):
     """The text before our block, the lines of the user in it, the text after it, the codes in it, and True if all our lines are there."""
     lines = [line.strip() for line in text.splitlines()]
     if not (text.count(START) == text.count(END) == lines.count(START) == lines.count(END) == 1 and text.index(START) < text.index(END)):
-        raise ValueError("the two marker comments of inadarei-claude-code-setup are damaged. Correct them, or delete the block")
+        raise Replaceable("the two marker comments of inadarei-claude-code-setup are damaged", "Correct them, or delete the block")
     before, rest = text.split(START)
     body, after = rest.split(END)
     note = re.search(re.escape(NOTE).replace("%s", "((?:[A-Za-z0-9+/]{4})+)"), body)
@@ -895,10 +903,21 @@ def remove(action, kind, name, *scripts):
 JSON_KINDS = {"claude", "claude-project", "codex-hooks", "agy", "agy-project"}
 
 
+def short(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
+
+def reset_question(name, reason):
+    if not os.path.islink(name):
+        return "%s: %s. Should I move it to a backup and install a new one" % (name, reason)
+    target = short(os.path.realpath(name))
+    return "%s is a link to %s: %s. Should I back up and replace %s (the link stays)" % (short(name), target, reason, target)
+
+
 def summary(kind, path, old, lines, removed):
     """The text before the answer. The shell adds [N/y]. removed: the names in the removed "ask first" rules."""
-    home = os.path.expanduser("~")
-    path = "~" + path[len(home):] if path.startswith(home + "/") else path
+    path = short(path)
     if removed or any(x.startswith("remove ") for x in lines):
         lines = [x if x.startswith("remove ") else "add " + x for x in lines]
     if removed:
@@ -939,6 +958,10 @@ def merge(action, kind, name, guard):
             old = f.read()
     except FileNotFoundError:
         old = None
+    except UnicodeDecodeError:
+        if kind not in ("agents", "home", "old"):
+            raise
+        raise Replaceable("the file is not UTF-8 text", "Save it as UTF-8, and run the command again")
     removed = []
     if kind == "claude":
         installed = lambda script: os.path.isfile(os.path.join(os.path.dirname(guard), script))
@@ -980,13 +1003,19 @@ try:
     sys.exit({"replace": replace, "outside": outside, "remove": remove}.get(sys.argv[1], lambda *a: merge(sys.argv[1], *a))(*sys.argv[2:]))
 except Exception as error:
     name = sys.argv[4 if sys.argv[1] == "remove" else 3]
+    status = 1
+    if sys.argv[1] == "check" and sys.argv[2] in ("agents", "home", "old") and isinstance(error, Replaceable):
+        print(reset_question(name, error.reason))
+        status = 12
     if sys.argv[1] == "remove" or not isinstance(error, Unsure):
-        sys.exit("Error: %s: %s" % (name, error))
+        print("Error: %s: %s" % (name, error), file=sys.stderr)
+        sys.exit(status)
     text = str(error)
     if not error.in_block:  # move the target of a link, so that the link stays
         f = shlex.quote(os.path.realpath(name) if os.path.islink(name) else os.path.abspath(name))
-        text = error.WHY + "Move the file away (mv %s %s.old), run the installer again, then copy your own lines from %s.old to the end of the new file" % (f, f, f)
-    sys.exit("Warning: %s: %s. The installer continues with the other parts." % (name, text))
+        text = error.WHY + ". Move the file away (mv %s %s.old), run the installer again, then copy your own lines from %s.old to the end of the new file" % (f, f, f)
+    print("Warning: %s: %s. The installer continues with the other parts." % (name, text), file=sys.stderr)
+    sys.exit(status)
 PY
 }
 
@@ -1106,6 +1135,27 @@ install_instructions() {
     fi
 }
 
+# reset_instructions <kind> <file>: move it to a backup, and write the file of a first installation (ADR-47).
+reset_instructions() {
+    new_kind=home
+    [ "$1" != agents ] || new_kind=agents
+    if ! python3 -I "$merge" write "$new_kind" "$tmp_dir/new.md" "$agents" </dev/null; then
+        add_failed "$2 (cannot make the new file; file not changed)"
+        return 1
+    fi
+    if ! make_backup "$2"; then
+        add_failed "$2 (cannot make a backup; file not changed)"
+        return 1
+    fi
+    if ! python3 -I "$merge" replace "$tmp_dir/new.md" "$2" </dev/null; then
+        add_failed "$2 (cannot write; file not changed; backup: $backup)"
+        return 1
+    fi
+    [ "$1" != agents ] || new_agents=yes # for the hint in install_project
+    add_installed "$2 (new file; backup: $backup)
+    Copy your own lines from the backup to the end of the new file."
+}
+
 # merge_settings <kind> <file> <hook script or new AGENTS.md>: see write_merge_script for the kinds.
 # Exit 0: the file was changed. Exit 2: no change is necessary. Exit 1: not changed.
 merge_settings() {
@@ -1121,8 +1171,14 @@ merge_settings() {
     fi
     merge="$tmp_dir/merge.py"
     write_merge_script "$merge"
-    summary=$(python3 -I "$merge" check "$1" "$2" "$3" </dev/null)
-    case $? in
+    summary=$(python3 -I "$merge" check "$1" "$2" "$3" </dev/null 2>"$tmp_dir/messages")
+    checked=$?
+    if [ "$checked" = 12 ] && confirm "$summary"; then
+        reset_instructions "$1" "$2"
+        return
+    fi
+    cat "$tmp_dir/messages" >&2
+    case $checked in
         0) return 2 ;;
         10) ;;
         *)
