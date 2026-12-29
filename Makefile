@@ -1,8 +1,11 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-installer test-python release
+.PHONY: help install lint test test-installer test-python release
 
 help: ## Show this help
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+install: ## Install this checkout into the home folder: also a branch, or changes that are not committed
+	@INSTALLER_REPO_RAW="file://$(CURDIR)" sh installer.sh
 
 lint: ## Check the shell scripts with shellcheck and the Python syntax
 	shellcheck installer.sh hooks/guard.sh scripts/release.sh tests/cases.sh tests/installer_test.sh
