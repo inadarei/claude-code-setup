@@ -404,6 +404,98 @@ class Guard(unittest.TestCase):
 REMOTE = """hc run --bg --on idspark --name w --cwd code/x sh -c 'env AGENT_ROLE=worker PATH="$HOME/.local/bin:$PATH" claude --model sonnet --permission-mode auto "You are a worker. Do x. Report with hc send mac/t59 when done or stuck."'"""
 
 
+class Ponytail(unittest.TestCase):
+    """ADR-48: no question for the workers of a ponytail command that the owner typed in the session."""
+    COMMANDS = ["ponytail"] + ["ponytail-" + n for n in ("audit", "debt", "gain", "help", "review", "task-to-pr")]
+
+    def typed(self, command, prefix="ponytail:", **changes):
+        name = prefix + command
+        content = "<command-message>%s</command-message>\n<command-name>/%s</command-name>\n<command-args>x</command-args>" % (name, name)
+        return json.dumps(dict({"type": "user", "origin": {"kind": "human"}, "isSidechain": False, "message": {"role": "user", "content": content}}, **changes))
+
+    def transcript(self, *lines):
+        handle, path = tempfile.mkstemp(dir=BASE)
+        with os.fdopen(handle, "wb") as f:
+            f.write(b"".join((line if isinstance(line, bytes) else line.encode()) + b"\n" for line in lines))
+        return path
+
+    def start(self, mark="PONYTAIL_RUN=true", before=""):
+        return "hc run --bg --name w %senv AGENT_ROLE=worker %s claude --model opus --permission-mode auto 'You are a worker. x'" % (before, mark)
+
+    def both(self, want, path):
+        """The two forms of the mark, and a start without hc."""
+        for command in (self.start(), self.start().split("w ", 1)[1]):
+            self.assertEqual(run("Bash", {"command": command}, transcript_path=path), want, command)
+        for tool in ("Agent", "Task"):
+            self.assertEqual(run(tool, {"subagent_type": "general-purpose", "description": "ponytail: x"}, transcript_path=path), want, tool)
+
+    def test_each_command(self):
+        for command in self.COMMANDS:
+            for prefix in ("ponytail:", ""):
+                with self.subTest(command=command, prefix=prefix):
+                    self.both(None, self.transcript('{"type":"mode"}', self.typed(command, prefix), '{"type":"assistant"}'))
+
+    def test_a_mark_without_a_typed_command_asks(self):
+        for lines in ([], [self.typed("ponytail-new")], [self.typed("ponytail", "other:")], [self.typed("review", "")]):
+            with self.subTest(lines):
+                self.both("ask", self.transcript(*lines))
+
+    def test_no_mark_or_a_different_mark_asks(self):
+        path = self.transcript(self.typed("ponytail-review"))
+        for mark in ("", "PONYTAIL_RUN=", "PONYTAIL_RUN=false", "PONYTAIL_RUN=none", "PONYTAIL_RUN=True", "PONYTAIL_RUN=1", "PONYTAIL_RUN=true1", "PONYTAIL_RUN=ponytail-review", "XPONYTAIL_RUN=true"):
+            with self.subTest(mark):
+                self.assertEqual(run("Bash", {"command": self.start(mark)}, transcript_path=path), "ask")
+        for data in ({}, {"description": ""}, {"description": "ponytail"}, {"description": "ponytail-review: x"}, {"description": "Do ponytail: x"}, {"description": 5}):
+            self.assertEqual(run("Agent", data, transcript_path=path), "ask", data)
+        self.assertEqual(run("Workflow", {"description": "ponytail: x"}, transcript_path=path), "ask")
+
+    def test_only_a_line_of_the_owner_counts(self):
+        text = json.loads(self.typed("ponytail-review"))["message"]["content"]
+        for changes in ({"message": {"content": [{"type": "tool_result", "content": text}]}}, {"message": {"content": [{"type": "text", "text": text}]}},
+                        {"type": "assistant"}, {"origin": None}, {"origin": {"kind": "task-notification"}}, {"message": None},
+                        {"message": {"content": "What is this? " + text}},
+                        {"message": {"content": "<command-name>/other</command-name>\n<command-args>" + text + "</command-args>"}}):
+            with self.subTest(changes):
+                self.both("ask", self.transcript(self.typed("ponytail-review", **changes)))
+
+    def test_a_missing_or_damaged_transcript(self):
+        line = self.typed("ponytail-review")
+        for path in (None, 5, BASE + "/missing", BASE, self.transcript(line[:-9]), self.transcript(b"\xff" + line.encode()), self.transcript("[%s]" % line)):
+            with self.subTest(path):
+                self.both("ask", path)
+                self.assertEqual(run("Bash", {"command": self.start() + " && rm src/a.py"}, transcript_path=path), "deny")
+        self.assertEqual(run("Bash", {"command": self.start()}), "ask")
+        self.both(None, self.transcript(line[:-9], b"\xff" + line.encode(), "", "x</command-name>", line))
+
+    def test_what_stays(self):
+        path = self.transcript(self.typed("ponytail-review"))
+        good, sudo = self.start(), "su" + "do"
+        for want, commands in (
+                (None, [good + " && " + good, good + "; ls", good.replace("worker. x", "worker. Explain --cloud and --environment=e")]),
+                ("ask", [good + "; " + self.start(""), self.start("") + "; " + good, "PONYTAIL_RUN=true; " + self.start(""),
+                         self.start(before="--on idspark "), self.start(before="--on=idspark "), sudo + " ls; " + good, good + "; " + sudo + " ls",
+                         "PONYTAIL_RUN=true codex exec x"] + [good.replace("--model", o + " --model") for o in ("--cloud", "--cloud=x", "--environment e", "--environment=e")]),
+                ("deny", [good + " && rm src/a.py", good + "; gh pr merge 1", good + "; claude -p x", good.replace("AGENT_ROLE=worker", ""), good.replace("--model opus", "")])):
+            for command in commands:
+                with self.subTest(command):
+                    self.assertEqual(run("Bash", {"command": command}, transcript_path=path), want)
+        for tool in ("Agent", "Task"):
+            for isolation, want in (("remote", "ask"), ("worktree", None)):
+                with self.subTest(tool=tool, isolation=isolation):
+                    self.assertEqual(run(tool, {"description": "ponytail: x", "isolation": isolation}, transcript_path=path), want)
+        for worker in WORKERS:
+            self.assertEqual(run("Bash", {"command": good}, transcript_path=path, **worker), "deny")
+            self.assertEqual(run("Agent", {"description": "ponytail: x"}, transcript_path=path, **worker), "deny")
+
+    def test_pi_and_antigravity_ask(self):
+        path = self.transcript(self.typed("ponytail-review"))
+        self.assertEqual(run("bash", {"command": self.start()}, args=["pi"], transcript_path=path), "ask")
+        for call in ({"name": "run_command", "args": {"CommandLine": self.start()}}, {"name": "invoke_subagent", "args": {"Role": "ponytail: x", "description": "ponytail: x"}}):
+            event = {"toolCall": call, "cwd": REPO, "transcript_path": path, "transcriptPath": path}
+            r = subprocess.run([sys.executable, GUARD, "agy"], input=json.dumps(event).encode(), stdout=subprocess.PIPE, check=True, env=dict({k: v for k, v in os.environ.items() if k != "AGENT_ROLE"}, HOME=HOME))
+            self.assertEqual(json.loads(r.stdout)["decision"], "force_ask")
+
+
 class Machines(unittest.TestCase):
     """ADR-43: a worker on a different Herdr machine. The guard reads only the saved result of the machine check."""
     def setUp(self):

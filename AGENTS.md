@@ -73,6 +73,10 @@ If you run in Herdr (`$HC_TERMINAL_ID` is set), start each worker with `hc`, so 
 hc run --bg --name <short-name> --cwd <repo> env AGENT_ROLE=worker claude --model <model> --permission-mode auto "You are a worker. <exact task and files>. Report with hc send $HC_TERMINAL_ID when done or stuck."
 ```
 
+Only in Claude Code: if a ponytail command that I typed in this session needs a worker, mark that worker. The guard then does not ask me. Mark only the workers that the command itself needs. Do not copy the mark to a worker for other work, and do not use it after the ponytail command is finished.
+- With `hc` or in the shell: `env AGENT_ROLE=worker PONYTAIL_RUN=true claude ...`
+- With the Agent tool: start the `description` with `ponytail:`
+
 In Codex, use this command (`-p worker` loads the worker settings). Request escalation for `hc run`, and write the value of `$HC_TERMINAL_ID`, not the variable:
 
 ```sh
