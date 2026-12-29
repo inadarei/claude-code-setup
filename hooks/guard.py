@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Claude Code, and for Codex with the argument "codex". It is a guard against drift, not a security boundary.
 
-Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts.
+Lead (each usual session): cannot change code or merge. Asks the owner before an agent starts, but not for a ponytail command that the owner typed (ADR-48).
 Worker (AGENT_ROLE=worker, or a built-in sub-agent): cannot push to main, merge, or start agents.
 Both: the hook asks the owner before sudo or brew runs (ADR-33). A worker gets no other question.
 Codex: the secret files, and the limits of a worker (ADR-35). For the other limits of a Codex lead, the sandbox and the command rules ask.
@@ -25,6 +25,7 @@ AGENTS = {"claude", "codex", "agy", "gemini", "grok", "pi"}
 NOT_A_START = {"--version", "-v", "-h", "mcp", "plugin", "features", "config", "doctor", "update", "models", "agents"}
 PI_NOT_A_START = {"--version", "-v", "-h", "--list-models", "install", "remove", "uninstall", "update", "list", "config", "mcp"}
 READ_ONLY_AGENTS = {"Explore", "Plan", "web-fetch", "claude-code-guide"}
+PONYTAIL = re.compile(r"(<command-message>[^<]*</command-message>\s*)?<command-name>/(ponytail:)?ponytail(-(audit|debt|gain|help|review|task-to-pr))?</command-name>")
 CONFIGS = [os.path.realpath(os.path.expanduser(p)) for p in ["~/.claude", "~/.codex", "~/.pi", "~/.gemini"] + [os.environ.get(v) for v in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")] if p]
 FREE = [os.path.realpath(os.path.expanduser(p)) for p in ("/tmp", "/dev", os.environ.get("TMPDIR") or "/tmp", "~/.claude/projects", "~/.claude/plans")]
 WRITERS = {"rm", "rmdir", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install", "patch", "unlink"}
@@ -401,7 +402,25 @@ def changes_code(name, args, cwd, session):
     return not paths or not all(is_free(p, cwd, name in {">", "tee", "curl", "wget"}, session) for p in paths)
 
 
-def lead_shell(command, session):
+def typed_ponytail(transcript):
+    """True if the owner typed a ponytail command in the session (ADR-48). The format is internal to Claude Code: if it changes, the guard asks."""
+    try:
+        with open(transcript, "rb") as f:
+            for line in f:
+                if b"<command-name>" not in line:  # a transcript can be large: parse only these lines
+                    continue
+                try:
+                    entry = json.loads(line.decode("utf-8"))
+                    if entry["type"] == "user" and entry["origin"]["kind"] == "human" and PONYTAIL.match(entry["message"]["content"]):
+                        return True
+                except Exception:  # a damaged line, or content that is not a string
+                    pass
+    except Exception:  # no transcript
+        pass
+    return False
+
+
+def lead_shell(command, session, transcript):
     ask = None  # a refusal of a later step is stronger than a question
     for name, args, extra, cwd in steps(command, session):
         what = " ".join([name] + args[:4])[:200]
@@ -410,6 +429,9 @@ def lead_shell(command, session):
             if name == "claude" and ("AGENT_ROLE=worker" not in extra or not model):
                 return "deny", "Start a worker with its role and its model. Use: env AGENT_ROLE=worker claude --model <model> --permission-mode auto \"<task>\""
             machine = option(extra, "--on")
+            cloud = {"--cloud", "--environment"} & {a.split("=")[0] for a in args}
+            if name == "claude" and machine is None and not cloud and "PONYTAIL_RUN=true" in extra and typed_ponytail(transcript):
+                continue
             ask = ask or ("ask", "Start sub-agent %s%s | %s | model %s" % (option(extra, "--name") or "", " on " + machine if machine else "", name if name in AGENTS else what, model or "default"))
             continue
         if merges_pr(name, args):
@@ -462,7 +484,7 @@ def decide(event):
     if tool == "Bash":
         if reads_secret(data["command"], cwd):
             return SECRET_REFUSED
-        answer = (worker_shell if worker else lead_shell)(data["command"], cwd)
+        answer = worker_shell(data["command"], cwd) if worker else lead_shell(data["command"], cwd, event.get("transcript_path"))
         if answer and answer[0] == "deny":
             return answer
         names = runs(data["command"]) - user_allows()
@@ -475,6 +497,8 @@ def decide(event):
             return None
         if worker:
             return "deny", "A worker cannot start an agent"
+        if tool != "Workflow" and data.get("isolation") != "remote" and str(data.get("description")).startswith("ponytail:") and typed_ponytail(event.get("transcript_path")):
+            return None
         return "ask", "Start sub-agent: %s | %s | model %s" % (data.get("description") or data.get("name") or "", kind, data.get("model") or "same as the lead")
     if tool == "Read":  # ~/.ssh has no deny rule (ADR-46)
         return SECRET_REFUSED if is_secret(data["file_path"], cwd) else None
@@ -592,7 +616,7 @@ def decide_pi(event):
     if tool == "powershell":
         return "deny", "The guard cannot read PowerShell commands"
     if tool == "bash":
-        return decide(dict(event, tool_name="Bash"))
+        return decide(dict(event, tool_name="Bash", transcript_path=None))  # ADR-48 is only for Claude Code
     if tool not in {"read", "edit", "write", "grep", "find", "ls"}:
         return None
     # Pi changes a path in the same way before it uses it.

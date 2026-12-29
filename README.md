@@ -36,6 +36,7 @@ or more specifically:
 1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
 1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of this setup.
 1. **Multi-harness**. CLAUDE Code is the focus, but AGENTS.md is generic and multiple coding harnesses have partial support for various features. More to come
+1. **Ponytail support**: Run deep, multi-round code reviews with [Ponytail](https://github.com/DietrichGebert/ponytail), for example `/ponytail-task-to-pr`, without a guard prompt for each new review worker. All other workers still need your approval.
 
 
 ## Files Affected
@@ -117,7 +118,7 @@ To remove the setup from a project, see [Uninstall](#uninstall). You can also re
 The hook keeps the lead agent (your usual session) away from the code:
 
 - It refuses a code change and the merge of a PR by the lead. Workers do the changes. The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. It can change files in `docs/`, `tmp/`, and the temporary folders. This also applies to downloads and archives, for example `curl -o`, `wget`, `tar`, and `unzip`.
-- It asks you before a worker starts.
+- It asks you before a worker starts. In Claude Code, it does not ask for the workers of a ponytail command (for example `/ponytail-task-to-pr`) that you typed in the same session.
 - A worker cannot push to `main`, force a push, merge a PR, or start an agent.
 - It asks you before the lead or a worker runs `sudo` or `brew`. It does not ask if the words are only text, for example in a commit message or a search. An unusual form of a command can pass without a question.
 

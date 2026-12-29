@@ -506,6 +506,29 @@ Numbers that are missing here are in "Replaced decisions".
 - **Uninstallation:** No change. A backup is never an input (ADR-39).
 - **Alternatives:** Do this without a question: the text of the user stops operating without their approval. Put the old text into the new file automatically: our old lines and the new ones are then there two times.
 
+### ADR-48: No question for the workers of a ponytail command that the owner typed
+
+- **Date:** 2026-12-28
+- **Context:** `/ponytail-task-to-pr` starts a new review worker for each round, up to 10. The owner typed the command, so a question for each worker (L6) has no use.
+- **Decision:** In Claude Code, the guard gives no question for the start of an agent if the two conditions are true:
+  1. The start has a mark. In the shell, the mark is `PONYTAIL_RUN=true` adjacent to `AGENT_ROLE=worker`. Only the exact value `true` counts. For the Agent tool, the `description` starts with `ponytail:`.
+  2. The owner typed one of the 7 commands in this session: `ponytail`, `ponytail-audit`, `ponytail-debt`, `ponytail-gain`, `ponytail-help`, `ponytail-review`, or `ponytail-task-to-pr`. There is no time limit.
+- **No mark:** This is the usual case, and the guard asks. There is no value such as `none` or `false` to set.
+- **What stays:** A start with `--on` always asks. The same applies to a start in the cloud: `--cloud` or `--environment` in the arguments of `claude`, also in the form `--cloud=x`, and `isolation: "remote"` for the Agent tool. These words in the text of a task do not count. All refusals stay, and the question for `sudo` and `brew` stays. In a compound command, each start needs its own mark. The tool `Workflow` and the agents of other runtimes (`codex`, `pi`, `agy`) always ask.
+- **The transcript:** The guard reads the file in `transcript_path` of the hook input, and only if the start has a mark. A line counts only if its `type` is `user`, its `origin.kind` is `human`, and its `message.content` is a string that starts with the tags of the command, with or without the prefix `ponytail:`. Thus the same text in a tool result, in an answer of the model, or in a usual prompt does not count. A transcript can be large (39 MB seen), so the guard searches the bytes of each line first, and parses only the lines that match.
+- **Limit of the transcript:** This format is internal to Claude Code (seen in 2.1.337 to 2.1.358). If it changes, or if the file is missing or damaged, the guard asks again.
+- **Limit of the mark:** The mark is the word of the lead. In a session where the owner typed a ponytail command, the guard cannot find a mark on a worker for different work. `AGENTS.md` tells the lead to mark only the workers that the command needs, and not to use the mark after the command is finished. The guard prevents mistakes, and is not a security boundary.
+- **The answer:** The guard gives no decision, as for a read-only agent. The answer `allow` would also approve the other parts of a compound command. The usual permissions of Claude Code then apply. A test with Claude Code 2.1.358, a false model, and no hook showed:
+
+  | Mode | `hc run ... claude` | Agent tool |
+  |---|---|---|
+  | Default | Claude Code shows its own prompt | No prompt |
+  | Auto | No usual prompt: the safety check on the server decides | No usual prompt: the safety check on the server decides |
+
+  The false model cannot supply the safety check. Its decision about these starts is not checked.
+- **Other tools:** Pi and Antigravity share functions with Claude Code. `decide_pi` removes `transcript_path`, and `decide_agy` does not give it to `decide`. Thus they always ask. Codex does not use these functions.
+- **Alternatives:** A mark that names the command, which must be the same as the typed command: the owner selected the simpler mark. A time limit after the command: the owner rejected it. Recognize a worker by its name or by the text of its task: this is not exact. A `UserPromptExpansion` hook that saves the command in a file: it is documented, but it needs a new hook entry, a saved state, and changes in the installer.
+
 ## Replaced decisions
 
 Do not use these solutions again without a new reason. The full text is in the Git history of `docs/`.
