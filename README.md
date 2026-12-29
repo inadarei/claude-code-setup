@@ -117,7 +117,7 @@ To remove the setup from a project, see [Uninstall](#uninstall). You can also re
 The hook keeps the lead agent (your usual session) away from the code:
 
 - It refuses a code change and the merge of a PR by the lead. Workers do the changes. The lead can create and edit Markdown files (`*.md`) in the repository, but not `AGENTS.md` or `CLAUDE.md`. It can change files in `docs/`, `tmp/`, and the temporary folders. This also applies to downloads and archives, for example `curl -o`, `wget`, `tar`, and `unzip`.
-- It asks you before a worker starts.
+- It asks you before a worker starts. In Claude Code, it does not ask for the workers of a ponytail command (for example `/ponytail-task-to-pr`) that you typed in the same session.
 - A worker cannot push to `main`, force a push, merge a PR, or start an agent.
 - It asks you before the lead or a worker runs `sudo` or `brew`. It does not ask if the words are only text, for example in a commit message or a search. An unusual form of a command can pass without a question.
 
