@@ -7,7 +7,7 @@ make install                      # this checkout, also changes that are not com
 make -C <worktree> install        # a worktree
 ```
 
-To go back, run `make install` on `main`, or use the usual `curl` command from [`README.md`](README.md).
+To go back, run `make install` on `main`, or use the usual `curl` command from [`README.md`](README.md). If the branch adds a hook, a file, or a setting, first run `sh installer.sh --uninstall` in the checkout of the branch (see [Uninstall](README.md#uninstall)), because the installer does not remove them.
 
 Two limits: the path of the folder cannot contain a space. An instructions file from version 1.3 or earlier cannot be updated this way, because the installer looks for the old texts next to the folder and not on GitHub: use the usual `curl` command.
 
