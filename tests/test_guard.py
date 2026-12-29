@@ -471,14 +471,18 @@ class Ponytail(unittest.TestCase):
         path = self.transcript(self.typed("ponytail-review"))
         good, sudo = self.start(), "su" + "do"
         for want, commands in (
-                (None, [good + " && " + good, good + "; ls"]),
+                (None, [good + " && " + good, good + "; ls", good.replace("worker. x", "worker. Explain --cloud and --environment=e")]),
                 ("ask", [good + "; " + self.start(""), self.start("") + "; " + good, "PONYTAIL_RUN=true; " + self.start(""),
                          self.start(before="--on idspark "), self.start(before="--on=idspark "), sudo + " ls; " + good, good + "; " + sudo + " ls",
-                         "PONYTAIL_RUN=true codex exec x"]),
+                         "PONYTAIL_RUN=true codex exec x"] + [good.replace("--model", o + " --model") for o in ("--cloud", "--cloud=x", "--environment e", "--environment=e")]),
                 ("deny", [good + " && rm src/a.py", good + "; gh pr merge 1", good + "; claude -p x", good.replace("AGENT_ROLE=worker", ""), good.replace("--model opus", "")])):
             for command in commands:
                 with self.subTest(command):
                     self.assertEqual(run("Bash", {"command": command}, transcript_path=path), want)
+        for tool in ("Agent", "Task"):
+            for isolation, want in (("remote", "ask"), ("worktree", None)):
+                with self.subTest(tool=tool, isolation=isolation):
+                    self.assertEqual(run(tool, {"description": "ponytail: x", "isolation": isolation}, transcript_path=path), want)
         for worker in WORKERS:
             self.assertEqual(run("Bash", {"command": good}, transcript_path=path, **worker), "deny")
             self.assertEqual(run("Agent", {"description": "ponytail: x"}, transcript_path=path, **worker), "deny")

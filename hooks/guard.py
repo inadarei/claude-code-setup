@@ -429,7 +429,8 @@ def lead_shell(command, session, transcript):
             if name == "claude" and ("AGENT_ROLE=worker" not in extra or not model):
                 return "deny", "Start a worker with its role and its model. Use: env AGENT_ROLE=worker claude --model <model> --permission-mode auto \"<task>\""
             machine = option(extra, "--on")
-            if name == "claude" and machine is None and "PONYTAIL_RUN=true" in extra and typed_ponytail(transcript):
+            cloud = {"--cloud", "--environment"} & {a.split("=")[0] for a in args}
+            if name == "claude" and machine is None and not cloud and "PONYTAIL_RUN=true" in extra and typed_ponytail(transcript):
                 continue
             ask = ask or ("ask", "Start sub-agent %s%s | %s | model %s" % (option(extra, "--name") or "", " on " + machine if machine else "", name if name in AGENTS else what, model or "default"))
             continue
@@ -496,7 +497,7 @@ def decide(event):
             return None
         if worker:
             return "deny", "A worker cannot start an agent"
-        if tool != "Workflow" and str(data.get("description")).startswith("ponytail:") and typed_ponytail(event.get("transcript_path")):
+        if tool != "Workflow" and data.get("isolation") != "remote" and str(data.get("description")).startswith("ponytail:") and typed_ponytail(event.get("transcript_path")):
             return None
         return "ask", "Start sub-agent: %s | %s | model %s" % (data.get("description") or data.get("name") or "", kind, data.get("model") or "same as the lead")
     if tool == "Read":  # ~/.ssh has no deny rule (ADR-46)
