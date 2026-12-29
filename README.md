@@ -36,6 +36,7 @@ or more specifically:
 1. **Herdr integration**. Implementation with [Herdr](https://herdr.dev) is treated as first-class citizen
 1. **Pluggable**: this setup plugs into existing setups and doesn't unnecessarily override or invalidate any current configuration, unless they conflict with the guardrails of this setup.
 1. **Multi-harness**. CLAUDE Code is the focus, but AGENTS.md is generic and multiple coding harnesses have partial support for various features. More to come
+1. **Ponytail support**: Run deep, multi-round code reviews with [Ponytail](https://github.com/DietrichGebert/ponytail), for example `/ponytail-task-to-pr`, without a guard prompt for each new review worker. All other workers still need your approval.
 
 
 ## Files Affected
